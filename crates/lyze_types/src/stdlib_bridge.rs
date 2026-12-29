@@ -298,6 +298,7 @@ pub(crate) fn materialize_stdlib_global(
         other => convert_stdlib_type(store, other, 0),
     };
 
+    let ty = crate::builtins::exceptions::apply_global_effects(store, name, ty);
     Some((ty, ctor_instance))
 }
 
@@ -308,18 +309,26 @@ pub(crate) fn materialize_stdlib_member(
 ) -> Option<TypeId> {
     let reg = StdlibRegistry::global();
     if let Some(member) = reg.lookup_member(iface_name, prop) {
-        if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
-            return Some(store.refined_number(NumDomain::non_negative_int()));
-        }
-        return Some(convert_stdlib_type(store, &member.ty, 0));
+        let ty = if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
+            store.refined_number(NumDomain::non_negative_int())
+        } else {
+            convert_stdlib_type(store, &member.ty, 0)
+        };
+        return Some(crate::builtins::exceptions::apply_member_effects(
+            store, iface_name, prop, ty,
+        ));
     }
     if let Some(base) = iface_name.strip_suffix("Constructor")
-        && let Some((ty, _, _)) = reg.lookup_global_static_member(base, prop, true)
+        && let Some((m_ty, _, _)) = reg.lookup_global_static_member(base, prop, true)
     {
-        if matches!(prop, "length" | "size") && matches!(ty, StdlibType::Number) {
-            return Some(store.refined_number(NumDomain::non_negative_int()));
-        }
-        return Some(convert_stdlib_type(store, ty, 0));
+        let ty = if matches!(prop, "length" | "size") && matches!(m_ty, StdlibType::Number) {
+            store.refined_number(NumDomain::non_negative_int())
+        } else {
+            convert_stdlib_type(store, m_ty, 0)
+        };
+        return Some(crate::builtins::exceptions::apply_member_effects(
+            store, base, prop, ty,
+        ));
     }
     None
 }

@@ -1285,9 +1285,10 @@ mod tests {
             "const canvas = document.createElement('canvas');\nconst ctx = canvas.getContext('2d');\nconst w = canvas.width;\ncanvas.addEventListener('click', (e) => console.log(e));\nconst video = document.querySelector('video');\nconst dlg = document.createElement('dialog');\nconst ws = new WebSocket('wss://example.com');\nws.send('hi');\nconst rs = ws.readyState;\nconst io = new IntersectionObserver((entries) => console.log(entries));\nio.disconnect();\nconst ac = new AbortController();\nac.abort();\nconst ab = ac.signal.aborted;\nconst fmt = new Intl.NumberFormat('en-US');\nconst formatted = fmt.format(42);\nconst buf = new Float32Array(16);\nconst bl = buf.byteLength;\nconst audio = new AudioContext();\nconst st = audio.state;\n",
             InferOptions::default(),
         );
-        assert!(
-            res_dom.diagnostics.is_empty(),
-            "expected zero diagnostics for ES2024 + Browser/DOM APIs, got: {:?}",
+        assert_eq!(
+            diag_codes(&res_dom),
+            vec![TypeDiagCode::MayThrow],
+            "expected only WebSocket MayThrow, got: {:?}",
             res_dom.diagnostics
         );
         assert_eq!(
@@ -1598,6 +1599,81 @@ mod tests {
                 .contains("NotAllowedError | TimeoutError | TypeError"),
             "got: {}",
             res_async_fn.diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn milestone_a_mdn_exception_catalog_and_range_checks() {
+        let (_, res_digest) = infer_js(
+            "await window.crypto.subtle.digest('SHA-256', new ArrayBuffer(16));\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_digest), vec![TypeDiagCode::MayThrow]);
+        assert!(
+            res_digest.diagnostics[0]
+                .message
+                .contains("NotSupportedError"),
+            "got: {}",
+            res_digest.diagnostics[0].message
+        );
+
+        let (_, res_clip) = infer_js(
+            "const text = await navigator.clipboard.readText();\nconsole.log(text);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_clip), vec![TypeDiagCode::MayThrow]);
+        assert!(
+            res_clip.diagnostics[0].message.contains("NotAllowedError"),
+            "got: {}",
+            res_clip.diagnostics[0].message
+        );
+
+        let (_, res_ws) = infer_js(
+            "const ws = new WebSocket('wss://example.com');\nconsole.log(ws);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_ws), vec![TypeDiagCode::MayThrow]);
+        assert!(
+            res_ws.diagnostics[0].message.contains("SecurityError")
+                || res_ws.diagnostics[0].message.contains("SyntaxError"),
+            "got: {}",
+            res_ws.diagnostics[0].message
+        );
+
+        let (_, res_tf_ok) = infer_js("const s = (1.5).toFixed(2);\n", InferOptions::default());
+        assert!(
+            res_tf_ok.diagnostics.is_empty(),
+            "got: {:?}",
+            res_tf_ok.diagnostics
+        );
+
+        let (_, res_tf_bad) = infer_js("const s = (1.5).toFixed(200);\n", InferOptions::default());
+        assert_eq!(diag_codes(&res_tf_bad), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (_, res_tf_may) = infer_js(
+            "const n = Math.random();\nconst d = Math.floor(Math.random() * 200);\nconst x = n.toFixed(d);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_tf_may), vec![TypeDiagCode::MayThrow]);
+
+        let (_, res_arr_bad) = infer_js("const a = new Array(-1);\n", InferOptions::default());
+        assert_eq!(diag_codes(&res_arr_bad), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (_, res_arr_ok) = infer_js("const a = new Array(3);\n", InferOptions::default());
+        assert!(
+            res_arr_ok.diagnostics.is_empty(),
+            "got: {:?}",
+            res_arr_ok.diagnostics
+        );
+
+        let (_, res_bi_bad) = infer_js("const b = BigInt(1.5);\n", InferOptions::default());
+        assert_eq!(diag_codes(&res_bi_bad), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (_, res_bi_ok) = infer_js("const b = BigInt(42);\n", InferOptions::default());
+        assert!(
+            res_bi_ok.diagnostics.is_empty(),
+            "got: {:?}",
+            res_bi_ok.diagnostics
         );
     }
 }

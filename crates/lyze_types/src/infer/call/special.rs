@@ -171,6 +171,35 @@ impl<'a> InferCtx<'a> {
             return Some(self.store.refined_string(trimmed));
         }
 
+        if matches!(
+            self.store.get(recv_ty),
+            Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_)
+        ) && matches!(prop, "toFixed" | "toPrecision" | "toString")
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let arg_ty = args.first().map(|&a| self.infer_expr(a, env, None));
+            for &extra in args.iter().skip(1) {
+                let _ = self.infer_expr(extra, env, None);
+            }
+            let arg_nd = arg_ty.and_then(|t| self.store.as_num_domain(t));
+            if let Some(check) = crate::builtins::exceptions::check_number_range_method(
+                prop,
+                arg_nd,
+                !args.is_empty(),
+            ) {
+                self.record_range_check(expr_id, check);
+                if matches!(
+                    check,
+                    crate::builtins::exceptions::RangeCheckResult::AlwaysThrows { .. }
+                ) {
+                    return Some(TypeStore::NEVER);
+                }
+            }
+            return Some(TypeStore::STRING);
+        }
+
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "AbortSignal"
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
@@ -533,6 +562,23 @@ impl<'a> InferCtx<'a> {
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
                 let _ = self.infer_expr(callee, env, None);
+                if &*name == "Array" {
+                    let arg_tys: Vec<TypeId> = args
+                        .iter()
+                        .map(|&a| self.expr_types[a.0 as usize])
+                        .collect();
+                    if let Some(check) =
+                        crate::builtins::exceptions::check_new_array_len(&arg_tys, &self.store)
+                    {
+                        self.record_range_check(expr_id, check);
+                        if matches!(
+                            check,
+                            crate::builtins::exceptions::RangeCheckResult::AlwaysThrows { .. }
+                        ) {
+                            return TypeStore::NEVER;
+                        }
+                    }
+                }
                 if let Some(&gty) = self.globals.get(&name) {
                     let throws = match self.store.get(gty) {
                         Ty::Function(sig) => Some(sig.throws.clone()),
@@ -557,6 +603,16 @@ impl<'a> InferCtx<'a> {
                     self.options.env,
                 )
             {
+                let throws = match self.store.get(gty) {
+                    Ty::Function(sig) => Some(sig.throws.clone()),
+                    Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.throws.clone()),
+                    _ => None,
+                };
+                if let Some(throws) = throws
+                    && !throws.is_empty()
+                {
+                    self.record_declared_sync_throws(expr_id, &throws);
+                }
                 self.globals.insert(name.clone(), gty);
                 self.builtins.ctor_instances.insert(name, inst);
                 self.record_expr(callee, gty);
@@ -601,6 +657,52 @@ impl<'a> InferCtx<'a> {
             ));
         }
         ret
+    }
+
+    pub(in crate::infer) fn record_range_check(
+        &mut self,
+        expr_id: ExprId,
+        check: crate::builtins::exceptions::RangeCheckResult,
+    ) {
+        use crate::builtins::exceptions::RangeCheckResult;
+        match check {
+            RangeCheckResult::NeverThrows => {
+                self.call_throws.insert(expr_id, CallThrowInfo::Never);
+            }
+            RangeCheckResult::MayThrow(err_name) => {
+                if let Some((frame, _)) = self.throws_stack.last_mut()
+                    && let Some(nom) = self.store.nominal_by_name(err_name)
+                    && let Some(inst) = self.store.nominal_instance_ty(nom)
+                {
+                    frame.push(inst);
+                }
+                self.call_throws
+                    .insert(expr_id, CallThrowInfo::May(vec![Box::from(err_name)]));
+                if self.should_emit_may_throw() {
+                    self.emit(
+                        TypeDiagCode::MayThrow,
+                        expr_id,
+                        format!("Call may throw `{err_name}`"),
+                        Some(
+                            "Guard the arguments before calling or wrap in `try { ... } catch`"
+                                .to_string(),
+                        ),
+                    );
+                }
+            }
+            RangeCheckResult::AlwaysThrows { err_name, msg } => {
+                self.call_throws
+                    .insert(expr_id, CallThrowInfo::Always(vec![Box::from(err_name)]));
+                if !self.in_expected_throw {
+                    self.emit(
+                        TypeDiagCode::AlwaysThrows,
+                        expr_id,
+                        format!("Call always throws {err_name} (\"{msg}\")"),
+                        None,
+                    );
+                }
+            }
+        }
     }
 
     pub(in crate::infer) fn should_emit_may_throw(&self) -> bool {
