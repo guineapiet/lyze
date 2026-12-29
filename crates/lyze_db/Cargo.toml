@@ -1,0 +1,13 @@
+[package]
+name = "lyze_db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+line-index.workspace = true
+salsa.workspace = true
+text-size.workspace = true
+
+[lints]
+workspace = true

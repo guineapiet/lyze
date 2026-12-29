@@ -1,0 +1,25 @@
+[package]
+name = "lyze_cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lyze"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ignore.workspace = true
+lyze_check.workspace = true
+lyze_db.workspace = true
+miette.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+[lints]
+workspace = true

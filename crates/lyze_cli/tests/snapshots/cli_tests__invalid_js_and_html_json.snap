@@ -1,0 +1,45 @@
+---
+source: crates/lyze_cli/tests/cli_tests.rs
+expression: json_str.trim()
+---
+[
+  {
+    "path": "<ROOT>/bad.html",
+    "code": "js-syntax",
+    "severity": "error",
+    "message": "Unexpected token",
+    "line": 4,
+    "col": 11,
+    "end_line": 4,
+    "end_col": 12,
+    "start": 52,
+    "end": 53,
+    "help": null
+  },
+  {
+    "path": "<ROOT>/bad.html",
+    "code": "html-syntax",
+    "severity": "error",
+    "message": "Unclosed `<script>` tag",
+    "line": 6,
+    "col": 1,
+    "end_line": 6,
+    "end_col": 21,
+    "start": 64,
+    "end": 84,
+    "help": null
+  },
+  {
+    "path": "<ROOT>/bad.js",
+    "code": "js-syntax",
+    "severity": "error",
+    "message": "Unexpected token",
+    "line": 1,
+    "col": 11,
+    "end_line": 1,
+    "end_col": 12,
+    "start": 10,
+    "end": 11,
+    "help": null
+  }
+]

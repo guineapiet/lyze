@@ -1,0 +1,35 @@
+use std::sync::Arc;
+
+use lyze_db::{Db, ScriptId, SourceFile};
+use lyze_syntax::{HtmlParseResult, HtmlSourceMap, HtmlStructure, SyntaxDiagnostic, parse_html};
+
+#[salsa::tracked]
+fn parse_html_raw(db: &dyn Db, file: SourceFile) -> Arc<HtmlParseResult> {
+    if !file.kind(db).is_html() {
+        return Arc::new(HtmlParseResult::default());
+    }
+    Arc::new(parse_html(file.text(db)))
+}
+
+#[salsa::tracked]
+pub fn html_structure(db: &dyn Db, file: SourceFile) -> Arc<HtmlStructure> {
+    Arc::new(parse_html_raw(db, file).structure.clone())
+}
+
+#[salsa::tracked]
+pub fn html_script_body(db: &dyn Db, file: SourceFile, script: ScriptId) -> Option<Arc<str>> {
+    parse_html_raw(db, file)
+        .script_bodies
+        .get(script.0 as usize)
+        .and_then(Clone::clone)
+}
+
+#[salsa::tracked]
+pub fn html_source_map(db: &dyn Db, file: SourceFile) -> Arc<HtmlSourceMap> {
+    Arc::new(parse_html_raw(db, file).source_map.clone())
+}
+
+#[salsa::tracked]
+pub fn html_syntax_diagnostics(db: &dyn Db, file: SourceFile) -> Arc<[SyntaxDiagnostic]> {
+    Arc::from(parse_html_raw(db, file).diagnostics.as_slice())
+}

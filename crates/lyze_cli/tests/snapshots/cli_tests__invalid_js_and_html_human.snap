@@ -1,0 +1,29 @@
+---
+source: crates/lyze_cli/tests/cli_tests.rs
+expression: human_str
+---
+js-syntax
+
+  × Unexpected token
+   ╭─[<ROOT>/bad.html:4:11]
+ 3 │ <script>
+ 4 │ const y = ;
+   ·           ─
+ 5 │ </script>
+   ╰────
+html-syntax
+
+  × Unclosed `<script>` tag
+   ╭─[<ROOT>/bad.html:6:1]
+ 5 │ </script>
+ 6 │ <script>const z = 1;
+   · ────────────────────
+   ╰────
+js-syntax
+
+  × Unexpected token
+   ╭─[<ROOT>/bad.js:1:11]
+ 1 │ const x = ;
+   ·           ─
+   ╰────
+Found 3 error(s) and 0 warning(s) in 2 file(s).

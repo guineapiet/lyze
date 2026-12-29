@@ -1,0 +1,193 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lyze_cli_test_{prefix}_{}_{nanos}_{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
+        let full = self.path.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&full, content).unwrap();
+        full
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn lyze_cmd() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_lyze"))
+}
+
+fn run_lyze(args: &[&str]) -> Output {
+    lyze_cmd().args(args).output().expect("failed to run lyze")
+}
+
+fn normalize_root(text: &str, root: &Path) -> String {
+    text.replace(&root.display().to_string(), "<ROOT>")
+}
+
+#[test]
+fn check_valid_js_and_html_exits_zero() {
+    let dir = TempDir::new("valid");
+    dir.write(
+        "app.js",
+        "export function greet(name) {\n  return `hello ${name}`;\n}\n",
+    );
+    dir.write(
+        "index.html",
+        "<!doctype html>\n<html>\n<body>\n<script type=\"module\">\nconst x = await fetch('/api');\n</script>\n</body>\n</html>\n",
+    );
+
+    let output = run_lyze(&["check", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Checked 2 file(s): no errors."), "{stdout}");
+}
+
+#[test]
+fn check_invalid_js_and_html_reports_accurate_spans_json_and_human() {
+    let dir = TempDir::new("invalid");
+    dir.write("bad.js", "const x = ;\n");
+    dir.write(
+        "bad.html",
+        "<!doctype html>\n<div>hello</div>\n<script>\nconst y = ;\n</script>\n<script>const z = 1;",
+    );
+
+    let json_out = run_lyze(&["check", "--format=json", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        json_out.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let json_str = normalize_root(&String::from_utf8_lossy(&json_out.stdout), dir.path());
+    let parsed: serde_json::Value =
+        serde_json::from_str(&json_str).expect("stdout should be valid JSON");
+    assert!(parsed.is_array(), "JSON output must be an array");
+
+    insta::assert_snapshot!("invalid_js_and_html_json", json_str.trim());
+
+    let human_out = run_lyze(&["check", "--format=human", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        human_out.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+    let human_str = normalize_root(&String::from_utf8_lossy(&human_out.stdout), dir.path());
+    assert!(
+        !human_str.contains('\x1b'),
+        "non-TTY output must be ANSI-free"
+    );
+    insta::assert_snapshot!("invalid_js_and_html_human", human_str);
+}
+
+#[test]
+fn check_respects_gitignore() {
+    let dir = TempDir::new("gitignore");
+    let git_init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .expect("git init failed");
+    assert!(git_init.success());
+
+    dir.write(".gitignore", "ignored.js\n");
+    dir.write("ignored.js", "const broken = ;\n");
+    dir.write("ok.js", "const ok = 1;\n");
+
+    let output = run_lyze(&["check", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Checked 1 file(s): no errors."), "{stdout}");
+}
+
+#[test]
+fn check_skips_node_modules_by_default() {
+    let dir = TempDir::new("node_modules");
+    dir.write("node_modules/pkg/bad.js", "const broken = ;\n");
+    dir.write("ok.js", "const ok = 1;\n");
+
+    let output = run_lyze(&["check", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Checked 1 file(s): no errors."), "{stdout}");
+}
+
+#[test]
+fn check_nonexistent_path_exits_two() {
+    let output = run_lyze(&["check", "/tmp/lyze_definitely_missing_path_xyz_12345"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot access"), "{stderr}");
+}
+
+#[test]
+fn check_unsupported_file_extension_exits_two() {
+    let dir = TempDir::new("unsupported");
+    let css = dir.write("styles.css", "body { color: red; }\n");
+
+    let output = run_lyze(&["check", css.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unsupported file extension"), "{stderr}");
+}
+
+#[test]
+fn lsp_stub_exits_two() {
+    let output = run_lyze(&["lsp"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("lyze lsp is not implemented yet (planned for Milestone 4)"),
+        "{stderr}"
+    );
+}

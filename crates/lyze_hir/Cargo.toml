@@ -1,0 +1,13 @@
+[package]
+name = "lyze_hir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lyze_db.workspace = true
+lyze_syntax.workspace = true
+salsa.workspace = true
+
+[lints]
+workspace = true

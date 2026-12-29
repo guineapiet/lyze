@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Internal crates
+lyze_db = { path = "crates/lyze_db" }
+lyze_syntax = { path = "crates/lyze_syntax" }
+lyze_hir = { path = "crates/lyze_hir" }
+lyze_check = { path = "crates/lyze_check" }
+
+# Incremental engine & text positions
+salsa = "0.29.0"
+line-index = "0.1.2"
+text-size = "1.1.1"
+
+# Parsing (isolated in lyze_syntax)
+oxc_allocator = "0.165.1"
+oxc_ast = "0.165.1"
+oxc_diagnostics = "0.165.1"
+oxc_parser = "0.165.1"
+oxc_span = "0.165.1"
+html5gum = "0.9.2"
+
+# CLI & diagnostics
+clap = { version = "4.6.10", features = ["derive"] }
+ignore = "0.4.35"
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+miette = { version = "7.6.0", features = ["fancy"] }
+
+# Testing
+insta = "1.49.0"
+
+[workspace.lints.rust]
+rust_2024_compatibility = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
