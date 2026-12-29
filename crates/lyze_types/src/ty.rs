@@ -897,13 +897,41 @@ impl TypeStore {
             (Ty::Object(so), Ty::Object(do_)) => {
                 if let Some(dn) = do_.nominal
                     && let Some(sn) = so.nominal
-                    && self.is_nominal_subtype(sn, dn)
                 {
-                    return true;
+                    if self.is_nominal_subtype(sn, dn) {
+                        return true;
+                    }
+                    if self.nominal_name(dn) == "ArrayBufferView"
+                        && matches!(
+                            self.nominal_name(sn),
+                            "Int8Array"
+                                | "Uint8Array"
+                                | "Uint8ClampedArray"
+                                | "Int16Array"
+                                | "Uint16Array"
+                                | "Int32Array"
+                                | "Uint32Array"
+                                | "Float16Array"
+                                | "Float32Array"
+                                | "Float64Array"
+                                | "BigInt64Array"
+                                | "BigUint64Array"
+                                | "DataView"
+                        )
+                    {
+                        return true;
+                    }
                 }
                 if let Some(dn) = do_.nominal
                     && !so.nominal.is_some_and(|sn| self.is_nominal_subtype(sn, dn))
                 {
+                    if so.nominal.is_none()
+                        && do_.properties.is_empty()
+                        && do_.index_signature.is_none()
+                        && self.is_object_assignable_to_stdlib_dict(so, self.nominal_name(dn))
+                    {
+                        return true;
+                    }
                     return false;
                 }
                 for dprop in &do_.properties {
@@ -936,6 +964,36 @@ impl TypeStore {
             }
             _ => false,
         }
+    }
+
+    fn is_object_assignable_to_stdlib_dict(&self, so: &ObjectTy, iface_name: &str) -> bool {
+        let reg = lyze_stdlib::StdlibRegistry::global();
+        let Some(iface) = reg.lookup_interface(iface_name) else {
+            return false;
+        };
+        if !iface.call_sigs.is_empty() || !iface.ctor_sigs.is_empty() {
+            return false;
+        }
+        let members = reg.collect_interface_members(iface_name);
+        if members.is_empty() {
+            return false;
+        }
+        for m in members {
+            if matches!(
+                m.ty,
+                lyze_stdlib::model::StdlibType::Fn(_)
+                    | lyze_stdlib::model::StdlibType::Overloaded(_)
+            ) {
+                return false;
+            }
+            if !m.optional {
+                let name = reg.str_at(m.name);
+                if !so.properties.iter().any(|p| &*p.name == name) && so.index_signature.is_none() {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn is_fn_assignable(&self, src: &FnSig, dst: &FnSig, depth: usize) -> bool {

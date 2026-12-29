@@ -179,6 +179,17 @@ impl<'a> InferCtx<'a> {
             && let Some(special_ret) =
                 self.try_infer_special_method(expr_id, callee, receiver, &prop, args, env)
         {
+            if matches!(
+                self.store.get(self.expr_types[callee.0 as usize]),
+                Ty::Unknown
+            ) {
+                let recv_ty = self.expr_types[receiver.0 as usize];
+                if let Some(m_ty) =
+                    crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, &prop)
+                {
+                    self.record_expr(callee, m_ty);
+                }
+            }
             return if mem_opt && self.store.is_nullable(self.expr_types[receiver.0 as usize]) {
                 self.store.union([special_ret, TypeStore::UNDEFINED])
             } else {
@@ -196,12 +207,18 @@ impl<'a> InferCtx<'a> {
                 for &arg in args {
                     let _ = self.infer_expr(arg, env, None);
                 }
+                if let Some(&g_ty) = self.builtins.globals.get(&*name) {
+                    self.record_expr(callee, g_ty);
+                }
                 return self.store.refined_symbol(SymbolDomain::Unique(id));
             }
             if &*name == "BigInt" {
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for &arg in args {
                     arg_tys.push(self.infer_expr(arg, env, None));
+                }
+                if let Some(&g_ty) = self.builtins.globals.get(&*name) {
+                    self.record_expr(callee, g_ty);
                 }
                 if let Some(&arg0) = arg_tys.first()
                     && let Some(check) =
@@ -218,6 +235,9 @@ impl<'a> InferCtx<'a> {
                 return TypeStore::BIGINT;
             }
             if matches!(&*name, "Number" | "parseInt") {
+                if let Some(&g_ty) = self.builtins.globals.get(&*name) {
+                    self.record_expr(callee, g_ty);
+                }
                 if let Some(&arg0) = args.first() {
                     let arg_ty = self.infer_expr(arg0, env, None);
                     for &extra in args.iter().skip(1) {

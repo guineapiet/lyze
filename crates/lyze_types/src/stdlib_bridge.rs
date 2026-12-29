@@ -48,9 +48,28 @@ fn ensure_stdlib_nominal_inner(
         return inst;
     }
 
-    let first_ctor = reg
-        .lookup_interface(iface_name)
-        .and_then(|iface| iface.ctor_sigs.first().cloned());
+    let iface = reg.lookup_interface(iface_name);
+    let first_ctor = iface.and_then(|i| i.ctor_sigs.first().cloned());
+    let is_callable_only = iface
+        .is_some_and(|i| i.ctor_sigs.is_empty() && i.members.is_empty() && !i.call_sigs.is_empty());
+    if is_callable_only && let Some(i) = iface {
+        let sigs: Vec<FnSig> = i
+            .call_sigs
+            .iter()
+            .map(|s| convert_fn_sig(store, s, depth + 1))
+            .collect();
+        let fn_ty = match sigs.len() {
+            1 => {
+                let sig = sigs
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
+                store.intern(Ty::Function(sig))
+            }
+            _ => store.intern(Ty::Overloaded(sigs)),
+        };
+        return fn_ty;
+    }
     let nom = store.new_nominal(iface_name, parent_nom);
     let placeholder = store.object_full(Vec::new(), None, Some(nom));
     store.set_nominal_instance_ty(nom, placeholder);
@@ -309,6 +328,16 @@ pub(crate) fn materialize_stdlib_member(
 ) -> Option<TypeId> {
     let reg = StdlibRegistry::global();
     if let Some(member) = reg.lookup_member(iface_name, prop) {
+        if let StdlibType::Overloaded(sigs) = &member.ty
+            && let Some(first) = sigs.first()
+            && first.params.is_empty()
+            && member
+                .def
+                .and_then(|d| reg.def_text(d))
+                .is_some_and(|t| t.trim_start().starts_with("get "))
+        {
+            return Some(convert_stdlib_type(store, &first.ret, 0));
+        }
         let ty = if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
             store.refined_number(NumDomain::non_negative_int())
         } else {

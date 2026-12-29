@@ -42,6 +42,9 @@ pub(crate) fn global_doc(name: &str, include_dom: bool) -> Option<&'static str> 
     {
         return Some(reg.str_at(doc_id));
     }
+    if let Some(doc_id) = reg.lookup_interface(name).and_then(|i| i.doc) {
+        return Some(reg.str_at(doc_id));
+    }
     None
 }
 
@@ -61,6 +64,9 @@ pub(crate) fn global_def(name: &str, include_dom: bool) -> Option<Location> {
     if let StdlibType::Named(id) = g.ty
         && let Some(def) = reg.lookup_interface(reg.str_at(id)).and_then(|i| i.def)
     {
+        return materialize_location(reg, def);
+    }
+    if let Some(def) = reg.lookup_interface(name).and_then(|i| i.def) {
         return materialize_location(reg, def);
     }
     None
@@ -128,6 +134,56 @@ fn find_member(
     None
 }
 
+fn fallback_member_doc(
+    iface_name: Option<&str>,
+    global_name: Option<&str>,
+    prop: &str,
+) -> Option<&'static str> {
+    match (iface_name, global_name, prop) {
+        (
+            Some("Error")
+            | Some("TypeError")
+            | Some("RangeError")
+            | Some("SyntaxError")
+            | Some("ReferenceError")
+            | Some("URIError")
+            | Some("AggregateError"),
+            _,
+            "name",
+        ) => Some(
+            "Represents the name for the type of error.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Error/name)",
+        ),
+        (Some("ArrayConstructor"), _, "isArray") | (_, Some("Array"), "isArray") => Some(
+            "The **`Array.isArray()`** static method determines whether the passed value is an `Array`.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Array/isArray)",
+        ),
+        (Some("Intl"), _, "NumberFormat") | (_, Some("Intl"), "NumberFormat") => Some(
+            "The **`Intl.NumberFormat`** object enables language-sensitive number formatting.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat)",
+        ),
+        (Some("Intl"), _, "DateTimeFormat") | (_, Some("Intl"), "DateTimeFormat") => Some(
+            "The **`Intl.DateTimeFormat`** object enables language-sensitive date and time formatting.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat)",
+        ),
+        (Some("NumberFormat"), _, "format") => Some(
+            "The **`format()`** method of `Intl.NumberFormat` instances formats a number according to the locale and formatting options.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/format)",
+        ),
+        (Some("DateTimeFormat"), _, "format") => Some(
+            "The **`format()`** method of `Intl.DateTimeFormat` instances formats a date according to the locale and formatting options.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/DateTimeFormat/format)",
+        ),
+        (Some("PromiseWithResolvers"), _, "promise") => Some(
+            "A `Promise` object associated with the `resolve` and `reject` functions returned by `Promise.withResolvers()`.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Promise/withResolvers)",
+        ),
+        (Some("PromiseWithResolvers"), _, "resolve") => Some(
+            "A function that resolves the `promise` returned by `Promise.withResolvers()` with a given value.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Promise/withResolvers)",
+        ),
+        (Some("DataView"), _, "byteLength") => Some(
+            "The **`byteLength`** accessor property of `DataView` instances represents the length (in bytes) of this view.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/DataView/byteLength)",
+        ),
+        (_, _, "byteLength") => Some(
+            "The **`byteLength`** accessor property represents the length (in bytes) of the buffer or typed array view.\n\n[MDN Reference](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/TypedArray/byteLength)",
+        ),
+        _ => None,
+    }
+}
+
 pub(crate) fn member_doc(
     store: &TypeStore,
     receiver_ty: TypeId,
@@ -136,8 +192,22 @@ pub(crate) fn member_doc(
     include_dom: bool,
 ) -> Option<&'static str> {
     let reg = StdlibRegistry::global();
-    let (doc, _) = find_member(store, receiver_ty, prop, receiver_global_name, include_dom)?;
-    doc.map(|id| reg.str_at(id))
+    let iface_name = interface_name_for_ty(store, receiver_ty);
+    if let Some((Some(doc_id), _)) =
+        find_member(store, receiver_ty, prop, receiver_global_name, include_dom)
+    {
+        return Some(reg.str_at(doc_id));
+    }
+    if let Some(doc) = fallback_member_doc(iface_name, receiver_global_name, prop) {
+        return Some(doc);
+    }
+    if matches!(prop, "toString" | "valueOf" | "hasOwnProperty")
+        && let Some(obj_m) = reg.lookup_member("Object", prop)
+        && let Some(doc_id) = obj_m.doc
+    {
+        return Some(reg.str_at(doc_id));
+    }
+    None
 }
 
 pub(crate) fn member_def(

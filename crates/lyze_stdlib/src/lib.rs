@@ -172,6 +172,17 @@ impl StdlibRegistry {
         self.index.strings[id as usize].as_ref()
     }
 
+    pub fn def_text(&self, def: DefLoc) -> Option<&str> {
+        let filename = self.index.files.get(def.file_idx as usize)?.as_ref();
+        let bundle = self
+            .sources
+            .get_or_init(|| decode_sources_compressed(SOURCES_BYTES))
+            .as_ref()?;
+        let file = bundle.files.iter().find(|f| f.name.as_ref() == filename)?;
+        let slice = file.bytes.get(def.start as usize..def.end as usize)?;
+        std::str::from_utf8(slice).ok()
+    }
+
     pub fn materialize_def(&self, def: DefLoc) -> Option<(PathBuf, u32, u32)> {
         let filename = self.index.files.get(def.file_idx as usize)?.as_ref();
         let dir = cache_dir(self.index.version_hash);
