@@ -946,8 +946,11 @@ mod tests {
             InferOptions::default(),
         );
         assert!(
-            res_nan_eq.diagnostics.is_empty(),
-            "NaN === NaN must be false: {:?}",
+            !res_nan_eq
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::AlwaysThrows),
+            "NaN === NaN must not emit AlwaysThrows: {:?}",
             res_nan_eq.diagnostics
         );
 
@@ -983,10 +986,13 @@ mod tests {
             InferOptions::default(),
         );
         assert!(
-            res.diagnostics.is_empty(),
+            !res.diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::TypeMismatch),
             "divide(10, width) must not emit TypeMismatch: {:?}",
             res.diagnostics
         );
+        assert_eq!(diag_codes(&res), vec![TypeDiagCode::MayThrow]);
     }
 
     #[test]
@@ -1182,6 +1188,81 @@ mod tests {
             diag_codes(&res_b),
             vec![TypeDiagCode::AlwaysThrows],
             "cross-module Session.#state init_fields must preserve typestate"
+        );
+    }
+
+    #[test]
+    fn may_throw_top_level_wrapper_try_catch_and_entrypoints() {
+        let (_, res_exact) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\nconst x = div(1, y);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_exact), vec![TypeDiagCode::MayThrow]);
+        assert!(res_exact.diagnostics[0].code.is_warning());
+        assert!(
+            res_exact.diagnostics[0]
+                .message
+                .contains("Call may throw `RangeError`"),
+            "{:?}",
+            res_exact.diagnostics[0]
+        );
+
+        let (_, res_safe) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\nif (y !== 0) { div(1, y); }\nconst y2 = Math.random() + 0.5;\ndiv(1, y2);\ntry { div(1, y); } catch (e) { void e; }\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_safe), Vec::<TypeDiagCode>::new());
+
+        let (_, res_try_finally) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\ntry { div(1, y); } finally { void 0; }\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_try_finally), vec![TypeDiagCode::MayThrow]);
+
+        let (_, res_wrapper) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nfunction wrapper(a, b) { return div(a, b); }\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_wrapper), Vec::<TypeDiagCode>::new());
+
+        let (_, res_wrapper_call) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nfunction wrapper(a, b) { return div(a, b); }\nconst y = Math.random() - 0.5;\nwrapper(1, y);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_wrapper_call), vec![TypeDiagCode::MayThrow]);
+
+        let (_, res_timeout) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\nsetTimeout(() => { div(1, y); }, 0);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_timeout), vec![TypeDiagCode::MayThrow]);
+
+        let (_, res_nested_in_timeout) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\nsetTimeout(() => { function helper() { return div(1, y); } return helper; }, 0);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            diag_codes(&res_nested_in_timeout),
+            Vec::<TypeDiagCode>::new()
+        );
+
+        let (_, res_onclick) = infer_js(
+            "function div(a, b) { if (b === 0) throw new RangeError('b cannot be 0'); return a / b; }\nconst y = Math.random() - 0.5;\nconst el = document.createElement('button');\nel.onclick = () => { div(1, y); };\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_onclick), vec![TypeDiagCode::MayThrow]);
+
+        let (_, res_guard_only) = infer_js(
+            "function add(a, b) { if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError('str'); return a + b; }\nfunction use(x, y) { return add(x, y); }\nadd(Math.random(), Math.random());\n",
+            InferOptions::default(),
+        );
+        assert!(
+            !res_guard_only
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::MayThrow),
+            "pure GuardCheck should not emit MayThrow: {:?}",
+            res_guard_only.diagnostics
         );
     }
 }

@@ -186,7 +186,13 @@ impl<'a> InferCtx<'a> {
                 let pre_try = env.clone();
                 let mut try_env = env.clone();
                 self.throws_stack.push((Vec::new(), false));
+                if catch_body.is_some() {
+                    self.in_try_catch_depth += 1;
+                }
                 self.infer_stmt_list(&block, &mut try_env);
+                if catch_body.is_some() {
+                    self.in_try_catch_depth -= 1;
+                }
                 let (caught_tys, has_opaque) = self.throws_stack.pop().unwrap_or_default();
                 if let Some(cb) = catch_body {
                     let mut catch_env = pre_try.join_ignoring_terminated(&try_env, &mut self.store);

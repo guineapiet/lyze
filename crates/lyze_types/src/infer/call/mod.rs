@@ -232,6 +232,8 @@ impl<'a> InferCtx<'a> {
             _ => (None, None),
         };
         let is_deferred_call = super::temporal::is_deferred_callback_call(callee_prop, callee_name);
+        let is_entrypoint_call =
+            super::temporal::is_entrypoint_callback_call(callee_prop, callee_name);
         if optional && self.store.is_nullable(callee_ty) {
             let non_null = self.store.remove_nullish(callee_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
@@ -244,6 +246,7 @@ impl<'a> InferCtx<'a> {
                 args,
                 allow_fewer_args,
                 is_deferred_call,
+                is_entrypoint_call,
                 env,
             );
             return self.store.union([inner, TypeStore::UNDEFINED]);
@@ -266,6 +269,7 @@ impl<'a> InferCtx<'a> {
                 args,
                 allow_fewer_args,
                 is_deferred_call,
+                is_entrypoint_call,
                 env,
             );
         }
@@ -276,6 +280,7 @@ impl<'a> InferCtx<'a> {
             args,
             allow_fewer_args,
             is_deferred_call,
+            is_entrypoint_call,
             env,
         )
     }
@@ -298,6 +303,7 @@ impl<'a> InferCtx<'a> {
         args: &[ExprId],
         allow_fewer_args: bool,
         is_deferred_call: bool,
+        is_entrypoint_call: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
         if self.store.is_gradual(callee_ty) {
@@ -305,7 +311,7 @@ impl<'a> InferCtx<'a> {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
-                    let ty = self.infer_deferred_callback(a, &func, env, None);
+                    let ty = self.infer_deferred_callback(a, &func, env, None, is_entrypoint_call);
                     self.record_expr(a, ty);
                 } else {
                     let _ = self.infer_expr(a, env, None);
@@ -319,7 +325,7 @@ impl<'a> InferCtx<'a> {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
-                    let ty = self.infer_deferred_callback(a, &func, env, None);
+                    let ty = self.infer_deferred_callback(a, &func, env, None, is_entrypoint_call);
                     self.record_expr(a, ty);
                 } else {
                     let _ = self.infer_expr(a, env, None);
@@ -347,7 +353,13 @@ impl<'a> InferCtx<'a> {
                             let ctx_sig = ctx.and_then(|c| {
                                 super::temporal::extract_fn_param_sig_hint(c, &self.store)
                             });
-                            let ty = self.infer_deferred_callback(a, &func, env, ctx_sig.as_ref());
+                            let ty = self.infer_deferred_callback(
+                                a,
+                                &func,
+                                env,
+                                ctx_sig.as_ref(),
+                                is_entrypoint_call,
+                            );
                             return self.record_expr(a, ty);
                         }
                         self.infer_expr(a, env, ctx)
@@ -374,7 +386,13 @@ impl<'a> InferCtx<'a> {
                         if is_deferred_call
                             && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                         {
-                            let ty = self.infer_deferred_callback(a, &func, env, None);
+                            let ty = self.infer_deferred_callback(
+                                a,
+                                &func,
+                                env,
+                                None,
+                                is_entrypoint_call,
+                            );
                             return self.record_expr(a, ty);
                         }
                         self.infer_expr(a, env, None)

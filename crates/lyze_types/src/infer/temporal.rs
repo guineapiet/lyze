@@ -32,6 +32,7 @@ pub(super) struct DeferredClosure {
     pub(super) expected_ret: Option<TypeId>,
     pub(super) loop_vars: Vec<(BindingId, bool)>,
     pub(super) this_ty: Option<TypeId>,
+    pub(super) is_entrypoint: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -187,6 +188,10 @@ impl<'a> InferCtx<'a> {
             if let Some(t) = dc.this_ty {
                 self.this_stack.push(t);
             }
+            let prev_entrypoint = self.in_entrypoint_callback;
+            self.in_entrypoint_callback = dc.is_entrypoint;
+            let prev_try_depth = self.in_try_catch_depth;
+            self.in_try_catch_depth = 0;
             self.return_stack.push(Vec::new());
             self.return_expected_stack.push(dc.expected_ret);
             self.throws_stack.push((Vec::new(), false));
@@ -216,6 +221,8 @@ impl<'a> InferCtx<'a> {
             let _ = self.throws_stack.pop();
             self.return_expected_stack.pop();
             let _ = self.return_stack.pop();
+            self.in_try_catch_depth = prev_try_depth;
+            self.in_entrypoint_callback = prev_entrypoint;
             if dc.this_ty.is_some() {
                 self.this_stack.pop();
             }
@@ -233,6 +240,7 @@ impl<'a> InferCtx<'a> {
         def_env: &FlowEnv,
         contextual_sig: Option<&FnSig>,
         sig: &FnSig,
+        is_entrypoint: bool,
     ) {
         if self.suppress_diagnostics {
             return;
@@ -250,9 +258,37 @@ impl<'a> InferCtx<'a> {
                 expected_ret: None,
                 loop_vars: self.active_loop_vars.clone(),
                 this_ty: self.this_stack.last().copied(),
+                is_entrypoint,
             });
         }
     }
+}
+
+pub(super) fn is_entrypoint_callback_call(
+    callee_prop: Option<&str>,
+    callee_name: Option<&str>,
+) -> bool {
+    if let Some(prop) = callee_prop
+        && matches!(
+            prop,
+            "addEventListener" | "setTimeout" | "setInterval" | "requestAnimationFrame"
+        )
+    {
+        return true;
+    }
+    if let Some(name) = callee_name
+        && matches!(
+            name,
+            "setTimeout" | "setInterval" | "queueMicrotask" | "requestAnimationFrame"
+        )
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn is_event_handler_prop(prop: &str) -> bool {
+    prop.len() > 2 && prop.starts_with("on") && prop.as_bytes()[2].is_ascii_lowercase()
 }
 
 pub(super) fn is_deferred_callback_call(

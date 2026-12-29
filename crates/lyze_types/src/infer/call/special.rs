@@ -439,6 +439,31 @@ impl<'a> InferCtx<'a> {
         ret
     }
 
+    pub(in crate::infer) fn should_emit_may_throw(&self) -> bool {
+        self.in_try_catch_depth == 0
+            && !self.in_expected_throw
+            && (self.return_stack.is_empty() || self.in_entrypoint_callback)
+    }
+
+    pub(in crate::infer) fn emit_may_throw(
+        &mut self,
+        expr_id: ExprId,
+        errs: &[crate::summary::ErrShape],
+    ) {
+        if !self.should_emit_may_throw() || errs.is_empty() {
+            return;
+        }
+        let mut names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+        names.sort();
+        names.dedup();
+        self.emit(
+            TypeDiagCode::MayThrow,
+            expr_id,
+            format!("Call may throw `{}`", names.join(" | ")),
+            Some("Guard the arguments before calling or wrap in `try { ... } catch`".to_string()),
+        );
+    }
+
     pub(super) fn eval_fn_summary_call(
         &mut self,
         expr_id: ExprId,
@@ -475,6 +500,7 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 }
+                self.emit_may_throw(expr_id, &eval_res.domain_throws);
             }
             ThrowState::Never => {}
         }

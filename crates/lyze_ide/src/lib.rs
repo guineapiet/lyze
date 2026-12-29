@@ -609,12 +609,15 @@ fn format_binding_hover(
     name: &str,
     flow_ty: TypeId,
     life_ty: TypeId,
+    throw_override: Option<Option<String>>,
 ) -> String {
     let kind = binding_kind_label(binding_kind);
     let flow_display = display_ty_for_hover(store, flow_ty);
     let life_display = display_ty_for_hover(store, life_ty);
-    let throw_line = fn_throw_suffix(store, flow_ty)
-        .or_else(|| fn_throw_suffix(store, life_ty))
+    let throw_line = throw_override
+        .unwrap_or_else(|| {
+            fn_throw_suffix(store, flow_ty).or_else(|| fn_throw_suffix(store, life_ty))
+        })
         .map(|s| format!("\n{s}"))
         .unwrap_or_default();
     if flow_display == life_display
@@ -634,6 +637,26 @@ fn format_binding_hover(
             "```js\n({kind}) {name}: {flow_display}\n// lifecycle: {life_display}{throw_line}\n```"
         )
     }
+}
+
+fn call_site_throw_line(
+    unit: &InferredUnit,
+    callee_expr_idx: usize,
+    declared_has_throws: bool,
+) -> Option<Option<String>> {
+    let call_idx = unit.hir.exprs.iter().position(
+        |e| matches!(e, Expr::Call { callee, .. } if callee.0 as usize == callee_expr_idx),
+    )?;
+    let info = unit
+        .inference
+        .call_throws
+        .get(&lyze_hir::ExprId(call_idx as u32))?;
+    Some(match info {
+        CallThrowInfo::Never if declared_has_throws => Some("// throws: never".to_string()),
+        CallThrowInfo::Never => None,
+        CallThrowInfo::May(errs) => Some(format!("// may throw: {}", errs.join(" | "))),
+        CallThrowInfo::Always(errs) => Some(format!("// always throws: {}", errs.join(" | "))),
+    })
 }
 
 fn hover_in_unit(
@@ -668,6 +691,7 @@ fn hover_in_unit(
                 &binding.name,
                 flow_ty,
                 life_ty,
+                None,
             );
             best = Some((
                 len,
@@ -693,19 +717,25 @@ fn hover_in_unit(
                 unit.inference.binding_types.get(bid.0 as usize),
             )
         {
-            let flow_ty = unit
+            let expr_idx = unit
                 .hir
                 .exprs
                 .iter()
-                .position(|e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx))
+                .position(|e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx));
+            let flow_ty = expr_idx
                 .and_then(|e_idx| unit.inference.expr_types.get(e_idx).copied())
                 .unwrap_or(life_ty);
+            let declared_has_throws = fn_throw_suffix(&unit.inference.store, flow_ty).is_some()
+                || fn_throw_suffix(&unit.inference.store, life_ty).is_some();
+            let throw_override =
+                expr_idx.and_then(|e_idx| call_site_throw_line(unit, e_idx, declared_has_throws));
             let contents = format_binding_hover(
                 &unit.inference.store,
                 binding.kind,
                 &binding.name,
                 flow_ty,
                 life_ty,
+                throw_override,
             );
             best = Some((
                 len,
@@ -737,6 +767,15 @@ fn hover_in_unit(
                     CallThrowInfo::Always(errs) => {
                         format!("\n// always throws: {}", errs.join(" | "))
                     }
+                })
+                .or_else(|| {
+                    if !matches!(unit.hir.exprs.get(idx), Some(Expr::Member { .. })) {
+                        return None;
+                    }
+                    let declared_has_throws = fn_throw_suffix(&unit.inference.store, ty).is_some();
+                    call_site_throw_line(unit, idx, declared_has_throws)
+                        .flatten()
+                        .map(|s| format!("\n{s}"))
                 })
                 .unwrap_or_default();
             best = Some((

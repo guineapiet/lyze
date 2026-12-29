@@ -11,7 +11,7 @@ use crate::ty::{Ty, TypeId, TypeStore, export_ty, import_ty};
 
 use super::ir::{
     ErrShape, ExportedFnSummary, GuardAtom, GuardId, HeapDelta, MAX_INSTANTIATION_DEPTH, SymId,
-    SymNode, SymUnaryOp, ThrowState,
+    SymNode, SymUnaryOp, ThrowKind, ThrowState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -34,6 +34,7 @@ impl Truth3 {
 pub struct CallEvalResult {
     pub ret: TypeId,
     pub throw_state: ThrowState,
+    pub domain_throws: Vec<ErrShape>,
     pub post_narrowings: Vec<(usize, GuardAtom)>,
     pub heap_delta: HeapDelta,
     pub return_arm_deltas: Vec<(TypeId, HeapDelta)>,
@@ -59,18 +60,20 @@ pub fn eval_fn_summary_with_this(
         return CallEvalResult {
             ret: TypeStore::UNKNOWN,
             throw_state: ThrowState::Never,
+            domain_throws: Vec::new(),
             post_narrowings: Vec::new(),
             heap_delta: Vec::new(),
             return_arm_deltas: Vec::new(),
         };
     }
 
-    let mut node_implicit_throws: Vec<(Vec<ErrShape>, bool)> =
+    let mut node_implicit_throws: Vec<(Vec<ErrShape>, Vec<ErrShape>, bool)> =
         Vec::with_capacity(summary.nodes.len());
 
     let mut vals: Vec<TypeId> = Vec::with_capacity(summary.nodes.len());
     for node in &summary.nodes {
         let mut node_throws = Vec::new();
+        let mut node_domain_throws = Vec::new();
         let mut node_always = false;
         let ty = eval_node(
             store,
@@ -81,19 +84,24 @@ pub fn eval_fn_summary_with_this(
             this_ty,
             depth,
             &mut node_throws,
+            &mut node_domain_throws,
             &mut node_always,
         );
         vals.push(ty);
-        node_implicit_throws.push((node_throws, node_always));
+        node_implicit_throws.push((node_throws, node_domain_throws, node_always));
     }
 
     let mut guard_memo = HashMap::new();
     let can_ret_truth = eval_guard_memo(store, summary, summary.can_return, &vals, &mut guard_memo);
     let mut active_throws: Vec<ErrShape> = Vec::new();
+    let mut active_domain_throws: Vec<ErrShape> = Vec::new();
     for gt in &summary.throws {
         let t = eval_guard_memo(store, summary, gt.guard, &vals, &mut guard_memo);
         if t != Truth3::False {
             active_throws.push(gt.err_shape.clone());
+            if matches!(gt.kind, ThrowKind::DomainFailure) {
+                active_domain_throws.push(gt.err_shape.clone());
+            }
         }
     }
 
@@ -113,6 +121,7 @@ pub fn eval_fn_summary_with_this(
                 &mut guard_memo,
                 &mut visited,
                 &mut active_throws,
+                &mut active_domain_throws,
             );
             if !arm_always {
                 all_reachable_arms_throw = false;
@@ -214,6 +223,7 @@ pub fn eval_fn_summary_with_this(
     CallEvalResult {
         ret,
         throw_state,
+        domain_throws: active_domain_throws,
         post_narrowings,
         heap_delta,
         return_arm_deltas,
@@ -226,10 +236,11 @@ fn collect_sym_implicit_throws(
     summary: &ExportedFnSummary,
     s: SymId,
     vals: &[TypeId],
-    node_implicit_throws: &[(Vec<ErrShape>, bool)],
+    node_implicit_throws: &[(Vec<ErrShape>, Vec<ErrShape>, bool)],
     guard_memo: &mut HashMap<GuardId, Truth3>,
     visited: &mut HashSet<SymId>,
     out: &mut Vec<ErrShape>,
+    domain_out: &mut Vec<ErrShape>,
 ) -> bool {
     if !visited.insert(s) {
         return false;
@@ -238,8 +249,9 @@ fn collect_sym_implicit_throws(
         return false;
     };
     let mut always = false;
-    if let Some((errs, node_always)) = node_implicit_throws.get(s.0 as usize) {
+    if let Some((errs, d_errs, node_always)) = node_implicit_throws.get(s.0 as usize) {
         out.extend(errs.iter().cloned());
+        domain_out.extend(d_errs.iter().cloned());
         if *node_always {
             always = true;
         }
@@ -255,6 +267,7 @@ fn collect_sym_implicit_throws(
                 guard_memo,
                 visited,
                 out,
+                domain_out,
             );
         }
         SymNode::Unary { arg, .. } => {
@@ -267,6 +280,7 @@ fn collect_sym_implicit_throws(
                 guard_memo,
                 visited,
                 out,
+                domain_out,
             );
         }
         SymNode::Binary { lhs, rhs, .. } => {
@@ -279,6 +293,7 @@ fn collect_sym_implicit_throws(
                 guard_memo,
                 visited,
                 out,
+                domain_out,
             );
             always |= collect_sym_implicit_throws(
                 store,
@@ -289,6 +304,7 @@ fn collect_sym_implicit_throws(
                 guard_memo,
                 visited,
                 out,
+                domain_out,
             );
         }
         SymNode::CallMethod { receiver, args, .. } => {
@@ -301,6 +317,7 @@ fn collect_sym_implicit_throws(
                 guard_memo,
                 visited,
                 out,
+                domain_out,
             );
             for &a in args {
                 always |= collect_sym_implicit_throws(
@@ -312,6 +329,7 @@ fn collect_sym_implicit_throws(
                     guard_memo,
                     visited,
                     out,
+                    domain_out,
                 );
             }
         }
@@ -326,6 +344,7 @@ fn collect_sym_implicit_throws(
                     guard_memo,
                     visited,
                     out,
+                    domain_out,
                 );
             }
         }
@@ -344,6 +363,7 @@ fn collect_sym_implicit_throws(
                         guard_memo,
                         visited,
                         out,
+                        domain_out,
                     );
                     if !arm_throws {
                         all_throw = false;
@@ -369,6 +389,7 @@ fn eval_node(
     this_ty: Option<TypeId>,
     depth: u8,
     implicit_throws: &mut Vec<ErrShape>,
+    implicit_domain_throws: &mut Vec<ErrShape>,
     implicit_always: &mut bool,
 ) -> TypeId {
     match node {
@@ -466,10 +487,12 @@ fn eval_node(
             match res.throw_state {
                 ThrowState::Always(errs) => {
                     implicit_throws.extend(errs);
+                    implicit_domain_throws.extend(res.domain_throws);
                     *implicit_always = true;
                 }
                 ThrowState::May(errs) => {
                     implicit_throws.extend(errs);
+                    implicit_domain_throws.extend(res.domain_throws);
                 }
                 ThrowState::Never => {}
             }

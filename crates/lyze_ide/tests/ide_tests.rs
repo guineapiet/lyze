@@ -1003,3 +1003,63 @@ fn wave_a_user_scenario_hover_add_divide_another_scale() {
         "```js\n(function) scale: (b: number ([0, 10])) => number ([0, 100])\n// may throw: RangeError\n```"
     );
 }
+
+#[test]
+fn call_site_hover_on_callee_identifier_reflects_discharged_throws() {
+    let f_safe = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function div(a, b) {\n",
+        "  if (b === 0) throw new RangeError('b cannot be 0');\n",
+        "  return a / b;\n",
+        "}\n",
+        "const y2 = Math.random() + 0.5;\n",
+        "const ok = d$0iv(1, y2);\n",
+    ));
+    let h_safe = hover(&f_safe.db, f_safe.cursor_file, f_safe.cursor_offset).unwrap();
+    assert!(
+        h_safe.contents.contains("// throws: never"),
+        "expected call-site throws: never, got: {}",
+        h_safe.contents
+    );
+    assert!(
+        !h_safe.contents.contains("may throw"),
+        "should not show declared may throw when discharged, got: {}",
+        h_safe.contents
+    );
+
+    let f_may = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function div(a, b) {\n",
+        "  if (b === 0) throw new RangeError('b cannot be 0');\n",
+        "  return a / b;\n",
+        "}\n",
+        "const y = Math.random() - 0.5;\n",
+        "const bad = d$0iv(1, y);\n",
+    ));
+    let h_may = hover(&f_may.db, f_may.cursor_file, f_may.cursor_offset).unwrap();
+    assert!(
+        h_may.contents.contains("// may throw: RangeError"),
+        "expected call-site may throw: RangeError, got: {}",
+        h_may.contents
+    );
+
+    let f_clean = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function add(a, b) {\n",
+        "  return a + b;\n",
+        "}\n",
+        "const z = a$0dd(1, 2);\n",
+    ));
+    let h_clean = hover(&f_clean.db, f_clean.cursor_file, f_clean.cursor_offset).unwrap();
+    assert!(
+        !h_clean.contents.contains("throws:"),
+        "non-throwing function call should not add throws line, got: {}",
+        h_clean.contents
+    );
+}

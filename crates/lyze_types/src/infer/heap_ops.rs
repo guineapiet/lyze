@@ -500,7 +500,18 @@ impl<'a> InferCtx<'a> {
             }
             ReduceThrow::May(err) => {
                 self.call_throws
-                    .insert(expr_id, CallThrowInfo::May(vec![err]));
+                    .insert(expr_id, CallThrowInfo::May(vec![err.clone()]));
+                if self.should_emit_may_throw() {
+                    self.emit(
+                        TypeDiagCode::MayThrow,
+                        expr_id,
+                        format!("Call may throw `{err}`"),
+                        Some(
+                            "Guard the arguments before calling or wrap in `try { ... } catch`"
+                                .to_string(),
+                        ),
+                    );
+                }
             }
         }
     }
@@ -552,6 +563,7 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 }
+                self.emit_may_throw(expr_id, &eval_res.domain_throws);
             }
             ThrowState::Never => {}
         }

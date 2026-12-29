@@ -120,7 +120,7 @@ s1.send("ok");
 
 const s2 = new Session();
 s2.maybeOpen(Math.random() > 0.5);
-s2.send("maybe");
+s2.send("maybe"); // warning[may-throw]: Error
 
 const m = new Map();
 const k = "a";
@@ -163,4 +163,39 @@ export class Session {
 import { Session } from "./session.js";
 const s = new Session();
 s.send("before open"); // error[always-throws]: Error
+```
+
+## MayThrow warnings at top-level, wrappers, and entrypoint callbacks
+
+```js
+function div(a, b) {
+  if (b === 0) throw new RangeError("b cannot be 0");
+  return a / b;
+}
+
+function wrapper(a, b) {
+  return div(a, b);
+}
+
+const y = Math.random() - 0.5;
+const x = div(1, y); // warning[may-throw]: RangeError
+
+const y2 = Math.random() + 0.5;
+div(1, y2);
+
+if (y !== 0) {
+  div(1, y);
+}
+
+try {
+  div(1, y);
+} catch (e) {
+  e;
+}
+
+wrapper(1, y); // warning[may-throw]: RangeError
+
+setTimeout(() => {
+  div(1, y); // warning[may-throw]: RangeError
+}, 0);
 ```

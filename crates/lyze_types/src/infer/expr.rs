@@ -778,7 +778,18 @@ impl<'a> InferCtx<'a> {
         value: ExprId,
         env: &mut FlowEnv,
     ) -> TypeId {
-        let val_ty = self.infer_expr(value, env, None);
+        let is_on_handler = matches!(
+            &target,
+            AssignTarget::Member { prop, .. } if super::temporal::is_event_handler_prop(prop)
+        );
+        let val_ty = if is_on_handler
+            && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
+        {
+            let ty = self.infer_entrypoint_function(&func, env);
+            self.record_expr(value, ty)
+        } else {
+            self.infer_expr(value, env, None)
+        };
         let widened = self.store.widen_union_literals(val_ty);
         match target {
             AssignTarget::Binding { binding, .. } => {

@@ -45,7 +45,7 @@ impl<'a> InferCtx<'a> {
         env: &FlowEnv,
         contextual_sig: Option<&FnSig>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, None, true, false)
+        self.infer_function_inner(func, env, contextual_sig, None, true, false, false)
     }
 
     pub(super) fn infer_deferred_callback(
@@ -54,15 +54,25 @@ impl<'a> InferCtx<'a> {
         func: &FunctionData,
         env: &FlowEnv,
         contextual_sig: Option<&FnSig>,
+        is_entrypoint: bool,
     ) -> TypeId {
         let saved_suppress = self.suppress_diagnostics;
         self.suppress_diagnostics = true;
-        let ty = self.infer_function_inner(func, env, contextual_sig, None, true, true);
+        let ty =
+            self.infer_function_inner(func, env, contextual_sig, None, true, true, is_entrypoint);
         self.suppress_diagnostics = saved_suppress;
         if !saved_suppress && let Ty::Function(sig) = self.store.get(ty).clone() {
-            self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig);
+            self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig, is_entrypoint);
         }
         ty
+    }
+
+    pub(super) fn infer_entrypoint_function(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+    ) -> TypeId {
+        self.infer_function_inner(func, env, None, None, false, false, true)
     }
 
     pub(super) fn infer_function(
@@ -72,9 +82,10 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         jsdoc: Option<&JsDocInfo>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false)
+        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn infer_function_inner(
         &mut self,
         func: &FunctionData,
@@ -83,6 +94,7 @@ impl<'a> InferCtx<'a> {
         jsdoc: Option<&JsDocInfo>,
         is_sync: bool,
         skip_temporal_drain: bool,
+        is_entrypoint: bool,
     ) -> TypeId {
         let fn_name = func
             .name
@@ -160,6 +172,12 @@ impl<'a> InferCtx<'a> {
             outer_expected_ret
         };
 
+        let prev_entrypoint = self.in_entrypoint_callback;
+        self.in_entrypoint_callback = is_entrypoint;
+        let prev_try_depth = self.in_try_catch_depth;
+        if !is_sync {
+            self.in_try_catch_depth = 0;
+        }
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
         self.throws_stack.push((Vec::new(), false));
@@ -195,6 +213,8 @@ impl<'a> InferCtx<'a> {
         let _ = self.throws_stack.pop();
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
+        self.in_try_catch_depth = prev_try_depth;
+        self.in_entrypoint_callback = prev_entrypoint;
 
         let jsdoc_throws: Vec<TypeId> = jsdoc
             .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())

@@ -30,6 +30,7 @@ pub enum TypeDiagCode {
     FloatingPromise,
     ImpossibleComparison,
     AlwaysThrows,
+    MayThrow,
 }
 
 impl TypeDiagCode {
@@ -43,11 +44,15 @@ impl TypeDiagCode {
             Self::FloatingPromise => "floating-promise",
             Self::ImpossibleComparison => "impossible-comparison",
             Self::AlwaysThrows => "always-throws",
+            Self::MayThrow => "may-throw",
         }
     }
 
     pub const fn is_warning(self) -> bool {
-        matches!(self, Self::FloatingPromise | Self::ImpossibleComparison)
+        matches!(
+            self,
+            Self::FloatingPromise | Self::ImpossibleComparison | Self::MayThrow
+        )
     }
 }
 
@@ -254,6 +259,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
     pub(super) in_expected_throw: bool,
+    pub(super) in_try_catch_depth: u32,
+    pub(super) in_entrypoint_callback: bool,
     pub(super) write_log: Vec<WriteLogEntry>,
     pub(super) heap_mut_log: Vec<HeapMutLogEntry>,
     pub(super) temporal_stack: Vec<TemporalFrame>,
@@ -324,6 +331,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         throw_messages: HashMap::new(),
         throws_stack: Vec::new(),
         in_expected_throw: false,
+        in_try_catch_depth: 0,
+        in_entrypoint_callback: false,
         write_log: Vec::new(),
         heap_mut_log: Vec::new(),
         temporal_stack: vec![TemporalFrame::default()],
