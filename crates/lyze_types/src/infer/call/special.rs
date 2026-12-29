@@ -1,6 +1,6 @@
 use lyze_hir::{Expr, ExprId};
 
-use crate::builtins::lookup_member_on_type;
+use crate::builtins::{abort_signal_with_reason, lookup_member_on_type};
 use crate::domain::{NumDomain, SymbolDomain};
 use crate::heap::{HeapFact, InstanceTypestate};
 use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
@@ -169,6 +169,72 @@ impl<'a> InferCtx<'a> {
             }
             let trimmed = sd.trim();
             return Some(self.store.refined_string(trimmed));
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "AbortSignal"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && matches!(prop, "timeout" | "abort" | "any")
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let mut arg_tys = Vec::with_capacity(args.len());
+            for &arg in args {
+                arg_tys.push(self.infer_expr(arg, env, None));
+            }
+            match prop {
+                "timeout" => {
+                    if let Some(nom) = self.store.nominal_by_name("TimeoutError")
+                        && let Some(timeout_err) = self.store.nominal_instance_ty(nom)
+                    {
+                        return Some(abort_signal_with_reason(&mut self.store, timeout_err));
+                    }
+                }
+                "abort" => {
+                    let reason = match arg_tys.first().copied() {
+                        None => None,
+                        Some(r) if matches!(self.store.get(r), Ty::Undefined | Ty::Void) => None,
+                        Some(r) => Some(r),
+                    };
+                    if let Some(r) = reason {
+                        return Some(abort_signal_with_reason(&mut self.store, r));
+                    }
+                    if let Some(nom) = self.store.nominal_by_name("AbortError")
+                        && let Some(abort_err) = self.store.nominal_instance_ty(nom)
+                    {
+                        return Some(abort_signal_with_reason(&mut self.store, abort_err));
+                    }
+                }
+                "any" => {
+                    if let Some(&signals_ty) = arg_tys.first() {
+                        let items = match self.store.get(signals_ty).clone() {
+                            Ty::Tuple(elems) => elems,
+                            Ty::Array(elem) => match self.store.get(elem).clone() {
+                                Ty::Union(members) => members,
+                                _ => vec![elem],
+                            },
+                            _ => Vec::new(),
+                        };
+                        let mut reasons = Vec::new();
+                        for item in items {
+                            if let Some(r) = self.extract_signal_reason(item) {
+                                reasons.push(r);
+                            }
+                        }
+                        if !reasons.is_empty() {
+                            let union_reason = self.store.union(reasons);
+                            return Some(abort_signal_with_reason(&mut self.store, union_reason));
+                        }
+                    }
+                    if let Some(nom) = self.store.nominal_by_name("AbortSignal")
+                        && let Some(base) = self.store.nominal_instance_ty(nom)
+                    {
+                        return Some(base);
+                    }
+                }
+                _ => {}
+            }
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]

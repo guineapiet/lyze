@@ -533,7 +533,17 @@ impl<'a> InferCtx<'a> {
         self.check_call_sig(expr_id, sig, args, &arg_tys, allow_fewer_args);
         self.apply_reentrancy_widening_on_call(callee, args, Some(sig), env);
         if !sig.rejects.is_empty() {
-            self.expr_rejects.insert(expr_id, sig.rejects.clone());
+            if let Some(refined) = self.refine_fetch_rejects(callee, &arg_tys) {
+                let names: Vec<Box<str>> = self
+                    .type_display_names(&refined)
+                    .into_iter()
+                    .map(|s| Box::from(s.as_str()))
+                    .collect();
+                self.expr_rejects.insert(expr_id, refined);
+                self.call_rejects.insert(expr_id, names);
+            } else {
+                self.expr_rejects.insert(expr_id, sig.rejects.clone());
+            }
         } else if !sig.throws.is_empty() && sig.summary.is_none() {
             self.record_declared_sync_throws(expr_id, &sig.throws);
         }
@@ -675,6 +685,81 @@ impl<'a> InferCtx<'a> {
                 ),
             );
         }
+    }
+
+    fn is_fetch_callee(&self, callee: ExprId) -> bool {
+        match &self.hir.exprs[callee.0 as usize] {
+            Expr::Ident { ref_id } => {
+                let r = &self.hir.references[ref_id.0 as usize];
+                r.resolved.is_none() && r.name.as_ref() == "fetch"
+            }
+            Expr::Member { object, prop, .. } if prop.as_ref() == "fetch" => {
+                if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    r.resolved.is_none()
+                        && matches!(r.name.as_ref(), "window" | "globalThis" | "self")
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn extract_signal_reason(&mut self, signal_ty: TypeId) -> Option<TypeId> {
+        let non_null_sig = self.store.remove_nullish(signal_ty);
+        let members = match self.store.get(non_null_sig).clone() {
+            Ty::Union(ms) => ms,
+            _ => vec![non_null_sig],
+        };
+        let mut reasons = Vec::new();
+        for m in members {
+            if let Some(raw_reason) = lookup_member_on_type(&mut self.store, m, "reason") {
+                let r = self.store.remove_nullish(raw_reason);
+                if !matches!(self.store.get(r), Ty::Never) {
+                    reasons.push(r);
+                }
+            }
+        }
+        if reasons.is_empty() {
+            None
+        } else {
+            Some(self.store.union(reasons))
+        }
+    }
+
+    fn refine_fetch_rejects(&mut self, callee: ExprId, arg_tys: &[TypeId]) -> Option<Vec<TypeId>> {
+        if !self.is_fetch_callee(callee) {
+            return None;
+        }
+        let init_ty = *arg_tys.get(1)?;
+        let non_null_init = self.store.remove_nullish(init_ty);
+        let signal_ty = lookup_member_on_type(&mut self.store, non_null_init, "signal")?;
+        let reason = self.extract_signal_reason(signal_ty)?;
+        let reason_members = match self.store.get(reason).clone() {
+            Ty::Union(ms) => ms,
+            _ => vec![reason],
+        };
+        if reason_members.is_empty()
+            || reason_members.iter().any(|&m| {
+                matches!(
+                    self.store.get(m),
+                    Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Never | Ty::Error
+                )
+            })
+        {
+            return None;
+        }
+        let mut rejects = Vec::with_capacity(reason_members.len() + 2);
+        for base_name in ["NotAllowedError", "TypeError"] {
+            if let Some(nom) = self.store.nominal_by_name(base_name)
+                && let Some(inst) = self.store.nominal_instance_ty(nom)
+            {
+                rejects.push(inst);
+            }
+        }
+        rejects.extend(reason_members);
+        Some(self.dedup_types_by_name(rejects))
     }
 
     pub(super) fn lookup_throw_message(

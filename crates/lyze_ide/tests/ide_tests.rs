@@ -1393,3 +1393,20 @@ fn abort_signal_timeout_html_diagnostics_hover_gd_completions() {
         "expected property-not-found for AbortSignal.doesNotExist(), got: {bad_diags:?}"
     );
 }
+
+#[test]
+fn fetch_with_abort_signal_timeout_hover_refines_rejects() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "await fet$0ch(\"https://google.com\", { signal: AbortSignal.timeout(5000) });\n"
+    ));
+    let h = hover(&f.db, f.cursor_file, f.cursor_offset).expect("expected hover on fetch");
+    assert!(
+        h.contents
+            .contains("// may reject: NotAllowedError | TimeoutError | TypeError"),
+        "expected refined may reject hover, got:\n{}",
+        h.contents
+    );
+}

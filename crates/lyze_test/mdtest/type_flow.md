@@ -230,3 +230,25 @@ try {
   console.log(err.message);
 }
 ```
+
+## AbortSignal reason tracking and fetch rejection refinement
+
+```js
+const res = await fetch("https://google.com", { signal: AbortSignal.timeout(5000) }); // warning[may-throw]: NotAllowedError | TimeoutError | TypeError
+console.log(res.status);
+
+const sig = AbortSignal.timeout(5000);
+await fetch("https://google.com", { signal: sig }); // warning[may-throw]: NotAllowedError | TimeoutError | TypeError
+
+const combined = AbortSignal.any([new AbortController().signal, AbortSignal.timeout(5000)]);
+await fetch("https://google.com", { signal: combined }); // warning[may-throw]: AbortError | NotAllowedError | TimeoutError | TypeError
+
+try {
+  await fetch("https://google.com", { signal: AbortSignal.timeout(5000) });
+} catch (e) {
+  if (e.name === "TimeoutError") {
+    const te = e; // revealed: TimeoutError
+    console.log(te.message);
+  }
+}
+```

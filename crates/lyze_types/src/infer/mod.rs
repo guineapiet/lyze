@@ -96,6 +96,7 @@ pub struct UnitInferenceResult {
     pub dynamic_expr_count: u32,
     pub unsupported_dts_count: u32,
     pub call_throws: HashMap<ExprId, CallThrowInfo>,
+    pub call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub throw_messages: HashMap<Box<str>, Box<str>>,
 }
 
@@ -256,6 +257,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) loop_thresholds: Vec<f64>,
     pub(super) fn_summaries: HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     pub(super) call_throws: HashMap<ExprId, CallThrowInfo>,
+    pub(super) call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub(super) expr_rejects: HashMap<ExprId, Vec<TypeId>>,
     pub(super) binding_rejects: HashMap<BindingId, Vec<TypeId>>,
     pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
@@ -331,6 +333,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         loop_thresholds,
         fn_summaries: HashMap::new(),
         call_throws: HashMap::new(),
+        call_rejects: HashMap::new(),
         expr_rejects: HashMap::new(),
         binding_rejects: HashMap::new(),
         throw_messages: HashMap::new(),
@@ -419,6 +422,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         dynamic_expr_count,
         unsupported_dts_count: ctx.unsupported_dts_count + unsupported_dts_expr_count,
         call_throws: ctx.call_throws,
+        call_rejects: ctx.call_rejects,
         throw_messages: ctx.throw_messages,
     }
 }

@@ -117,6 +117,26 @@ fn add_ctor(
     ctor_instances.insert(name.into(), instance_ty);
 }
 
+pub(crate) fn abort_signal_with_reason(store: &mut TypeStore, reason: TypeId) -> TypeId {
+    let Some(nom) = store.nominal_by_name("AbortSignal") else {
+        return TypeStore::UNKNOWN;
+    };
+    let Some(base_ty) = store.nominal_instance_ty(nom) else {
+        return TypeStore::UNKNOWN;
+    };
+    let reason_ty = store.union([reason, TypeStore::UNDEFINED]);
+    let Ty::Object(obj) = store.get(base_ty).clone() else {
+        return base_ty;
+    };
+    let mut props = obj.properties;
+    if let Some(p) = props.iter_mut().find(|p| p.name.as_ref() == "reason") {
+        p.ty = reason_ty;
+    } else {
+        props.push(prop("reason", reason_ty));
+    }
+    store.object_full(props, obj.index_signature, obj.nominal)
+}
+
 pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins {
     let mut globals = HashMap::with_capacity(96);
     let mut ctor_instances = HashMap::with_capacity(32);
@@ -162,10 +182,10 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let nom_syntax_error = store.new_nominal("SyntaxError", Some(nom_error));
     let nom_uri_error = store.new_nominal("URIError", Some(nom_error));
 
-    let make_error = |store: &mut TypeStore, nom: NominalId| {
+    let make_error = |store: &mut TypeStore, nom: NominalId, name_ty: TypeId| {
         let ty = store.object_full(
             vec![
-                prop("name", str_),
+                prop("name", name_ty),
                 prop("message", str_),
                 opt_prop("stack", str_),
             ],
@@ -175,25 +195,31 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         store.set_nominal_instance_ty(nom, ty);
         ty
     };
-    let error_ty = make_error(store, nom_error);
-    let type_error_ty = make_error(store, nom_type_error);
-    let range_error_ty = make_error(store, nom_range_error);
-    let ref_error_ty = make_error(store, nom_ref_error);
-    let syntax_error_ty = make_error(store, nom_syntax_error);
-    let uri_error_ty = make_error(store, nom_uri_error);
+    let error_ty = make_error(store, nom_error, str_);
+    let type_err_name = store.string_lit("TypeError");
+    let range_err_name = store.string_lit("RangeError");
+    let ref_err_name = store.string_lit("ReferenceError");
+    let syntax_err_name = store.string_lit("SyntaxError");
+    let uri_err_name = store.string_lit("URIError");
+    let type_error_ty = make_error(store, nom_type_error, type_err_name);
+    let range_error_ty = make_error(store, nom_range_error, range_err_name);
+    let ref_error_ty = make_error(store, nom_ref_error, ref_err_name);
+    let syntax_error_ty = make_error(store, nom_syntax_error, syntax_err_name);
+    let uri_error_ty = make_error(store, nom_uri_error, uri_err_name);
 
     let nom_dom_exception = store.new_nominal("DOMException", Some(nom_error));
     let nom_abort_error = store.new_nominal("AbortError", Some(nom_dom_exception));
     let nom_not_allowed_error = store.new_nominal("NotAllowedError", Some(nom_dom_exception));
+    let nom_timeout_error = store.new_nominal("TimeoutError", Some(nom_dom_exception));
     let nom_invalid_char_error =
         store.new_nominal("InvalidCharacterError", Some(nom_dom_exception));
     let nom_data_clone_error = store.new_nominal("DataCloneError", Some(nom_dom_exception));
     let nom_quota_exceeded_error = store.new_nominal("QuotaExceededError", Some(nom_dom_exception));
 
-    let make_dom_exception = |store: &mut TypeStore, nom: NominalId| {
+    let make_dom_exception = |store: &mut TypeStore, nom: NominalId, name_ty: TypeId| {
         let ty = store.object_full(
             vec![
-                prop("name", str_),
+                prop("name", name_ty),
                 prop("message", str_),
                 prop("code", num),
                 opt_prop("stack", str_),
@@ -204,12 +230,22 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         store.set_nominal_instance_ty(nom, ty);
         ty
     };
-    let dom_exception_ty = make_dom_exception(store, nom_dom_exception);
-    let abort_error_ty = make_dom_exception(store, nom_abort_error);
-    let not_allowed_error_ty = make_dom_exception(store, nom_not_allowed_error);
-    let invalid_char_error_ty = make_dom_exception(store, nom_invalid_char_error);
-    let data_clone_error_ty = make_dom_exception(store, nom_data_clone_error);
-    let quota_exceeded_error_ty = make_dom_exception(store, nom_quota_exceeded_error);
+    let dom_exception_ty = make_dom_exception(store, nom_dom_exception, str_);
+    let abort_err_name = store.string_lit("AbortError");
+    let not_allowed_err_name = store.string_lit("NotAllowedError");
+    let timeout_err_name = store.string_lit("TimeoutError");
+    let invalid_char_err_name = store.string_lit("InvalidCharacterError");
+    let data_clone_err_name = store.string_lit("DataCloneError");
+    let quota_exceeded_err_name = store.string_lit("QuotaExceededError");
+    let abort_error_ty = make_dom_exception(store, nom_abort_error, abort_err_name);
+    let not_allowed_error_ty =
+        make_dom_exception(store, nom_not_allowed_error, not_allowed_err_name);
+    let timeout_error_ty = make_dom_exception(store, nom_timeout_error, timeout_err_name);
+    let invalid_char_error_ty =
+        make_dom_exception(store, nom_invalid_char_error, invalid_char_err_name);
+    let data_clone_error_ty = make_dom_exception(store, nom_data_clone_error, data_clone_err_name);
+    let quota_exceeded_error_ty =
+        make_dom_exception(store, nom_quota_exceeded_error, quota_exceeded_err_name);
 
     let nom_date = store.new_nominal("Date", None);
     let date_ty = store.object_full(
@@ -788,11 +824,16 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("removeEventListener", add_event_listener),
         ],
     );
+    let abort_signal_abort_error_ty = abort_signal_with_reason(store, abort_error_ty);
+    let abort_signal_timeout_error_ty = abort_signal_with_reason(store, timeout_error_ty);
     let abort_fn = fn_ty(store, vec![opt_param("reason", unknown)], void);
     let abort_controller_ty = make_nominal_obj(
         store,
         "AbortController",
-        vec![prop("signal", abort_signal_ty), prop("abort", abort_fn)],
+        vec![
+            prop("signal", abort_signal_abort_error_ty),
+            prop("abort", abort_fn),
+        ],
     );
 
     let storage_key_fn = fn_ty(store, vec![param("index", num)], str_or_null);
@@ -1237,7 +1278,32 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         abort_controller_ty,
         vec![],
     );
-    let as_ctor = fn_ctor_obj(store, "AbortSignal", vec![], None, abort_signal_ty, vec![]);
+    let abort_signal_arr = store.array(abort_signal_ty);
+    let as_timeout_fn = fn_ty(
+        store,
+        vec![param("milliseconds", num)],
+        abort_signal_timeout_error_ty,
+    );
+    let as_abort_fn = fn_ty(
+        store,
+        vec![opt_param("reason", unknown)],
+        abort_signal_abort_error_ty,
+    );
+    let as_any_fn = fn_ty(
+        store,
+        vec![param("signals", abort_signal_arr)],
+        abort_signal_ty,
+    );
+    let as_ctor = make_ctor_obj(
+        store,
+        "AbortSignal",
+        vec![
+            prop("timeout", as_timeout_fn),
+            prop("abort", as_abort_fn),
+            prop("any", as_any_fn),
+        ],
+        FnSig::simple(vec![], None, abort_signal_ty),
+    );
     let ev_ctor = fn_ctor_obj(
         store,
         "Event",

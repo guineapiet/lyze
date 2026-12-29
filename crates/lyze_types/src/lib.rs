@@ -1516,4 +1516,88 @@ mod tests {
             "SyntaxError"
         );
     }
+
+    #[test]
+    fn abort_signal_reason_refines_fetch_rejections() {
+        let (_, res_timeout) = infer_js(
+            "const res = await fetch(\"https://google.com\", { signal: AbortSignal.timeout(5000) });\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_timeout.diagnostics.len(), 1);
+        assert_eq!(res_timeout.diagnostics[0].code, TypeDiagCode::MayThrow);
+        assert!(
+            res_timeout.diagnostics[0]
+                .message
+                .contains("NotAllowedError | TimeoutError | TypeError"),
+            "got: {}",
+            res_timeout.diagnostics[0].message
+        );
+
+        let (_, res_var) = infer_js(
+            "const sig = AbortSignal.timeout(5000);\nconst res = await fetch(\"https://google.com\", { signal: sig });\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_var.diagnostics.len(), 1);
+        assert_eq!(res_var.diagnostics[0].code, TypeDiagCode::MayThrow);
+        assert!(
+            res_var.diagnostics[0]
+                .message
+                .contains("NotAllowedError | TimeoutError | TypeError"),
+            "got: {}",
+            res_var.diagnostics[0].message
+        );
+
+        let (_, res_any) = infer_js(
+            "const sig = AbortSignal.any([new AbortController().signal, AbortSignal.timeout(5000)]);\nawait fetch(\"https://google.com\", { signal: sig });\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_any.diagnostics.len(), 1);
+        assert_eq!(res_any.diagnostics[0].code, TypeDiagCode::MayThrow);
+        assert!(
+            res_any.diagnostics[0]
+                .message
+                .contains("AbortError | NotAllowedError | TimeoutError | TypeError"),
+            "got: {}",
+            res_any.diagnostics[0].message
+        );
+
+        let (_, res_custom) = infer_js(
+            "await fetch(\"https://google.com\", { signal: AbortSignal.abort(new RangeError(\"stop\")) });\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_custom.diagnostics.len(), 1);
+        assert_eq!(res_custom.diagnostics[0].code, TypeDiagCode::MayThrow);
+        assert!(
+            res_custom.diagnostics[0]
+                .message
+                .contains("NotAllowedError | RangeError | TypeError"),
+            "got: {}",
+            res_custom.diagnostics[0].message
+        );
+
+        let (hir_try, res_try) = infer_js(
+            "try {\n  await fetch(\"https://google.com\", { signal: AbortSignal.timeout(5000) });\n} catch (e) {\n  if (e.name === \"TimeoutError\") {\n    const te = e;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_try.diagnostics.is_empty(),
+            "got: {:?}",
+            res_try.diagnostics
+        );
+        assert_eq!(binding_display(&hir_try, &res_try, "te"), "TimeoutError");
+
+        let (_, res_async_fn) = infer_js(
+            "async function load() {\n  return await fetch(\"https://google.com\", { signal: AbortSignal.timeout(5000) });\n}\nawait load();\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_async_fn.diagnostics.len(), 1);
+        assert_eq!(res_async_fn.diagnostics[0].code, TypeDiagCode::MayThrow);
+        assert!(
+            res_async_fn.diagnostics[0]
+                .message
+                .contains("NotAllowedError | TimeoutError | TypeError"),
+            "got: {}",
+            res_async_fn.diagnostics[0].message
+        );
+    }
 }

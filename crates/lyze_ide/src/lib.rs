@@ -677,10 +677,11 @@ fn call_site_throw_line(
     let call_idx = unit.hir.exprs.iter().position(
         |e| matches!(e, Expr::Call { callee, .. } if callee.0 as usize == callee_expr_idx),
     )?;
-    let info = unit
-        .inference
-        .call_throws
-        .get(&lyze_hir::ExprId(call_idx as u32))?;
+    let call_expr_id = lyze_hir::ExprId(call_idx as u32);
+    if let Some(rejects) = unit.inference.call_rejects.get(&call_expr_id) {
+        return Some(Some(format!("// may reject: {}", rejects.join(" | "))));
+    }
+    let info = unit.inference.call_throws.get(&call_expr_id)?;
     Some(match info {
         CallThrowInfo::Never if declared_has_throws => Some("// throws: never".to_string()),
         CallThrowInfo::Never => None,
@@ -790,8 +791,13 @@ fn hover_in_unit(
                     let display = ty
                         .map(|t| display_ty_for_hover(&unit.inference.store, t))
                         .unwrap_or_else(|| "unknown".to_string());
-                    let throw_line = ty
-                        .and_then(|t| fn_throw_suffix(&unit.inference.store, t))
+                    let declared_has_throws =
+                        ty.is_some_and(|t| fn_throw_suffix(&unit.inference.store, t).is_some());
+                    let throw_line = expr_idx
+                        .and_then(|e_idx| call_site_throw_line(unit, e_idx, declared_has_throws))
+                        .unwrap_or_else(|| {
+                            ty.and_then(|t| fn_throw_suffix(&unit.inference.store, t))
+                        })
                         .map(|s| format!("\n{s}"))
                         .unwrap_or_default();
                     let mut contents = format!(
