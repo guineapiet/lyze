@@ -6,8 +6,8 @@ mod lower;
 
 pub use crate::hir::{
     ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingData, BindingId, BindingKind, ClassData,
-    ClassField, ClassMethod, Expr, ExprId, FunctionData, HirSourceMap, HirUnit, ImportSpec,
-    LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
+    ClassField, ClassMethod, ClassMethodKind, Expr, ExprId, FunctionData, HirSourceMap, HirUnit,
+    ImportSpec, LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
     ReferenceData, ScopeData, ScopeId, ScopeKind, Stmt, StmtId, SwitchCase, TopLevelDecl, UnaryOp,
     VarDeclarator,
 };

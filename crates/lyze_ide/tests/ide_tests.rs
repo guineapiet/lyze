@@ -641,3 +641,186 @@ fn signature_help_local_jsdoc_and_html_overloaded_dom() {
     let f_markup = fixture(concat!("/", "/", "- /index.html\n", "<div>($0</div>\n",));
     assert!(signature_help(&f_markup.db, f_markup.cursor_file, f_markup.cursor_offset).is_none());
 }
+
+#[test]
+fn chained_member_and_call_result_and_this_completions() {
+    let f_chain = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const a = { b: { alpha: 1, beta: 'x' } };\n",
+        "a.b.$0\n",
+    ));
+    let chain_items = completions(&f_chain.db, f_chain.cursor_file, f_chain.cursor_offset);
+    let chain_labels: Vec<&str> = chain_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(chain_labels.contains(&"alpha"), "{chain_labels:?}");
+    assert!(chain_labels.contains(&"beta"), "{chain_labels:?}");
+
+    let f_call = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "document.querySelector(\"input\")?.$0\n",
+    ));
+    let call_items = completions(&f_call.db, f_call.cursor_file, f_call.cursor_offset);
+    let call_labels: Vec<&str> = call_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(call_labels.contains(&"value"), "{call_labels:?}");
+    assert!(call_labels.contains(&"checked"), "{call_labels:?}");
+    assert!(call_labels.contains(&"focus"), "{call_labels:?}");
+    assert!(call_labels.contains(&"style"), "{call_labels:?}");
+
+    let f_call_html = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>document.querySelector(\"input\")?.$0</script>\n",
+    ));
+    let call_html_items = completions(
+        &f_call_html.db,
+        f_call_html.cursor_file,
+        f_call_html.cursor_offset,
+    );
+    let call_html_labels: Vec<&str> = call_html_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(call_html_labels.contains(&"value"), "{call_html_labels:?}");
+    assert!(call_html_labels.contains(&"focus"), "{call_html_labels:?}");
+
+    let f_this = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "class C {\n",
+        "  foo = 1;\n",
+        "  bar() {\n",
+        "    this.$0\n",
+        "  }\n",
+        "}\n",
+    ));
+    let this_items = completions(&f_this.db, f_this.cursor_file, f_this.cursor_offset);
+    let this_labels: Vec<&str> = this_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(this_labels.contains(&"foo"), "{this_labels:?}");
+    assert!(this_labels.contains(&"bar"), "{this_labels:?}");
+}
+
+#[test]
+fn html_script_completion_with_earlier_syntax_error() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>\n",
+        "const bad = ;\n",
+        "const obj = { alpha: 1, beta: 2 };\n",
+        "obj.$0\n",
+        "</script>\n",
+    ));
+    let items = completions(&f.db, f.cursor_file, f.cursor_offset);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"alpha"), "{labels:?}");
+    assert!(labels.contains(&"beta"), "{labels:?}");
+}
+
+#[test]
+fn goto_definition_chained_reexports_named_and_default() {
+    let f_named = fixture(concat!(
+        "/",
+        "/",
+        "- /c.js\n",
+        "export function target() { return 42; }\n",
+        "/",
+        "/",
+        "- /b.js\n",
+        "export { target } from './c.js';\n",
+        "/",
+        "/",
+        "- /a.js\n",
+        "import { target } from './b.js';\n",
+        "tar$0get();\n",
+    ));
+    let loc_named =
+        goto_definition(&f_named.db, f_named.cursor_file, f_named.cursor_offset).unwrap();
+    assert_eq!(loc_named.path, PathBuf::from("/c.js"));
+    let c_text = f_named
+        .db
+        .file_for_path(&loc_named.path)
+        .unwrap()
+        .text(&f_named.db);
+    assert_eq!(
+        &c_text[loc_named.span.start as usize..loc_named.span.end as usize],
+        "target"
+    );
+
+    let f_star = fixture(concat!(
+        "/",
+        "/",
+        "- /c.js\n",
+        "export const deep = 99;\n",
+        "/",
+        "/",
+        "- /b.js\n",
+        "export * from './c.js';\n",
+        "/",
+        "/",
+        "- /a.js\n",
+        "import { deep } from './b.js';\n",
+        "de$0ep;\n",
+    ));
+    let loc_star = goto_definition(&f_star.db, f_star.cursor_file, f_star.cursor_offset).unwrap();
+    assert_eq!(loc_star.path, PathBuf::from("/c.js"));
+
+    let f_default = fixture(concat!(
+        "/",
+        "/",
+        "- /c.js\n",
+        "export default function main() { return 1; }\n",
+        "/",
+        "/",
+        "- /b.js\n",
+        "export { default } from './c.js';\n",
+        "/",
+        "/",
+        "- /a.js\n",
+        "import main from './b.js';\n",
+        "ma$0in();\n",
+    ));
+    let loc_default = goto_definition(
+        &f_default.db,
+        f_default.cursor_file,
+        f_default.cursor_offset,
+    )
+    .unwrap();
+    assert_eq!(loc_default.path, PathBuf::from("/c.js"));
+}
+
+#[test]
+fn hover_arr_map_and_importmap_key() {
+    let f_map = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const arr = [1, 2, 3];\n",
+        "const m = arr.m$0ap(x => x * 2);\n",
+    ));
+    let h_map = hover(&f_map.db, f_map.cursor_file, f_map.cursor_offset).unwrap();
+    assert!(
+        !h_map.contents.contains("unknown"),
+        "expected method signature, got: {h_map:?}"
+    );
+    assert!(
+        h_map.contents.contains("=>"),
+        "expected function signature, got: {h_map:?}"
+    );
+
+    let f_im = fixture(concat!(
+        "/",
+        "/",
+        "- /vendor/lib.js\n",
+        "export const x = 1;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script type="importmap">{ "imports": { "l$0ib": "./vendor/lib.js" } }</script>"#,
+        "\n",
+    ));
+    let h_im = hover(&f_im.db, f_im.cursor_file, f_im.cursor_offset).unwrap();
+    assert!(h_im.contents.contains("/vendor/lib.js"), "{h_im:?}");
+}

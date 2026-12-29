@@ -195,6 +195,7 @@ pub(crate) fn eval_type_expr(
             let mut props: Vec<PropTy> = Vec::new();
             let mut index_sig: Option<TypeId> = None;
             let mut all_objects = true;
+            let mut primitive: Option<TypeId> = None;
             let mut last = TypeStore::ANY;
             for item in items {
                 let id = eval_type_expr(
@@ -219,15 +220,35 @@ pub(crate) fn eval_type_expr(
                     }
                 } else {
                     all_objects = false;
+                    if matches!(
+                        store.get(id),
+                        Ty::String
+                            | Ty::Number
+                            | Ty::Boolean
+                            | Ty::BigInt
+                            | Ty::Symbol
+                            | Ty::StringLiteral(_)
+                            | Ty::NumberLiteral(_)
+                            | Ty::BoolLiteral(_)
+                    ) && primitive.is_none()
+                    {
+                        primitive = Some(id);
+                    }
                 }
             }
             if all_objects {
                 store.object_full(props, index_sig, None)
+            } else if let Some(prim) = primitive {
+                prim
             } else {
                 last
             }
         }
-        TypeExpr::Object { props, index_sig } => {
+        TypeExpr::Object {
+            props,
+            index_sig,
+            ctor_sig,
+        } => {
             let evaluated = props
                 .iter()
                 .map(|p| eval_prop(store, p, typedefs, builtins, depth + 1, unsupported_count))
@@ -235,7 +256,17 @@ pub(crate) fn eval_type_expr(
             let idx = index_sig.as_deref().map(|i| {
                 eval_type_expr(store, i, typedefs, builtins, depth + 1, unsupported_count)
             });
-            store.object_full(evaluated, idx, None)
+            let ctor = ctor_sig.as_deref().map(|s| {
+                Box::new(eval_fn_sig(
+                    store,
+                    s,
+                    typedefs,
+                    builtins,
+                    depth + 1,
+                    unsupported_count,
+                ))
+            });
+            store.object_with_ctor(evaluated, idx, None, ctor)
         }
         TypeExpr::Function(sig) => {
             let fn_sig = eval_fn_sig(store, sig, typedefs, builtins, depth + 1, unsupported_count);

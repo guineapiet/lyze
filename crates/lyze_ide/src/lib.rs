@@ -10,7 +10,10 @@ use lyze_hir::{
     html_structure, unit_hir, unit_source_map,
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
-use lyze_types::{EnvKind, FnSig, Ty, TypeId, TypeStore, builtin_globals, list_properties};
+use lyze_types::{
+    EnvKind, FnSig, InferOptions, Ty, TypeId, TypeStore, builtin_globals, infer_unit,
+    list_properties,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HoverResult {
@@ -449,14 +452,19 @@ fn hover_html_attr_or_importmap(db: &dyn Db, file: SourceFile, offset: u32) -> O
             let local = offset.saturating_sub(body_span.start);
 
             for (idx, (_, raw_val)) in data.imports.iter().enumerate() {
-                if let Some(&(_, val_span)) = map_sm.import_spans.get(idx)
-                    && span_contains(val_span, local)
-                {
-                    let contents = format_importmap_target(db, file, raw_val);
-                    return Some(HoverResult {
-                        contents,
-                        span: val_span.offset_by(body_span.start),
-                    });
+                if let Some(&(key_span, val_span)) = map_sm.import_spans.get(idx) {
+                    if span_contains(val_span, local) {
+                        return Some(HoverResult {
+                            contents: format_importmap_target(db, file, raw_val),
+                            span: val_span.offset_by(body_span.start),
+                        });
+                    }
+                    if span_contains(key_span, local) {
+                        return Some(HoverResult {
+                            contents: format_importmap_target(db, file, raw_val),
+                            span: key_span.offset_by(body_span.start),
+                        });
+                    }
                 }
             }
 
@@ -465,14 +473,19 @@ fn hover_html_attr_or_importmap(db: &dyn Db, file: SourceFile, offset: u32) -> O
                     continue;
                 };
                 for (e_idx, (_, raw_val)) in entries.iter().enumerate() {
-                    if let Some(&(_, val_span)) = entry_spans.get(e_idx)
-                        && span_contains(val_span, local)
-                    {
-                        let contents = format_importmap_target(db, file, raw_val);
-                        return Some(HoverResult {
-                            contents,
-                            span: val_span.offset_by(body_span.start),
-                        });
+                    if let Some(&(key_span, val_span)) = entry_spans.get(e_idx) {
+                        if span_contains(val_span, local) {
+                            return Some(HoverResult {
+                                contents: format_importmap_target(db, file, raw_val),
+                                span: val_span.offset_by(body_span.start),
+                            });
+                        }
+                        if span_contains(key_span, local) {
+                            return Some(HoverResult {
+                                contents: format_importmap_target(db, file, raw_val),
+                                span: key_span.offset_by(body_span.start),
+                            });
+                        }
                     }
                 }
             }
@@ -684,9 +697,17 @@ struct OpenFrame {
     commas: u32,
 }
 
+fn snap_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 fn scan_call_context(text: &str, offset: u32) -> Option<(&str, u32)> {
     let bytes = text.as_bytes();
-    let end = (offset as usize).min(bytes.len());
+    let end = snap_char_boundary(text, offset as usize);
     let mut stack: Vec<OpenFrame> = Vec::new();
     let mut i = 0usize;
 
@@ -891,7 +912,7 @@ fn signature_help_in_js(
 
 fn repair_unclosed_calls(raw_text: &str, local_offset: u32) -> Option<String> {
     let bytes = raw_text.as_bytes();
-    let end = (local_offset as usize).min(bytes.len());
+    let end = snap_char_boundary(raw_text, local_offset as usize);
     let mut stack = Vec::new();
     let mut i = 0usize;
     while i < end {
@@ -1136,20 +1157,32 @@ fn resolve_import_binding_def(
         else {
             return None;
         };
-        let span = db
-            .file_for_path(&path)
-            .and_then(|target| find_exported_binding_span(db, target, &spec.imported))
-            .unwrap_or_else(|| TextSpan::new(0, 0));
-        return Some(Location { path, span });
+        if let Some(target) = db.file_for_path(&path) {
+            let mut visited = HashSet::new();
+            visited.insert(lyze_db::normalize_path(from_file.path(db)));
+            if let Some(loc) = find_exported_binding_loc(db, target, &spec.imported, &mut visited) {
+                return Some(loc);
+            }
+        }
+        return Some(Location {
+            path,
+            span: TextSpan::new(0, 0),
+        });
     }
     None
 }
 
-fn find_exported_binding_span(
+fn find_exported_binding_loc(
     db: &dyn Db,
     file: SourceFile,
     export_name: &str,
-) -> Option<TextSpan> {
+    visited: &mut HashSet<PathBuf>,
+) -> Option<Location> {
+    let norm = lyze_db::normalize_path(file.path(db));
+    if !visited.insert(norm) {
+        return None;
+    }
+
     let unit = JsUnit::Standalone(file);
     let hir = unit_hir(db, unit);
     let source_map = unit_source_map(db, unit);
@@ -1158,26 +1191,70 @@ fn find_exported_binding_span(
         .top_level_decls
         .iter()
         .find(|d| d.name.as_ref() == export_name)
+        && let Some(&span) = source_map.binding_spans.get(decl.binding.0 as usize)
     {
-        return source_map
-            .binding_spans
-            .get(decl.binding.0 as usize)
-            .copied();
+        return Some(Location {
+            path: file.path(db).to_path_buf(),
+            span,
+        });
     }
 
     for &stmt_id in &hir.root_stmts {
         match &hir.stmts[stmt_id.0 as usize] {
-            Stmt::ExportNamed { specifiers, .. } => {
+            Stmt::ExportNamed {
+                source: None,
+                specifiers,
+                ..
+            } => {
                 for (_, exported, local_bid) in specifiers {
                     if exported.as_ref() == export_name
                         && let Some(bid) = local_bid
+                        && let Some(&span) = source_map.binding_spans.get(bid.0 as usize)
                     {
-                        return source_map.binding_spans.get(bid.0 as usize).copied();
+                        return Some(Location {
+                            path: file.path(db).to_path_buf(),
+                            span,
+                        });
                     }
                 }
             }
+            Stmt::ExportNamed {
+                source: Some(src),
+                specifiers,
+                ..
+            } => {
+                for (local_name, exported, _) in specifiers {
+                    if exported.as_ref() == export_name
+                        && let ResolutionResult::LocalFile(target_path) =
+                            resolve_specifier(db, file, src, ResolveMode::Esm, None)
+                        && let Some(target_file) = db.file_for_path(&target_path)
+                        && let Some(loc) =
+                            find_exported_binding_loc(db, target_file, local_name, visited)
+                    {
+                        return Some(loc);
+                    }
+                }
+            }
+            Stmt::ExportAll {
+                source: src,
+                exported: None,
+            } if export_name != "default" => {
+                if let ResolutionResult::LocalFile(target_path) =
+                    resolve_specifier(db, file, src, ResolveMode::Esm, None)
+                    && let Some(target_file) = db.file_for_path(&target_path)
+                    && let Some(loc) =
+                        find_exported_binding_loc(db, target_file, export_name, visited)
+                {
+                    return Some(loc);
+                }
+            }
             Stmt::ExportDefault { .. } if export_name == "default" => {
-                return source_map.stmt_spans.get(stmt_id.0 as usize).copied();
+                if let Some(&span) = source_map.stmt_spans.get(stmt_id.0 as usize) {
+                    return Some(Location {
+                        path: file.path(db).to_path_buf(),
+                        span,
+                    });
+                }
             }
             _ => {}
         }
@@ -1278,16 +1355,22 @@ fn target_at_offset(
 fn collect_pattern_bindings(pattern: &Pattern, out: &mut Vec<BindingId>) {
     match pattern {
         Pattern::Ident(bid) => out.push(*bid),
-        Pattern::Object(fields) => {
-            for (_, inner, _) in fields {
+        Pattern::Object { props, rest } => {
+            for (_, inner, _) in props {
                 collect_pattern_bindings(inner, out);
             }
+            if let Some(r) = rest {
+                collect_pattern_bindings(r, out);
+            }
         }
-        Pattern::Array(items) => {
-            for (inner, _) in items {
+        Pattern::Array { elements, rest } => {
+            for (inner, _) in elements {
                 if let Some(p) = inner {
                     collect_pattern_bindings(p, out);
                 }
+            }
+            if let Some(r) = rest {
+                collect_pattern_bindings(r, out);
             }
         }
         Pattern::Other => {}
@@ -1298,9 +1381,64 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-fn scan_completion_context(text: &str, offset: u32) -> (&str, Option<&str>) {
+enum CompletionReceiver<'a> {
+    Chain(Vec<(&'a str, bool)>),
+    Call {
+        close_paren: usize,
+        optional: bool,
+        trailing: Vec<(&'a str, bool)>,
+    },
+}
+
+fn find_matching_open_paren(bytes: &[u8], close_paren: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = close_paren;
+    loop {
+        let b = bytes[i];
+        match b {
+            b'\'' | b'"' | b'`' => {
+                let quote = b;
+                if i == 0 {
+                    return None;
+                }
+                i -= 1;
+                loop {
+                    if bytes[i] == quote {
+                        let mut slashes = 0usize;
+                        let mut k = i;
+                        while k > 0 && bytes[k - 1] == b'\\' {
+                            slashes += 1;
+                            k -= 1;
+                        }
+                        if slashes.is_multiple_of(2) {
+                            break;
+                        }
+                    }
+                    if i == 0 {
+                        return None;
+                    }
+                    i -= 1;
+                }
+            }
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        if i == 0 {
+            return None;
+        }
+        i -= 1;
+    }
+}
+
+fn scan_completion_context(text: &str, offset: u32) -> (&str, Option<CompletionReceiver<'_>>) {
     let bytes = text.as_bytes();
-    let end = (offset as usize).min(bytes.len());
+    let end = snap_char_boundary(text, offset as usize);
 
     let mut prefix_start = end;
     while prefix_start > 0 && is_ident_byte(bytes[prefix_start - 1]) {
@@ -1313,21 +1451,64 @@ fn scan_completion_context(text: &str, offset: u32) -> (&str, Option<&str>) {
         dot_pos -= 1;
     }
 
-    if dot_pos > 0 && bytes[dot_pos - 1] == b'.' {
-        let mut recv_end = dot_pos - 1;
-        if recv_end > 0 && bytes[recv_end - 1] == b'?' {
+    if dot_pos == 0 || bytes[dot_pos - 1] != b'.' {
+        return (prefix, None);
+    }
+
+    let mut trailing: Vec<(&str, bool)> = Vec::new();
+    let mut cur_dot = dot_pos;
+
+    loop {
+        let mut recv_end = cur_dot - 1;
+        let optional = recv_end > 0 && bytes[recv_end - 1] == b'?';
+        if optional {
             recv_end -= 1;
         }
         while recv_end > 0 && bytes[recv_end - 1].is_ascii_whitespace() {
             recv_end -= 1;
         }
+        if recv_end == 0 {
+            break;
+        }
+        if bytes[recv_end - 1] == b')' {
+            let close_paren = recv_end - 1;
+            if find_matching_open_paren(bytes, close_paren).is_some() {
+                trailing.reverse();
+                return (
+                    prefix,
+                    Some(CompletionReceiver::Call {
+                        close_paren,
+                        optional,
+                        trailing,
+                    }),
+                );
+            }
+            break;
+        }
         let mut recv_start = recv_end;
         while recv_start > 0 && is_ident_byte(bytes[recv_start - 1]) {
             recv_start -= 1;
         }
-        if recv_start < recv_end {
-            return (prefix, Some(&text[recv_start..recv_end]));
+        if recv_start == recv_end {
+            break;
         }
+        trailing.push((&text[recv_start..recv_end], optional));
+
+        let mut prev_dot = recv_start;
+        while prev_dot > 0 && bytes[prev_dot - 1].is_ascii_whitespace() {
+            prev_dot -= 1;
+        }
+        if prev_dot > 0 && bytes[prev_dot - 1] == b'.' {
+            cur_dot = prev_dot;
+            continue;
+        }
+        trailing.reverse();
+        return (prefix, Some(CompletionReceiver::Chain(trailing)));
+    }
+
+    if !trailing.is_empty() {
+        trailing.reverse();
+        return (prefix, Some(CompletionReceiver::Chain(trailing)));
     }
 
     (prefix, None)
@@ -1335,7 +1516,7 @@ fn scan_completion_context(text: &str, offset: u32) -> (&str, Option<&str>) {
 
 fn repair_trailing_dot(raw_text: &str, local_offset: u32) -> Option<String> {
     let bytes = raw_text.as_bytes();
-    let end = (local_offset as usize).min(bytes.len());
+    let end = snap_char_boundary(raw_text, local_offset as usize);
     let mut prefix_start = end;
     while prefix_start > 0 && is_ident_byte(bytes[prefix_start - 1]) {
         prefix_start -= 1;
@@ -1356,6 +1537,302 @@ fn repair_trailing_dot(raw_text: &str, local_offset: u32) -> Option<String> {
     None
 }
 
+fn strip_nullish(store: &mut TypeStore, ty: TypeId) -> TypeId {
+    match store.get(ty) {
+        Ty::Union(members) => {
+            let filtered: Vec<TypeId> = members
+                .iter()
+                .copied()
+                .filter(|&m| !matches!(store.get(m), Ty::Null | Ty::Undefined))
+                .collect();
+            if filtered.is_empty() {
+                TypeStore::NEVER
+            } else if filtered.len() == 1 {
+                filtered[0]
+            } else if filtered.len() == members.len() {
+                ty
+            } else {
+                store.union(filtered)
+            }
+        }
+        _ => ty,
+    }
+}
+
+fn class_instance_type(store: &TypeStore, ctor_ty: TypeId) -> Option<TypeId> {
+    match store.get(ctor_ty) {
+        Ty::Function(sig) => Some(sig.ret),
+        Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.ret),
+        _ => None,
+    }
+}
+
+fn find_enclosing_class_instance_type(
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    store: &TypeStore,
+    binding_types: &[TypeId],
+    expr_types: &[TypeId],
+    offset: u32,
+) -> Option<TypeId> {
+    let mut best: Option<(u32, TypeId)> = None;
+
+    for (idx, stmt) in hir.stmts.iter().enumerate() {
+        let Stmt::ClassDecl(cls) = stmt else {
+            continue;
+        };
+        let Some(&span) = source_map.stmt_spans.get(idx) else {
+            continue;
+        };
+        if !span_contains(span, offset) {
+            continue;
+        }
+        let Some(bid) = cls.name else {
+            continue;
+        };
+        let Some(&ctor_ty) = binding_types.get(bid.0 as usize) else {
+            continue;
+        };
+        let Some(inst_ty) = class_instance_type(store, ctor_ty) else {
+            continue;
+        };
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len) {
+            best = Some((len, inst_ty));
+        }
+    }
+
+    for (idx, expr) in hir.exprs.iter().enumerate() {
+        let lyze_hir::Expr::Class(cls) = expr else {
+            continue;
+        };
+        let Some(&span) = source_map.expr_spans.get(idx) else {
+            continue;
+        };
+        if !span_contains(span, offset) {
+            continue;
+        }
+        let inst_ty = expr_types
+            .get(idx)
+            .copied()
+            .and_then(|ty| class_instance_type(store, ty))
+            .or_else(|| {
+                cls.name
+                    .and_then(|bid| binding_types.get(bid.0 as usize).copied())
+                    .and_then(|ty| class_instance_type(store, ty))
+            });
+        let Some(inst_ty) = inst_ty else {
+            continue;
+        };
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len) {
+            best = Some((len, inst_ty));
+        }
+    }
+
+    best.map(|(_, ty)| ty)
+}
+
+fn find_call_expr_type(
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    expr_types: &[TypeId],
+    close_paren: usize,
+) -> Option<TypeId> {
+    let target_end = (close_paren + 1) as u32;
+    for (idx, expr) in hir.exprs.iter().enumerate() {
+        if !matches!(expr, lyze_hir::Expr::Call { .. }) {
+            continue;
+        }
+        if let Some(&span) = source_map.expr_spans.get(idx)
+            && span.end == target_end
+            && let Some(&ty) = expr_types.get(idx)
+        {
+            return Some(ty);
+        }
+    }
+    for (idx, &span) in source_map.expr_spans.iter().enumerate() {
+        if span.end == target_end
+            && let Some(&ty) = expr_types.get(idx)
+        {
+            return Some(ty);
+        }
+    }
+    None
+}
+
+fn blank_line_containing(text: &mut [u8], pos: usize) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let idx = pos.min(text.len() - 1);
+    let mut start = idx;
+    while start > 0 && text[start - 1] != b'\n' {
+        start -= 1;
+    }
+    let mut end = idx;
+    while end < text.len() && text[end] != b'\n' {
+        end += 1;
+    }
+    let mut changed = false;
+    for b in &mut text[start..end] {
+        if *b != b' ' && *b != b'\r' {
+            *b = b' ';
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn infer_repaired_completion_unit(
+    raw_text: &str,
+    local_offset: u32,
+    env: EnvKind,
+) -> Option<(
+    std::sync::Arc<HirUnit>,
+    std::sync::Arc<HirSourceMap>,
+    lyze_types::UnitInferenceResult,
+)> {
+    let mut candidate =
+        repair_trailing_dot(raw_text, local_offset).unwrap_or_else(|| raw_text.to_string());
+    let cursor_line_start = raw_text
+        .as_bytes()
+        .get(..snap_char_boundary(raw_text, local_offset as usize))
+        .and_then(|prefix| prefix.iter().rposition(|&b| b == b'\n').map(|i| i + 1))
+        .unwrap_or(0);
+
+    let mut best_result = None;
+    for _ in 0..4 {
+        let tmp_db = RootDatabase::new();
+        let tmp_file = SourceFile::new(
+            &tmp_db,
+            PathBuf::from("/__lyze_completion__.js"),
+            FileKind::Js,
+            candidate.as_str().into(),
+        );
+        let tmp_unit = JsUnit::Standalone(tmp_file);
+        let hir = unit_hir(&tmp_db, tmp_unit);
+        let source_map = unit_source_map(&tmp_db, tmp_unit);
+        let inference = infer_unit(
+            &hir,
+            &InferOptions {
+                env,
+                ..InferOptions::default()
+            },
+        );
+        let has_errors = hir.has_syntax_errors;
+        best_result = Some((hir, source_map, inference));
+        if !has_errors {
+            break;
+        }
+        let diags = lyze_hir::unit_syntax_diagnostics(&tmp_db, tmp_unit);
+        let mut bytes = candidate.into_bytes();
+        let mut changed = false;
+        for diag in diags.iter() {
+            let pos = diag.span.start as usize;
+            if pos < cursor_line_start {
+                changed |= blank_line_containing(&mut bytes, pos);
+            }
+        }
+        candidate = String::from_utf8(bytes).ok()?;
+        if !changed {
+            break;
+        }
+    }
+
+    best_result
+}
+
+fn resolve_chain_root(
+    root_name: &str,
+    local_offset: u32,
+    unit: Option<&InferredUnit>,
+    repaired: Option<&(
+        std::sync::Arc<HirUnit>,
+        std::sync::Arc<HirSourceMap>,
+        lyze_types::UnitInferenceResult,
+    )>,
+    env: EnvKind,
+) -> Option<(TypeStore, TypeId)> {
+    if root_name == "this" {
+        if let Some(u) = unit
+            && let Some(ty) = find_enclosing_class_instance_type(
+                &u.hir,
+                &u.source_map,
+                &u.inference.store,
+                &u.inference.binding_types,
+                &u.inference.expr_types,
+                local_offset,
+            )
+        {
+            return Some((u.inference.store.clone(), ty));
+        }
+        if let Some((hir, sm, inf)) = repaired
+            && let Some(ty) = find_enclosing_class_instance_type(
+                hir,
+                sm,
+                &inf.store,
+                &inf.binding_types,
+                &inf.expr_types,
+                local_offset,
+            )
+        {
+            return Some((inf.store.clone(), ty));
+        }
+        return None;
+    }
+
+    if let Some(u) = unit
+        && let Some(idx) = u
+            .hir
+            .bindings
+            .iter()
+            .rposition(|b| b.name.as_ref() == root_name)
+        && let Some(&ty) = u.inference.binding_types.get(idx)
+        && !matches!(u.inference.store.get(ty), Ty::Error | Ty::Never)
+    {
+        return Some((u.inference.store.clone(), ty));
+    }
+
+    if let Some((hir, _, inf)) = repaired
+        && let Some(idx) = hir
+            .bindings
+            .iter()
+            .rposition(|b| b.name.as_ref() == root_name)
+        && let Some(&ty) = inf.binding_types.get(idx)
+        && !matches!(inf.store.get(ty), Ty::Error | Ty::Never)
+    {
+        return Some((inf.store.clone(), ty));
+    }
+
+    let mut store = TypeStore::new();
+    let globals = builtin_globals(&mut store, env);
+    globals
+        .into_iter()
+        .find(|(n, _)| n.as_ref() == root_name)
+        .map(|(_, ty)| (store, ty))
+}
+
+fn walk_property_chain(
+    store: &mut TypeStore,
+    mut current_ty: TypeId,
+    segments: &[(&str, bool)],
+    strip_last: bool,
+) -> Option<TypeId> {
+    for &(prop_name, optional) in segments {
+        if optional {
+            current_ty = strip_nullish(store, current_ty);
+        }
+        let props = list_properties(store, current_ty);
+        let (_, prop_ty) = props.into_iter().find(|(n, _)| n.as_ref() == prop_name)?;
+        current_ty = prop_ty;
+    }
+    if strip_last {
+        current_ty = strip_nullish(store, current_ty);
+    }
+    Some(current_ty)
+}
+
 fn complete_in_js(
     raw_text: &str,
     local_offset: u32,
@@ -1368,51 +1845,64 @@ fn complete_in_js(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
-    if let Some(recv_name) = receiver {
-        let mut resolved: Option<(TypeStore, TypeId)> = None;
-
-        if let Some(u) = unit
-            && let Some(idx) = u
-                .hir
-                .bindings
-                .iter()
-                .rposition(|b| b.name.as_ref() == recv_name)
-            && let Some(&ty) = u.inference.binding_types.get(idx)
-        {
-            resolved = Some((u.inference.store.clone(), ty));
-        }
-
-        if resolved.is_none()
-            && let Some(repaired) = repair_trailing_dot(raw_text, local_offset)
-        {
-            let tmp_db = RootDatabase::new();
-            let tmp_file = SourceFile::new(
-                &tmp_db,
-                PathBuf::from("/__lyze_completion__.js"),
-                FileKind::Js,
-                repaired.into(),
-            );
-            let tmp_units =
-                lyze_check::infer_file_units(&tmp_db, tmp_file, CheckOptions::default());
-            if let Some(u) = tmp_units.first()
-                && let Some(idx) = u
-                    .hir
-                    .bindings
-                    .iter()
-                    .rposition(|b| b.name.as_ref() == recv_name)
-                && let Some(&ty) = u.inference.binding_types.get(idx)
-            {
-                resolved = Some((u.inference.store.clone(), ty));
+    if let Some(recv) = receiver {
+        let repaired = infer_repaired_completion_unit(raw_text, local_offset, env);
+        let resolved: Option<(TypeStore, TypeId)> = match recv {
+            CompletionReceiver::Chain(segments) => {
+                let (root_name, root_opt) = segments[0];
+                resolve_chain_root(root_name, local_offset, unit, repaired.as_ref(), env).and_then(
+                    |(mut store, mut root_ty)| {
+                        if root_opt {
+                            root_ty = strip_nullish(&mut store, root_ty);
+                        }
+                        let mut prev_opt = root_opt;
+                        for &(seg_name, seg_opt) in &segments[1..] {
+                            if prev_opt {
+                                root_ty = strip_nullish(&mut store, root_ty);
+                            }
+                            let props = list_properties(&mut store, root_ty);
+                            let (_, prop_ty) =
+                                props.into_iter().find(|(n, _)| n.as_ref() == seg_name)?;
+                            root_ty = prop_ty;
+                            prev_opt = seg_opt;
+                        }
+                        if prev_opt {
+                            root_ty = strip_nullish(&mut store, root_ty);
+                        }
+                        Some((store, root_ty))
+                    },
+                )
             }
-        }
-
-        if resolved.is_none() {
-            let mut store = TypeStore::new();
-            let globals = builtin_globals(&mut store, env);
-            if let Some((_, ty)) = globals.into_iter().find(|(n, _)| n.as_ref() == recv_name) {
-                resolved = Some((store, ty));
+            CompletionReceiver::Call {
+                close_paren,
+                optional,
+                trailing,
+            } => {
+                let base = unit
+                    .and_then(|u| {
+                        find_call_expr_type(
+                            &u.hir,
+                            &u.source_map,
+                            &u.inference.expr_types,
+                            close_paren,
+                        )
+                        .map(|ty| (u.inference.store.clone(), ty))
+                    })
+                    .or_else(|| {
+                        repaired.as_ref().and_then(|(hir, sm, inf)| {
+                            find_call_expr_type(hir, sm, &inf.expr_types, close_paren)
+                                .map(|ty| (inf.store.clone(), ty))
+                        })
+                    });
+                base.and_then(|(mut store, mut ty)| {
+                    if optional {
+                        ty = strip_nullish(&mut store, ty);
+                    }
+                    let final_ty = walk_property_chain(&mut store, ty, &trailing, false)?;
+                    Some((store, final_ty))
+                })
             }
-        }
+        };
 
         if let Some((mut store, recv_ty)) = resolved {
             for (name, prop_ty) in list_properties(&mut store, recv_ty) {
@@ -1561,8 +2051,8 @@ fn complete_html_script_src(
         }
     }
     let src_span = matched_span?;
-    let prefix_end = (offset as usize).min(src_span.end as usize);
-    let prefix_start = (src_span.start as usize).min(prefix_end);
+    let prefix_end = snap_char_boundary(html_text, (offset as usize).min(src_span.end as usize));
+    let prefix_start = snap_char_boundary(html_text, (src_span.start as usize).min(prefix_end));
     let prefix = html_text.get(prefix_start..prefix_end).unwrap_or("");
 
     let base_dir = html_file.path(db).parent().unwrap_or_else(|| Path::new(""));
@@ -1821,5 +2311,24 @@ fn collect_unit_symbols(
             kind,
             span: span.offset_by(base_offset),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_multibyte_offsets_never_panic() {
+        let text = "const café = \"🚀\";\nconsole.log(café.toUpperCase());\nconst arr = [1, 2];\narr.map((x) => x + 1);\n";
+        let db = RootDatabase::new();
+        let file = SourceFile::new(&db, PathBuf::from("/utf8.js"), FileKind::Js, text.into());
+        for offset in 0..=(text.len() as u32) {
+            let _ = completions(&db, file, offset);
+            let _ = hover(&db, file, offset);
+            let _ = goto_definition(&db, file, offset);
+            let _ = find_references(&db, file, offset);
+            let _ = signature_help(&db, file, offset);
+        }
     }
 }

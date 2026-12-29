@@ -1,0 +1,630 @@
+use std::collections::{BTreeMap, HashSet};
+
+use lyze_hir::{BindingKind, Expr, ExprId, Pattern, Stmt, StmtId, UnaryOp};
+
+use crate::builtins::lookup_member_on_type;
+use crate::ty::{Ty, TypeId, TypeStore};
+
+use super::{FlowEnv, InferCtx, TypeDiagCode};
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn infer_stmt_list(&mut self, stmts: &[StmtId], env: &mut FlowEnv) {
+        for &stmt_id in stmts {
+            if let Stmt::FunctionDecl(func) = &self.hir.stmts[stmt_id.0 as usize]
+                && let Some(b) = func.name
+                && matches!(
+                    self.store.get(env.get_binding(b)),
+                    Ty::Unknown | Ty::Dynamic(_)
+                )
+            {
+                let jsdoc = self.jsdoc_map.get(&b).copied();
+                let sig = self.make_placeholder_fn_sig(func, jsdoc);
+                if jsdoc.is_none_or(|j| j.params.is_empty()) {
+                    self.unannotated_fn_bindings.insert(b);
+                }
+                let ty = self.store.intern(Ty::Function(sig));
+                self.define_binding_both(env, b, ty);
+            }
+        }
+        for &stmt_id in stmts {
+            if env.terminated {
+                break;
+            }
+            self.infer_stmt(stmt_id, env);
+        }
+    }
+
+    pub(super) fn infer_stmt(&mut self, stmt_id: StmtId, env: &mut FlowEnv) {
+        let stmt = self.hir.stmts[stmt_id.0 as usize].clone();
+        match stmt {
+            Stmt::Expr(expr_id) => {
+                let ty = self.infer_expr(expr_id, env, None);
+                if self.store.is_promise(ty) && !self.is_ignored_promise_expr(expr_id) {
+                    self.emit(
+                        TypeDiagCode::FloatingPromise,
+                        expr_id,
+                        format!(
+                            "Promise of type `{}` is not awaited or handled",
+                            self.store.display(ty)
+                        ),
+                        Some("Add `await` or attach `.catch(...)`".to_string()),
+                    );
+                }
+            }
+            Stmt::VarDecl { declarators, kind } => self.infer_var_decl(declarators, kind, env),
+            Stmt::Block(stmts) => self.infer_stmt_list(&stmts, env),
+            Stmt::If {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let _ = self.infer_expr(test, env, None);
+                let mut then_env = env.clone();
+                let mut else_env = env.clone();
+                self.apply_condition_narrowing(test, true, &mut then_env);
+                self.apply_condition_narrowing(test, false, &mut else_env);
+
+                self.infer_stmt(consequent, &mut then_env);
+                if let Some(alt) = alternate {
+                    self.infer_stmt(alt, &mut else_env);
+                }
+                *env = then_env.join(&else_env, &mut self.store);
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+            } => self.infer_switch(discriminant, &cases, env),
+            Stmt::While { test, body } => self.infer_while(test, body, env),
+            Stmt::DoWhile { body, test } => self.infer_do_while(body, test, env),
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+            } => self.infer_for(init, test, update, body, env),
+            Stmt::ForIn {
+                binding,
+                right,
+                body,
+            } => {
+                let _ = self.infer_expr(right, env, None);
+                if let Some(b) = binding {
+                    self.define_binding_both(env, b, TypeStore::STRING);
+                }
+                self.loop_break_envs.push(Vec::new());
+                self.infer_stmt(body, env);
+                let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+                let mut merged = env.clone();
+                for b_env in break_envs {
+                    merged = merged.join(&b_env, &mut self.store);
+                }
+                *env = merged;
+            }
+            Stmt::ForOf {
+                binding,
+                right,
+                body,
+                ..
+            } => {
+                let r_ty = self.infer_expr(right, env, None);
+                let elem_ty = match self.store.get(r_ty).clone() {
+                    Ty::Array(e) => e,
+                    Ty::Tuple(items) => self.store.union(items),
+                    Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
+                    Ty::Set(v) => v,
+                    Ty::Any | Ty::Dynamic(_) | Ty::Error => r_ty,
+                    _ => TypeStore::UNKNOWN,
+                };
+                if let Some(b) = binding {
+                    self.define_binding_both(env, b, elem_ty);
+                }
+                self.loop_break_envs.push(Vec::new());
+                self.infer_stmt(body, env);
+                let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+                let mut merged = env.clone();
+                for b_env in break_envs {
+                    merged = merged.join(&b_env, &mut self.store);
+                }
+                *env = merged;
+            }
+            Stmt::Return(expr_opt) => {
+                let ty = if let Some(expr_id) = expr_opt {
+                    self.infer_expr(expr_id, env, None)
+                } else {
+                    TypeStore::VOID
+                };
+                if let Some(Some(expected)) = self.return_expected_stack.last().copied()
+                    && !self.store.is_assignable(ty, expected)
+                    && let Some(expr_id) = expr_opt
+                {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        expr_id,
+                        format!(
+                            "Type `{}` is not assignable to return type `{}`",
+                            self.store.display(ty),
+                            self.store.display(expected)
+                        ),
+                        None,
+                    );
+                }
+                if let Some(frame) = self.return_stack.last_mut() {
+                    frame.push(ty);
+                }
+                env.terminated = true;
+            }
+            Stmt::Throw(expr_id) => {
+                let _ = self.infer_expr(expr_id, env, None);
+                env.terminated = true;
+            }
+            Stmt::Break => {
+                if let Some(breaks) = self.loop_break_envs.last_mut() {
+                    breaks.push(env.clone());
+                }
+                env.terminated = true;
+            }
+            Stmt::Continue => {
+                env.terminated = true;
+            }
+            Stmt::Try {
+                block,
+                catch_param,
+                catch_body,
+                finally_body,
+            } => {
+                let pre_try = env.clone();
+                let mut try_env = env.clone();
+                self.infer_stmt_list(&block, &mut try_env);
+                if let Some(cb) = catch_body {
+                    let mut catch_env = pre_try.join_ignoring_terminated(&try_env, &mut self.store);
+                    if let Some(cp) = catch_param {
+                        self.define_binding_both(&mut catch_env, cp, TypeStore::UNKNOWN);
+                    }
+                    self.infer_stmt_list(&cb, &mut catch_env);
+                    *env = try_env.join(&catch_env, &mut self.store);
+                } else {
+                    *env = try_env;
+                }
+                if let Some(fb) = finally_body {
+                    let pre_finally_terminated = env.terminated;
+                    env.terminated = false;
+                    self.infer_stmt_list(&fb, env);
+                    env.terminated = pre_finally_terminated || env.terminated;
+                }
+            }
+            Stmt::FunctionDecl(func) => {
+                let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
+                let ty = self.infer_function(&func, env, None, jsdoc);
+                if let Some(b) = func.name {
+                    self.define_binding_both(env, b, ty);
+                    if jsdoc.is_none_or(|j| j.params.is_empty()) {
+                        self.unannotated_fn_bindings.insert(b);
+                    } else {
+                        self.unannotated_fn_bindings.remove(&b);
+                    }
+                }
+            }
+            Stmt::ClassDecl(class) => {
+                let ctor_ty = self.infer_class(&class, env);
+                if let Some(b) = class.name {
+                    self.define_binding_both(env, b, ctor_ty);
+                }
+            }
+            Stmt::ImportDecl { specifiers, .. } => {
+                for spec in specifiers {
+                    if !self.seeded_imports.contains(&spec.local) {
+                        self.define_binding_both(env, spec.local, TypeStore::DYNAMIC_PARAM);
+                    }
+                }
+            }
+            Stmt::ExportNamed { decl, .. } => {
+                if let Some(d) = decl {
+                    self.infer_stmt(d, env);
+                }
+            }
+            Stmt::ExportDefault { expr, decl } => {
+                if let Some(e) = expr {
+                    let ty = self.infer_expr(e, env, None);
+                    self.default_export_ty = Some(ty);
+                }
+                if let Some(d) = decl {
+                    let decl_stmt = self.hir.stmts[d.0 as usize].clone();
+                    match decl_stmt {
+                        Stmt::FunctionDecl(func) => {
+                            let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
+                            let ty = self.infer_function(&func, env, None, jsdoc);
+                            if let Some(b) = func.name {
+                                self.define_binding_both(env, b, ty);
+                            }
+                            self.default_export_ty = Some(ty);
+                        }
+                        Stmt::ClassDecl(class) => {
+                            let ctor_ty = self.infer_class(&class, env);
+                            if let Some(b) = class.name {
+                                self.define_binding_both(env, b, ctor_ty);
+                            }
+                            self.default_export_ty = Some(ctor_ty);
+                        }
+                        _ => self.infer_stmt(d, env),
+                    }
+                }
+            }
+            Stmt::ExportAll { .. } | Stmt::Empty => {}
+        }
+    }
+
+    fn infer_var_decl(
+        &mut self,
+        declarators: Vec<lyze_hir::VarDeclarator>,
+        kind: BindingKind,
+        env: &mut FlowEnv,
+    ) {
+        let is_const = kind == BindingKind::Const;
+        for decl in declarators {
+            let jsdoc = match &decl.pattern {
+                Pattern::Ident(b) => self.jsdoc_map.get(b).copied(),
+                _ => None,
+            };
+            let annotated_ty = jsdoc
+                .and_then(|j| j.type_ann.as_ref())
+                .map(|expr| self.eval_type(expr));
+
+            let init_ty = if let Some(init_expr) = decl.init {
+                if let Some(j) = jsdoc
+                    && (!j.params.is_empty() || j.returns.is_some())
+                    && let Expr::Function(func) = self.hir.exprs[init_expr.0 as usize].clone()
+                {
+                    let fn_ty = self.infer_function(&func, env, None, Some(j));
+                    self.expr_types[init_expr.0 as usize] = fn_ty;
+                    fn_ty
+                } else {
+                    let raw = self.infer_expr(init_expr, env, None);
+                    if is_const {
+                        if matches!(decl.pattern, Pattern::Ident(_)) {
+                            raw
+                        } else {
+                            self.store.widen_union_literals(raw)
+                        }
+                    } else {
+                        self.store.widen_union_literals(raw)
+                    }
+                }
+            } else {
+                TypeStore::UNDEFINED
+            };
+
+            let final_ty = if let Some(expected_ty) = annotated_ty {
+                if let Some(init_expr) = decl.init
+                    && !self.store.is_assignable(init_ty, expected_ty)
+                {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        init_expr,
+                        format!(
+                            "Type `{}` is not assignable to `{}`",
+                            self.store.display(init_ty),
+                            self.store.display(expected_ty)
+                        ),
+                        None,
+                    );
+                }
+                expected_ty
+            } else {
+                init_ty
+            };
+
+            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
+                match &self.hir.exprs[init_expr.0 as usize] {
+                    Expr::Object(props) if props.is_empty() => {
+                        self.empty_obj_bindings.insert(*b, BTreeMap::new());
+                    }
+                    Expr::Array(items) if items.is_empty() => {
+                        self.empty_arr_bindings.insert(*b, Vec::new());
+                    }
+                    Expr::Function(_)
+                        if jsdoc.is_none_or(|j| j.params.is_empty() && j.type_ann.is_none()) =>
+                    {
+                        self.unannotated_fn_bindings.insert(*b);
+                    }
+                    _ => {}
+                }
+            }
+
+            self.bind_pattern(&decl.pattern, final_ty, env, is_const);
+        }
+    }
+
+    fn infer_switch(
+        &mut self,
+        discriminant: ExprId,
+        cases: &[lyze_hir::SwitchCase],
+        env: &mut FlowEnv,
+    ) {
+        let disc_ty = self.infer_expr(discriminant, env, None);
+        let disc_target = self.extract_binding_or_member(discriminant);
+        let mut covered_lits = Vec::new();
+        let mut has_default = false;
+        let mut fallthrough_env: Option<FlowEnv> = None;
+
+        self.loop_break_envs.push(Vec::new());
+
+        for case in cases {
+            let mut case_env = env.clone();
+            if let Some(test_expr) = case.test {
+                let test_ty = self.infer_expr(test_expr, &mut case_env, None);
+                if self.store.is_disjoint(disc_ty, test_ty) {
+                    self.emit(
+                        TypeDiagCode::ImpossibleComparison,
+                        test_expr,
+                        format!(
+                            "Switch case of type `{}` can never match `{}`",
+                            self.store.display(test_ty),
+                            self.store.display(disc_ty)
+                        ),
+                        None,
+                    );
+                }
+                if let Some(target) = &disc_target {
+                    self.apply_equality_narrowing(target, test_ty, true, &mut case_env);
+                }
+                covered_lits.push(test_ty);
+            } else {
+                has_default = true;
+                if let Some(target) = &disc_target {
+                    for &cov in &covered_lits {
+                        self.apply_equality_narrowing(target, cov, false, &mut case_env);
+                    }
+                }
+            }
+            if let Some(ft) = fallthrough_env.take() {
+                case_env = ft.join(&case_env, &mut self.store);
+            }
+            self.infer_stmt_list(&case.stmts, &mut case_env);
+            if !case_env.terminated {
+                fallthrough_env = Some(case_env);
+            }
+        }
+
+        let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+        let mut exit_envs = break_envs;
+        if let Some(ft) = fallthrough_env {
+            exit_envs.push(ft);
+        }
+        if !has_default {
+            exit_envs.push(env.clone());
+        }
+        if let Some(first) = exit_envs.first().cloned() {
+            let mut merged = first;
+            for b_env in exit_envs.into_iter().skip(1) {
+                merged = merged.join(&b_env, &mut self.store);
+            }
+            *env = merged;
+        }
+    }
+
+    fn infer_while(&mut self, test: ExprId, body: StmtId, env: &mut FlowEnv) {
+        let mut loop_env = env.clone();
+        let saved_suppress = self.suppress_diagnostics;
+
+        self.suppress_diagnostics = true;
+        self.loop_break_envs.push(Vec::new());
+        let _ = self.infer_expr(test, &mut loop_env, None);
+        let mut body_env = loop_env.clone();
+        self.apply_condition_narrowing(test, true, &mut body_env);
+        self.infer_stmt(body, &mut body_env);
+        let _ = self.loop_break_envs.pop();
+        loop_env = loop_env.join(&body_env, &mut self.store);
+
+        self.suppress_diagnostics = saved_suppress;
+        self.loop_break_envs.push(Vec::new());
+        let _ = self.infer_expr(test, &mut loop_env, None);
+        let mut body_env = loop_env.clone();
+        self.apply_condition_narrowing(test, true, &mut body_env);
+        self.infer_stmt(body, &mut body_env);
+        let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+        loop_env = loop_env.join(&body_env, &mut self.store);
+
+        let is_infinite = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(true));
+        if is_infinite {
+            loop_env.terminated = true;
+        } else {
+            self.apply_condition_narrowing(test, false, &mut loop_env);
+        }
+        for b_env in break_envs {
+            loop_env = loop_env.join(&b_env, &mut self.store);
+        }
+        *env = loop_env;
+    }
+
+    fn infer_do_while(&mut self, body: StmtId, test: ExprId, env: &mut FlowEnv) {
+        let mut loop_env = env.clone();
+        let saved_suppress = self.suppress_diagnostics;
+
+        self.suppress_diagnostics = true;
+        self.loop_break_envs.push(Vec::new());
+        self.infer_stmt(body, &mut loop_env);
+        let _ = self.infer_expr(test, &mut loop_env, None);
+        let _ = self.loop_break_envs.pop();
+        loop_env = env.join(&loop_env, &mut self.store);
+
+        self.suppress_diagnostics = saved_suppress;
+        self.loop_break_envs.push(Vec::new());
+        self.infer_stmt(body, &mut loop_env);
+        let _ = self.infer_expr(test, &mut loop_env, None);
+        let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+
+        let is_infinite = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(true));
+        if is_infinite {
+            loop_env.terminated = true;
+        } else {
+            self.apply_condition_narrowing(test, false, &mut loop_env);
+        }
+        for b_env in break_envs {
+            loop_env = loop_env.join(&b_env, &mut self.store);
+        }
+        *env = loop_env;
+    }
+
+    fn infer_for(
+        &mut self,
+        init: Option<StmtId>,
+        test: Option<ExprId>,
+        update: Option<ExprId>,
+        body: StmtId,
+        env: &mut FlowEnv,
+    ) {
+        if let Some(init_stmt) = init {
+            self.infer_stmt(init_stmt, env);
+        }
+        let mut loop_env = env.clone();
+        let saved_suppress = self.suppress_diagnostics;
+
+        self.suppress_diagnostics = true;
+        self.loop_break_envs.push(Vec::new());
+        if let Some(t) = test {
+            let _ = self.infer_expr(t, &mut loop_env, None);
+        }
+        let mut body_env = loop_env.clone();
+        if let Some(t) = test {
+            self.apply_condition_narrowing(t, true, &mut body_env);
+        }
+        self.infer_stmt(body, &mut body_env);
+        if let Some(u) = update {
+            let _ = self.infer_expr(u, &mut body_env, None);
+        }
+        let _ = self.loop_break_envs.pop();
+        loop_env = loop_env.join(&body_env, &mut self.store);
+
+        self.suppress_diagnostics = saved_suppress;
+        self.loop_break_envs.push(Vec::new());
+        if let Some(t) = test {
+            let _ = self.infer_expr(t, &mut loop_env, None);
+        }
+        let mut body_env = loop_env.clone();
+        if let Some(t) = test {
+            self.apply_condition_narrowing(t, true, &mut body_env);
+        }
+        self.infer_stmt(body, &mut body_env);
+        if let Some(u) = update {
+            let _ = self.infer_expr(u, &mut body_env, None);
+        }
+        let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+        loop_env = loop_env.join(&body_env, &mut self.store);
+
+        let is_infinite =
+            test.is_none_or(|t| matches!(self.hir.exprs[t.0 as usize], Expr::Bool(true)));
+        if is_infinite {
+            loop_env.terminated = true;
+        } else if let Some(t) = test {
+            self.apply_condition_narrowing(t, false, &mut loop_env);
+        }
+        for b_env in break_envs {
+            loop_env = loop_env.join(&b_env, &mut self.store);
+        }
+        *env = loop_env;
+    }
+
+    fn is_ignored_promise_expr(&self, expr_id: ExprId) -> bool {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Unary {
+                op: UnaryOp::Void, ..
+            }
+            | Expr::Assign { .. } => true,
+            Expr::Call { callee, .. } => matches!(
+                &self.hir.exprs[callee.0 as usize],
+                Expr::Member { prop, .. } if &**prop == "catch"
+            ),
+            _ => false,
+        }
+    }
+
+    pub(super) fn bind_pattern(
+        &mut self,
+        pattern: &Pattern,
+        ty: TypeId,
+        env: &mut FlowEnv,
+        is_const: bool,
+    ) {
+        match pattern {
+            Pattern::Ident(b) => {
+                let final_ty = if is_const {
+                    ty
+                } else {
+                    self.store.widen_union_literals(ty)
+                };
+                self.define_binding_both(env, *b, final_ty);
+            }
+            Pattern::Object { props, rest } => {
+                let mut excluded: HashSet<&str> = HashSet::new();
+                for (key, sub_pat, default_expr) in props {
+                    excluded.insert(key.as_ref());
+                    let mut prop_ty = lookup_member_on_type(&mut self.store, ty, key)
+                        .unwrap_or(TypeStore::UNKNOWN);
+                    if let Some(def) = default_expr {
+                        let def_ty = self.infer_expr(*def, env, None);
+                        let stripped = self.store.remove_undefined(prop_ty);
+                        let widened_def = self.store.widen_union_literals(def_ty);
+                        prop_ty = self.store.union([stripped, widened_def]);
+                    }
+                    self.bind_pattern(sub_pat, prop_ty, env, is_const);
+                }
+                if let Some(rest_pat) = rest {
+                    let rest_ty = match self.store.get(ty).clone() {
+                        Ty::Object(obj) => {
+                            let rem = obj
+                                .properties
+                                .into_iter()
+                                .filter(|p| !excluded.contains(p.name.as_ref()))
+                                .collect();
+                            self.store.object_full(rem, obj.index_signature, None)
+                        }
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => self
+                            .store
+                            .object_full(vec![], Some(TypeStore::UNKNOWN), None),
+                    };
+                    self.bind_pattern(rest_pat, rest_ty, env, is_const);
+                }
+            }
+            Pattern::Array { elements, rest } => {
+                for (i, (sub_pat_opt, default_expr)) in elements.iter().enumerate() {
+                    let mut elem_ty = match self.store.get(ty).clone() {
+                        Ty::Tuple(elems) => elems.get(i).copied().unwrap_or(TypeStore::UNDEFINED),
+                        Ty::Array(e) => e,
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => TypeStore::UNKNOWN,
+                    };
+                    if let Some(def) = default_expr {
+                        let def_ty = self.infer_expr(*def, env, None);
+                        let stripped = self.store.remove_undefined(elem_ty);
+                        let widened_def = self.store.widen_union_literals(def_ty);
+                        elem_ty = self.store.union([stripped, widened_def]);
+                    }
+                    if let Some(sub_pat) = sub_pat_opt {
+                        self.bind_pattern(sub_pat, elem_ty, env, is_const);
+                    }
+                }
+                if let Some(rest_pat) = rest {
+                    let rest_elem = match self.store.get(ty).clone() {
+                        Ty::Tuple(elems) => {
+                            let tail: Vec<TypeId> =
+                                elems.into_iter().skip(elements.len()).collect();
+                            if tail.is_empty() {
+                                TypeStore::NEVER
+                            } else {
+                                self.store.union(tail)
+                            }
+                        }
+                        Ty::Array(e) => e,
+                        Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => TypeStore::UNKNOWN,
+                    };
+                    let rest_arr = self.store.array(rest_elem);
+                    self.bind_pattern(rest_pat, rest_arr, env, is_const);
+                }
+            }
+            Pattern::Other => {}
+        }
+    }
+}

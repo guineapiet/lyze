@@ -55,6 +55,7 @@ pub enum TypeExpr {
     Object {
         props: Vec<TypeExprProp>,
         index_sig: Option<Box<TypeExpr>>,
+        ctor_sig: Option<Box<TypeExprFnSig>>,
     },
     Function(TypeExprFnSig),
     Overloaded(Vec<TypeExprFnSig>),
@@ -72,6 +73,7 @@ pub struct JsDocParam {
     pub name: Box<str>,
     pub ty: Option<TypeExpr>,
     pub optional: bool,
+    pub is_rest: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -157,7 +159,24 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     let mut seen_tag = false;
     let mut active_typedef: Option<(Box<str>, TypeExpr, Vec<TypeExprProp>)> = None;
 
-    for line in lines {
+    let mut logical_lines: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let mut buf = lines[i].to_string();
+        let mut depth = brace_depth_delta(&buf);
+        if depth > 0 && buf.trim_start().starts_with('@') {
+            while depth > 0 && i + 1 < lines.len() {
+                i += 1;
+                buf.push('\n');
+                buf.push_str(lines[i]);
+                depth = brace_depth_delta(&buf);
+            }
+        }
+        logical_lines.push(buf);
+        i += 1;
+    }
+
+    for line in &logical_lines {
         let trimmed = line.trim();
         if let Some(tag_rest) = trimmed.strip_prefix('@') {
             seen_tag = true;
@@ -169,13 +188,23 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                     }
                 }
                 "param" | "arg" | "argument" => {
-                    let (ty, rest) = if let Some((type_str, r)) = extract_braced(after_tag) {
-                        (Some(parse_type_expr(type_str)), r)
+                    let (ty, is_rest, rest) = if let Some((type_str, r)) = extract_braced(after_tag)
+                    {
+                        if let Some(inner) = type_str.trim().strip_prefix("...") {
+                            (Some(parse_type_expr(inner.trim())), true, r)
+                        } else {
+                            (Some(parse_type_expr(type_str)), false, r)
+                        }
                     } else {
-                        (None, after_tag)
+                        (None, false, after_tag)
                     };
                     if let Some((name, optional)) = parse_jsdoc_name(rest) {
-                        info.params.push(JsDocParam { name, ty, optional });
+                        info.params.push(JsDocParam {
+                            name,
+                            ty,
+                            optional,
+                            is_rest,
+                        });
                     }
                 }
                 "returns" | "return" => {
@@ -250,12 +279,38 @@ fn flush_typedef(
             TypeExpr::Object {
                 props,
                 index_sig: None,
+                ctor_sig: None,
             }
         } else {
             base_ty
         };
         out.push(TypeDefDecl { name, ty });
     }
+}
+
+fn brace_depth_delta(s: &str) -> isize {
+    let mut depth = 0isize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
 }
 
 fn split_tag(s: &str) -> (&str, &str) {
@@ -756,7 +811,11 @@ impl<'a> TypeParser<'a> {
         if unsupported {
             TypeExpr::UnsupportedDts
         } else {
-            TypeExpr::Object { props, index_sig }
+            TypeExpr::Object {
+                props,
+                index_sig,
+                ctor_sig: None,
+            }
         }
     }
 
@@ -963,5 +1022,21 @@ mod tests {
             parse_type_expr("{ [K in keyof T]: T[K] }"),
             TypeExpr::UnsupportedDts
         );
+    }
+
+    #[test]
+    fn parse_multiline_param_and_rest_param() {
+        let block = "/**\n * @param {{\n *   a: number,\n *   b: string\n * }} opts\n * @param {...number} nums\n */";
+        let parsed = parse_jsdoc_block(block).expect("should parse");
+        assert_eq!(parsed.info.params.len(), 2);
+        assert_eq!(parsed.info.params[0].name.as_ref(), "opts");
+        assert!(!parsed.info.params[0].is_rest);
+        assert!(matches!(
+            &parsed.info.params[0].ty,
+            Some(TypeExpr::Object { props, .. }) if props.len() == 2
+        ));
+        assert_eq!(parsed.info.params[1].name.as_ref(), "nums");
+        assert!(parsed.info.params[1].is_rest);
+        assert_eq!(parsed.info.params[1].ty, Some(TypeExpr::Number));
     }
 }

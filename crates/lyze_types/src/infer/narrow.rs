@@ -1,0 +1,469 @@
+use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
+
+use crate::builtins::lookup_member_on_type;
+use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+
+use super::{FlowEnv, InferCtx};
+
+pub(super) enum NarrowTarget {
+    Binding(BindingId),
+    Member(BindingId, Box<str>),
+}
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn extract_binding_or_member(&self, expr_id: ExprId) -> Option<NarrowTarget> {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .map(NarrowTarget::Binding),
+            Expr::Member { object, prop, .. } => {
+                if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    return Some(NarrowTarget::Member(b, prop.clone()));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply_condition_narrowing(
+        &mut self,
+        expr_id: ExprId,
+        truthy: bool,
+        env: &mut FlowEnv,
+    ) {
+        let expr = self.hir.exprs[expr_id.0 as usize].clone();
+        match expr {
+            Expr::Unary {
+                op: UnaryOp::Not,
+                arg,
+            } => {
+                self.apply_condition_narrowing(arg, !truthy, env);
+            }
+            Expr::Logical {
+                op: LogicalOp::And,
+                left,
+                right,
+            } => {
+                if truthy {
+                    self.apply_condition_narrowing(left, true, env);
+                    self.apply_condition_narrowing(right, true, env);
+                }
+            }
+            Expr::Logical {
+                op: LogicalOp::Or,
+                left,
+                right,
+            } => {
+                if !truthy {
+                    self.apply_condition_narrowing(left, false, env);
+                    self.apply_condition_narrowing(right, false, env);
+                }
+            }
+            Expr::Binary { op, left, right } => {
+                self.apply_binary_narrowing(op, left, right, truthy, env);
+            }
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
+                    && &**prop == "isArray"
+                    && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                    && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                    && let Some(&arg0) = args.first()
+                    && let Some(target) = self.extract_binding_or_member(arg0)
+                {
+                    let cur = self.get_target_type(&target, env);
+                    let next = if truthy {
+                        self.filter_array_type(cur)
+                    } else {
+                        self.exclude_array_type(cur)
+                    };
+                    self.set_target_type(&target, next, env);
+                }
+            }
+            _ => {
+                if let Some(target) = self.extract_binding_or_member(expr_id) {
+                    let cur = self.get_target_type(&target, env);
+                    let next = if truthy {
+                        self.store.keep_truthy(cur)
+                    } else {
+                        self.store.keep_falsy(cur)
+                    };
+                    self.set_target_type(&target, next, env);
+                }
+            }
+        }
+    }
+
+    fn apply_binary_narrowing(
+        &mut self,
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+        truthy: bool,
+        env: &mut FlowEnv,
+    ) {
+        match op {
+            BinaryOp::StrictEq | BinaryOp::StrictNeq => {
+                let eq = if matches!(op, BinaryOp::StrictEq) {
+                    truthy
+                } else {
+                    !truthy
+                };
+                if self.apply_typeof_narrowing(left, right, eq, env) {
+                    return;
+                }
+                if self.apply_typeof_narrowing(right, left, eq, env) {
+                    return;
+                }
+                let l_ty = self.expr_types[left.0 as usize];
+                let r_ty = self.expr_types[right.0 as usize];
+                if let Some(target) = self.extract_binding_or_member(left) {
+                    self.apply_equality_narrowing(&target, r_ty, eq, env);
+                } else if let Some(target) = self.extract_binding_or_member(right) {
+                    self.apply_equality_narrowing(&target, l_ty, eq, env);
+                }
+            }
+            BinaryOp::Eq | BinaryOp::Neq => {
+                let eq = if matches!(op, BinaryOp::Eq) {
+                    truthy
+                } else {
+                    !truthy
+                };
+                if self.apply_typeof_narrowing(left, right, eq, env) {
+                    return;
+                }
+                if self.apply_typeof_narrowing(right, left, eq, env) {
+                    return;
+                }
+                let l_ty = self.expr_types[left.0 as usize];
+                let r_ty = self.expr_types[right.0 as usize];
+                let r_nullish = matches!(self.store.get(r_ty), Ty::Null | Ty::Undefined);
+                let l_nullish = matches!(self.store.get(l_ty), Ty::Null | Ty::Undefined);
+                if r_nullish && let Some(target) = self.extract_binding_or_member(left) {
+                    let cur = self.get_target_type(&target, env);
+                    let next = if eq {
+                        self.keep_nullish(cur)
+                    } else {
+                        self.store.remove_nullish(cur)
+                    };
+                    self.set_target_type(&target, next, env);
+                } else if l_nullish && let Some(target) = self.extract_binding_or_member(right) {
+                    let cur = self.get_target_type(&target, env);
+                    let next = if eq {
+                        self.keep_nullish(cur)
+                    } else {
+                        self.store.remove_nullish(cur)
+                    };
+                    self.set_target_type(&target, next, env);
+                }
+            }
+            BinaryOp::Instanceof => {
+                if let Some(target) = self.extract_binding_or_member(left)
+                    && let Some(inst_ty) = self.resolve_ctor_instance(right)
+                {
+                    let cur = self.get_target_type(&target, env);
+                    let next = if truthy {
+                        inst_ty
+                    } else {
+                        self.exclude_assignable(cur, inst_ty)
+                    };
+                    self.set_target_type(&target, next, env);
+                }
+            }
+            BinaryOp::In => {
+                if let Expr::Str(prop_name) = self.hir.exprs[left.0 as usize].clone()
+                    && let Some(target) = self.extract_binding_or_member(right)
+                {
+                    let cur = self.get_target_type(&target, env);
+                    if let Ty::Union(members) = self.store.get(cur).clone() {
+                        let kept: Vec<TypeId> = members
+                            .into_iter()
+                            .filter(|&m| {
+                                let has =
+                                    lookup_member_on_type(&mut self.store, m, &prop_name).is_some();
+                                if truthy { has } else { !has }
+                            })
+                            .collect();
+                        if !kept.is_empty() {
+                            let next = self.store.union(kept);
+                            self.set_target_type(&target, next, env);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn keep_nullish(&mut self, cur: TypeId) -> TypeId {
+        match self.store.get(cur).clone() {
+            Ty::Null => TypeStore::NULL,
+            Ty::Undefined | Ty::Void => TypeStore::UNDEFINED,
+            Ty::Any | Ty::Unknown | Ty::Dynamic(_) => {
+                self.store.union([TypeStore::NULL, TypeStore::UNDEFINED])
+            }
+            Ty::Union(members) => {
+                let mut kept = Vec::new();
+                for m in members {
+                    if matches!(self.store.get(m), Ty::Null | Ty::Undefined | Ty::Void) {
+                        kept.push(m);
+                    }
+                }
+                if kept.is_empty() {
+                    TypeStore::NEVER
+                } else {
+                    self.store.union(kept)
+                }
+            }
+            _ => TypeStore::NEVER,
+        }
+    }
+
+    fn resolve_ctor_instance(&self, expr_id: ExprId) -> Option<TypeId> {
+        if let Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] {
+            let r = &self.hir.references[ref_id.0 as usize];
+            if let Some(b) = r.resolved
+                && let Some(&inst) = self.class_instances.get(&b)
+            {
+                return Some(inst);
+            }
+            if r.resolved.is_none()
+                && let Some(&inst) = self.builtins.ctor_instances.get(&r.name)
+            {
+                return Some(inst);
+            }
+        }
+        None
+    }
+
+    fn apply_typeof_narrowing(
+        &mut self,
+        typeof_expr: ExprId,
+        str_expr: ExprId,
+        eq: bool,
+        env: &mut FlowEnv,
+    ) -> bool {
+        let Expr::Unary {
+            op: UnaryOp::Typeof,
+            arg,
+        } = self.hir.exprs[typeof_expr.0 as usize]
+        else {
+            return false;
+        };
+        let Expr::Str(tag) = self.hir.exprs[str_expr.0 as usize].clone() else {
+            return false;
+        };
+        let Some(target) = self.extract_binding_or_member(arg) else {
+            return false;
+        };
+        let cur = self.get_target_type(&target, env);
+        let next = self.narrow_by_typeof(cur, &tag, eq);
+        self.set_target_type(&target, next, env);
+        true
+    }
+
+    fn matches_typeof_tag(&self, ty: TypeId, tag: &str) -> bool {
+        match tag {
+            "string" => matches!(self.store.get(ty), Ty::String | Ty::StringLiteral(_)),
+            "number" => matches!(self.store.get(ty), Ty::Number | Ty::NumberLiteral(_)),
+            "boolean" => matches!(self.store.get(ty), Ty::Boolean | Ty::BoolLiteral(_)),
+            "bigint" => matches!(self.store.get(ty), Ty::BigInt),
+            "symbol" => matches!(self.store.get(ty), Ty::Symbol),
+            "undefined" => matches!(self.store.get(ty), Ty::Undefined | Ty::Void),
+            "function" => matches!(self.store.get(ty), Ty::Function(_) | Ty::Overloaded(_)),
+            "object" => matches!(
+                self.store.get(ty),
+                Ty::Object(_)
+                    | Ty::Array(_)
+                    | Ty::Tuple(_)
+                    | Ty::Null
+                    | Ty::Map(_, _)
+                    | Ty::Set(_)
+                    | Ty::Promise(_)
+            ),
+            _ => true,
+        }
+    }
+
+    fn narrow_by_typeof(&mut self, cur: TypeId, tag: &str, eq: bool) -> TypeId {
+        let target_ty = match tag {
+            "string" => TypeStore::STRING,
+            "number" => TypeStore::NUMBER,
+            "boolean" => TypeStore::BOOLEAN,
+            "bigint" => TypeStore::BIGINT,
+            "symbol" => TypeStore::SYMBOL,
+            "undefined" => TypeStore::UNDEFINED,
+            "function" => self.store.intern(Ty::Function(FnSig {
+                params: vec![],
+                rest_param: Some(TypeStore::UNKNOWN),
+                ret: TypeStore::UNKNOWN,
+            })),
+            "object" => TypeStore::UNKNOWN,
+            _ => return cur,
+        };
+        if matches!(self.store.get(cur), Ty::Unknown | Ty::Any | Ty::Dynamic(_)) {
+            return if eq && tag != "object" {
+                target_ty
+            } else {
+                cur
+            };
+        }
+        if let Ty::Union(members) = self.store.get(cur).clone() {
+            let kept: Vec<TypeId> = members
+                .into_iter()
+                .filter(|&m| {
+                    let matches_tag = self.matches_typeof_tag(m, tag);
+                    if eq { matches_tag } else { !matches_tag }
+                })
+                .collect();
+            return self.store.union(kept);
+        }
+        let matches_tag = self.matches_typeof_tag(cur, tag);
+        if eq {
+            if matches_tag { cur } else { TypeStore::NEVER }
+        } else if matches_tag {
+            TypeStore::NEVER
+        } else {
+            cur
+        }
+    }
+
+    fn is_unit_type(&self, id: TypeId) -> bool {
+        matches!(
+            self.store.get(id),
+            Ty::Null
+                | Ty::Undefined
+                | Ty::StringLiteral(_)
+                | Ty::NumberLiteral(_)
+                | Ty::BoolLiteral(_)
+        )
+    }
+
+    pub(super) fn apply_equality_narrowing(
+        &mut self,
+        target: &NarrowTarget,
+        rhs: TypeId,
+        eq: bool,
+        env: &mut FlowEnv,
+    ) {
+        let rhs_is_unit = self.is_unit_type(rhs);
+        if let NarrowTarget::Member(b, prop) = target {
+            let base_ty = env.get_binding(*b);
+            if let Ty::Union(members) = self.store.get(base_ty).clone() {
+                let kept: Vec<TypeId> = members
+                    .into_iter()
+                    .filter(|&m| {
+                        let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) else {
+                            return !eq;
+                        };
+                        if eq {
+                            !self.store.is_disjoint(pt, rhs)
+                        } else if rhs_is_unit {
+                            pt != rhs
+                        } else {
+                            true
+                        }
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    let narrowed_obj = self.store.union(kept);
+                    env.narrow_binding(*b, narrowed_obj);
+                }
+            }
+        }
+
+        let cur = self.get_target_type(target, env);
+        let next = if eq {
+            if matches!(self.store.get(rhs), Ty::Null) {
+                TypeStore::NULL
+            } else if matches!(self.store.get(rhs), Ty::Undefined) {
+                TypeStore::UNDEFINED
+            } else if rhs_is_unit {
+                rhs
+            } else {
+                cur
+            }
+        } else if matches!(self.store.get(rhs), Ty::Null) {
+            self.store.remove_null(cur)
+        } else if matches!(self.store.get(rhs), Ty::Undefined) {
+            self.store.remove_undefined(cur)
+        } else if rhs_is_unit {
+            self.exclude_assignable(cur, rhs)
+        } else {
+            cur
+        };
+        self.set_target_type(target, next, env);
+    }
+
+    fn exclude_assignable(&mut self, cur: TypeId, excl: TypeId) -> TypeId {
+        match self.store.get(cur).clone() {
+            Ty::Union(members) => {
+                let kept: Vec<TypeId> = members
+                    .into_iter()
+                    .filter(|&m| m != excl && !self.store.is_assignable(m, excl))
+                    .collect();
+                self.store.union(kept)
+            }
+            _ => {
+                if cur == excl {
+                    TypeStore::NEVER
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fn filter_array_type(&mut self, cur: TypeId) -> TypeId {
+        match self.store.get(cur).clone() {
+            Ty::Array(_) | Ty::Tuple(_) => cur,
+            Ty::Union(members) => {
+                let kept: Vec<TypeId> = members
+                    .into_iter()
+                    .filter(|&m| matches!(self.store.get(m), Ty::Array(_) | Ty::Tuple(_)))
+                    .collect();
+                if kept.is_empty() {
+                    self.store.array(TypeStore::UNKNOWN)
+                } else {
+                    self.store.union(kept)
+                }
+            }
+            _ => self.store.array(TypeStore::UNKNOWN),
+        }
+    }
+
+    fn exclude_array_type(&mut self, cur: TypeId) -> TypeId {
+        match self.store.get(cur).clone() {
+            Ty::Union(members) => {
+                let kept: Vec<TypeId> = members
+                    .into_iter()
+                    .filter(|&m| !matches!(self.store.get(m), Ty::Array(_) | Ty::Tuple(_)))
+                    .collect();
+                self.store.union(kept)
+            }
+            _ => cur,
+        }
+    }
+
+    fn get_target_type(&mut self, target: &NarrowTarget, env: &FlowEnv) -> TypeId {
+        match target {
+            NarrowTarget::Binding(b) => env.get_binding(*b),
+            NarrowTarget::Member(b, prop) => {
+                if let Some(m) = env.get_member(*b, prop) {
+                    return m;
+                }
+                let obj = env.get_binding(*b);
+                lookup_member_on_type(&mut self.store, obj, prop).unwrap_or(TypeStore::UNKNOWN)
+            }
+        }
+    }
+
+    fn set_target_type(&mut self, target: &NarrowTarget, ty: TypeId, env: &mut FlowEnv) {
+        match target {
+            NarrowTarget::Binding(b) => env.narrow_binding(*b, ty),
+            NarrowTarget::Member(b, prop) => env.narrow_member(*b, prop.clone(), ty),
+        }
+    }
+}

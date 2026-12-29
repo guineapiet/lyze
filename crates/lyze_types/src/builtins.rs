@@ -255,15 +255,56 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let nom_window = store.new_nominal("Window", Some(nom_event_target));
 
     let listener_cb = fn_ty(store, vec![param("event", event_ty)], void);
-    let add_event_listener = fn_ty(
-        store,
-        vec![
+    let mouse_listener_cb = fn_ty(store, vec![param("event", mouse_event_ty)], void);
+    let key_listener_cb = fn_ty(store, vec![param("event", keyboard_event_ty)], void);
+    let input_listener_cb = fn_ty(store, vec![param("event", input_event_ty)], void);
+    let mut ael_sigs = Vec::new();
+    for ev_name in ["click", "mousedown", "mousemove"] {
+        let lit = store.string_lit(ev_name);
+        ael_sigs.push(FnSig {
+            params: vec![
+                param("type", lit),
+                param("listener", mouse_listener_cb),
+                opt_param("options", unknown),
+            ],
+            rest_param: None,
+            ret: void,
+        });
+    }
+    for ev_name in ["keydown", "keyup"] {
+        let lit = store.string_lit(ev_name);
+        ael_sigs.push(FnSig {
+            params: vec![
+                param("type", lit),
+                param("listener", key_listener_cb),
+                opt_param("options", unknown),
+            ],
+            rest_param: None,
+            ret: void,
+        });
+    }
+    {
+        let lit = store.string_lit("input");
+        ael_sigs.push(FnSig {
+            params: vec![
+                param("type", lit),
+                param("listener", input_listener_cb),
+                opt_param("options", unknown),
+            ],
+            rest_param: None,
+            ret: void,
+        });
+    }
+    ael_sigs.push(FnSig {
+        params: vec![
             param("type", str_),
             param("listener", listener_cb),
             opt_param("options", unknown),
         ],
-        void,
-    );
+        rest_param: None,
+        ret: void,
+    });
+    let add_event_listener = store.intern(Ty::Overloaded(ael_sigs));
     let dispatch_event = fn_ty(store, vec![param("event", event_ty)], bool_);
 
     let event_target_ty = store.object_full(
@@ -305,10 +346,16 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         vec![param("token", str_), opt_param("force", bool_)],
         bool_,
     );
+    let class_list_replace = fn_ty(
+        store,
+        vec![param("oldToken", str_), param("newToken", str_)],
+        bool_,
+    );
     let dom_class_list = store.object(vec![
         prop("add", class_list_add),
         prop("remove", class_list_add),
         prop("toggle", class_list_toggle),
+        prop("replace", class_list_replace),
         prop("contains", str_to_bool),
         prop("length", num),
     ]);
@@ -515,7 +562,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     qs_sigs.push(FnSig {
         params: vec![param("selector", str_)],
         rest_param: None,
-        ret: elem_or_null,
+        ret: html_elem_or_null,
     });
     ce_sigs.push(FnSig {
         params: vec![param("tagName", str_)],
@@ -1228,6 +1275,112 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             inp_ctor,
             input_event_ty,
         );
+        let file_reader_ty = store.object(vec![
+            prop("result", any),
+            prop("readyState", num),
+            prop("error", any),
+            prop("onload", any),
+            prop("onerror", any),
+            prop("onprogress", any),
+            prop("readAsText", unknown_to_unknown),
+            prop("readAsDataURL", unknown_to_unknown),
+            prop("readAsArrayBuffer", unknown_to_unknown),
+            prop("abort", void_fn_0),
+            prop("addEventListener", add_event_listener),
+            prop("removeEventListener", add_event_listener),
+        ]);
+        let file_reader_ctor = fn_ty(store, vec![], file_reader_ty);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "FileReader",
+            file_reader_ctor,
+            file_reader_ty,
+        );
+        let audio_ctor = fn_ty(store, vec![opt_param("src", str_)], html_element_ty);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "Audio",
+            audio_ctor,
+            html_element_ty,
+        );
+        let image_ctor = fn_ty(
+            store,
+            vec![opt_param("width", num), opt_param("height", num)],
+            img_ty,
+        );
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "Image",
+            image_ctor,
+            img_ty,
+        );
+        let option_ctor = fn_ty(
+            store,
+            vec![
+                opt_param("text", str_),
+                opt_param("value", str_),
+                opt_param("defaultSelected", bool_),
+                opt_param("selected", bool_),
+            ],
+            html_element_ty,
+        );
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "Option",
+            option_ctor,
+            html_element_ty,
+        );
+        let node_list_item = fn_ty(store, vec![param("index", num)], node_ty);
+        let node_list_cb = fn_ty(store, vec![param("value", node_ty)], void);
+        let node_list_foreach = fn_ty(store, vec![param("cb", node_list_cb)], void);
+        let node_list_ty = store.object(vec![
+            prop("length", num),
+            prop("item", node_list_item),
+            prop("forEach", node_list_foreach),
+        ]);
+        let node_list_ctor = fn_ty(store, vec![], node_list_ty);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "NodeList",
+            node_list_ctor,
+            node_list_ty,
+        );
+        let html_col_item = fn_ty(store, vec![param("index", num)], elem_or_null);
+        let html_col_named = fn_ty(store, vec![param("name", str_)], elem_or_null);
+        let html_collection_ty = store.object(vec![
+            prop("length", num),
+            prop("item", html_col_item),
+            prop("namedItem", html_col_named),
+        ]);
+        let html_collection_ctor = fn_ty(store, vec![], html_collection_ty);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "HTMLCollection",
+            html_collection_ctor,
+            html_collection_ty,
+        );
+        let dom_token_list_ctor = fn_ty(store, vec![], dom_class_list);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "DOMTokenList",
+            dom_token_list_ctor,
+            dom_class_list,
+        );
+        let css_style_decl_ctor = fn_ty(store, vec![], dom_style);
+        add_ctor(
+            &mut globals,
+            &mut ctor_instances,
+            "CSSStyleDeclaration",
+            css_style_decl_ctor,
+            dom_style,
+        );
     }
 
     if matches!(env, EnvKind::NodeCjs | EnvKind::Universal) {
@@ -1380,7 +1533,10 @@ fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<TypeId> {
             let arr = store.array(str_);
             Some(fn_ty(
                 store,
-                vec![opt_param("separator", str_), opt_param("limit", num)],
+                vec![
+                    opt_param("separator", TypeStore::UNKNOWN),
+                    opt_param("limit", num),
+                ],
                 arr,
             ))
         }
@@ -1398,7 +1554,7 @@ fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<TypeId> {
             store,
             vec![
                 param("search", TypeStore::UNKNOWN),
-                param("replacement", str_),
+                param("replacement", TypeStore::UNKNOWN),
             ],
             str_,
         )),
@@ -1473,16 +1629,43 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
             vec![param("search", elem), opt_param("fromIndex", num)],
             num,
         )),
-        "slice" | "reverse" => Some(fn_ty(
+        "slice" | "reverse" | "toSorted" => Some(fn_ty(
             store,
             vec![opt_param("start", num), opt_param("end", num)],
             arr,
         )),
+        "flat" => {
+            let ret = store.array(TypeStore::ANY);
+            Some(fn_ty(store, vec![opt_param("depth", num)], ret))
+        }
+        "fill" => Some(fn_ty(
+            store,
+            vec![
+                param("value", elem),
+                opt_param("start", num),
+                opt_param("end", num),
+            ],
+            arr,
+        )),
+        "keys" => {
+            let ret = store.array(num);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "values" => Some(fn_ty(store, vec![], arr)),
+        "entries" => {
+            let pair = store.intern(Ty::Tuple(vec![num, elem]));
+            let ret = store.array(pair);
+            Some(fn_ty(store, vec![], ret))
+        }
         "concat" => Some(fn_rest(store, vec![], TypeStore::UNKNOWN, arr)),
         "map" | "flatMap" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 TypeStore::ANY,
             );
             let ret = store.array(TypeStore::ANY);
@@ -1491,7 +1674,11 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
         "filter" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 bool_,
             );
             Some(fn_ty(store, vec![param("callback", cb)], arr))
@@ -1499,15 +1686,23 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
         "forEach" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 void,
             );
             Some(fn_ty(store, vec![param("callback", cb)], void))
         }
-        "find" => {
+        "find" | "findLast" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 bool_,
             );
             let ret = store.union([elem, TypeStore::UNDEFINED]);
@@ -1516,7 +1711,11 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
         "findIndex" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 bool_,
             );
             Some(fn_ty(store, vec![param("callback", cb)], num))
@@ -1524,7 +1723,11 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
         "some" | "every" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", elem), opt_param("index", num)],
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
                 bool_,
             );
             Some(fn_ty(store, vec![param("callback", cb)], bool_))
@@ -1536,6 +1739,7 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
                     param("acc", TypeStore::ANY),
                     param("value", elem),
                     opt_param("index", num),
+                    opt_param("array", arr),
                 ],
                 TypeStore::ANY,
             );
@@ -1620,6 +1824,27 @@ fn lookup_map_member(store: &mut TypeStore, k: TypeId, v: TypeId, name: &str) ->
         )),
         "has" | "delete" => Some(fn_ty(store, vec![param("key", k)], TypeStore::BOOLEAN)),
         "clear" => Some(fn_ty(store, vec![], TypeStore::VOID)),
+        "keys" => {
+            let ret = store.array(k);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "values" => {
+            let ret = store.array(v);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "entries" => {
+            let pair = store.intern(Ty::Tuple(vec![k, v]));
+            let ret = store.array(pair);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "forEach" => {
+            let cb = fn_ty(
+                store,
+                vec![param("value", v), opt_param("key", k)],
+                TypeStore::VOID,
+            );
+            Some(fn_ty(store, vec![param("callback", cb)], TypeStore::VOID))
+        }
         _ => None,
     }
 }
@@ -1631,6 +1856,23 @@ fn lookup_set_member(store: &mut TypeStore, v: TypeId, name: &str) -> Option<Typ
         "add" => Some(fn_ty(store, vec![param("value", v)], set_ty)),
         "has" | "delete" => Some(fn_ty(store, vec![param("value", v)], TypeStore::BOOLEAN)),
         "clear" => Some(fn_ty(store, vec![], TypeStore::VOID)),
+        "keys" | "values" => {
+            let ret = store.array(v);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "entries" => {
+            let pair = store.intern(Ty::Tuple(vec![v, v]));
+            let ret = store.array(pair);
+            Some(fn_ty(store, vec![], ret))
+        }
+        "forEach" => {
+            let cb = fn_ty(
+                store,
+                vec![param("value", v), opt_param("value2", v)],
+                TypeStore::VOID,
+            );
+            Some(fn_ty(store, vec![param("callback", cb)], TypeStore::VOID))
+        }
         _ => None,
     }
 }
@@ -1687,12 +1929,19 @@ const ARRAY_MEMBERS: &[&str] = &[
     "lastIndexOf",
     "slice",
     "reverse",
+    "toSorted",
+    "flat",
+    "fill",
+    "keys",
+    "values",
+    "entries",
     "concat",
     "map",
     "flatMap",
     "filter",
     "forEach",
     "find",
+    "findLast",
     "findIndex",
     "some",
     "every",
@@ -1703,8 +1952,12 @@ const ARRAY_MEMBERS: &[&str] = &[
 ];
 
 const PROMISE_MEMBERS: &[&str] = &["then", "catch", "finally"];
-const MAP_MEMBERS: &[&str] = &["size", "get", "set", "has", "delete", "clear"];
-const SET_MEMBERS: &[&str] = &["size", "add", "has", "delete", "clear"];
+const MAP_MEMBERS: &[&str] = &[
+    "size", "get", "set", "has", "delete", "clear", "keys", "values", "entries", "forEach",
+];
+const SET_MEMBERS: &[&str] = &[
+    "size", "add", "has", "delete", "clear", "keys", "values", "entries", "forEach",
+];
 const FUNCTION_MEMBERS: &[&str] = &["length", "name", "call", "apply", "bind"];
 const OBJECT_PROTO_MEMBERS: &[&str] = &["toString", "valueOf", "hasOwnProperty"];
 

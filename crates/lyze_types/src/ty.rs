@@ -40,6 +40,7 @@ pub struct ObjectTy {
     pub properties: Vec<PropTy>,
     pub index_signature: Option<TypeId>,
     pub nominal: Option<NominalId>,
+    pub ctor_sig: Option<Box<FnSig>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -98,6 +99,7 @@ pub struct ExportedObjectTy {
     pub properties: Vec<ExportedPropTy>,
     pub index_signature: Option<Box<ExportedTy>>,
     pub nominal_name: Option<Box<str>>,
+    pub ctor_sig: Option<Box<ExportedFnSig>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -268,9 +270,19 @@ impl TypeStore {
 
     pub fn object_full(
         &mut self,
+        properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+    ) -> TypeId {
+        self.object_with_ctor(properties, index_signature, nominal, None)
+    }
+
+    pub fn object_with_ctor(
+        &mut self,
         mut properties: Vec<PropTy>,
         index_signature: Option<TypeId>,
         nominal: Option<NominalId>,
+        ctor_sig: Option<Box<FnSig>>,
     ) -> TypeId {
         properties.sort_by(|a, b| a.name.cmp(&b.name));
         properties.dedup_by(|a, b| a.name == b.name);
@@ -278,6 +290,7 @@ impl TypeStore {
             properties,
             index_signature,
             nominal,
+            ctor_sig,
         }))
     }
 
@@ -952,6 +965,10 @@ fn export_ty_inner(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
                 .index_signature
                 .map(|idx| Box::new(export_ty_inner(store, idx, depth + 1))),
             nominal_name: obj.nominal.map(|nom| Box::from(store.nominal_name(nom))),
+            ctor_sig: obj
+                .ctor_sig
+                .as_deref()
+                .map(|s| Box::new(export_fn_sig(store, s, depth + 1))),
         }),
         Ty::Function(sig) => ExportedTy::Function(export_fn_sig(store, sig, depth + 1)),
         Ty::Overloaded(sigs) => ExportedTy::Overloaded(
@@ -1036,7 +1053,11 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
                     .nominal_by_name(name)
                     .unwrap_or_else(|| store.new_nominal(name, None))
             });
-            store.object_full(properties, index_signature, nominal)
+            let ctor_sig = obj
+                .ctor_sig
+                .as_deref()
+                .map(|s| Box::new(import_fn_sig(store, s)));
+            store.object_with_ctor(properties, index_signature, nominal, ctor_sig)
         }
         ExportedTy::Function(sig) => {
             let imported = import_fn_sig(store, sig);

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use lyze_syntax::{JsParseMode, TextSpan, extract_all_typedefs, extract_leading_jsdoc};
+use lyze_syntax::{
+    JsDocInfo, JsParseMode, TextSpan, TypeExpr, extract_all_typedefs, extract_leading_jsdoc,
+};
 use oxc_ast::ast::{
     Argument, ArrayAssignmentTargetElement, ArrayExpressionElement, ArrowFunctionBody,
     AssignmentOperator, AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty,
@@ -17,8 +19,8 @@ use oxc_span::GetSpan;
 
 use crate::hir::{
     ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingData, BindingId, BindingKind, ClassData,
-    ClassField, ClassMethod, Expr, ExprId, FunctionData, HirSourceMap, HirUnit, ImportSpec,
-    LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
+    ClassField, ClassMethod, ClassMethodKind, Expr, ExprId, FunctionData, HirSourceMap, HirUnit,
+    ImportSpec, LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
     ReferenceData, ScopeData, ScopeId, ScopeKind, Stmt, StmtId, SwitchCase, TopLevelDecl, UnaryOp,
     VarDeclarator,
 };
@@ -53,6 +55,7 @@ pub(crate) fn lower_program(
     lowerer.hoist_stmt_list(&program.body, lowerer.root_scope, true);
     let root_stmts = lowerer.visit_stmt_list(&program.body);
     lowerer.hir.root_stmts = root_stmts;
+    lowerer.mark_all_jsdoc_type_refs_read();
     (lowerer.hir, lowerer.source_map)
 }
 
@@ -93,11 +96,12 @@ fn stmt_definitely_terminates(stmt: &Statement<'_>) -> bool {
                 return true;
             }
             let block_terminates = try_stmt.block.body.iter().any(stmt_definitely_terminates);
-            let handler_terminates = try_stmt
-                .handler
-                .as_ref()
-                .is_some_and(|h| h.body.body.iter().any(stmt_definitely_terminates));
-            block_terminates && handler_terminates
+            if let Some(handler) = &try_stmt.handler {
+                let handler_terminates = handler.body.body.iter().any(stmt_definitely_terminates);
+                block_terminates && handler_terminates
+            } else {
+                block_terminates
+            }
         }
         _ => false,
     }
@@ -260,6 +264,21 @@ impl<'src> Lowerer<'src> {
                 || info.deprecated.is_some()
             {
                 self.hir.binding_jsdoc.push((binding, info));
+            }
+        }
+    }
+
+    fn mark_all_jsdoc_type_refs_read(&mut self) {
+        let mut names = Vec::new();
+        for (_, info) in &self.hir.binding_jsdoc {
+            collect_jsdoc_type_names(info, &mut names);
+        }
+        for td in &self.hir.typedefs {
+            collect_type_expr_names(&td.ty, &mut names);
+        }
+        for name in names {
+            if let Some(id) = self.resolve_name(&name, self.root_scope) {
+                self.hir.bindings[id.0 as usize].is_read = true;
             }
         }
     }
@@ -457,11 +476,14 @@ impl<'src> Lowerer<'src> {
                     let (inner_pat, default_expr) = self.lower_pattern_and_default(&prop.value);
                     entries.push((key_name, inner_pat, default_expr));
                 }
-                if let Some(rest) = &obj.rest {
-                    let rest_pat = self.lower_pattern_with_defaults(&rest.argument);
-                    entries.push(("...".into(), rest_pat, None));
+                let rest = obj
+                    .rest
+                    .as_ref()
+                    .map(|r| Box::new(self.lower_pattern_with_defaults(&r.argument)));
+                Pattern::Object {
+                    props: entries,
+                    rest,
                 }
-                Pattern::Object(entries)
             }
             BindingPattern::ArrayPattern(arr) => {
                 let mut entries = Vec::with_capacity(arr.elements.len());
@@ -473,11 +495,14 @@ impl<'src> Lowerer<'src> {
                         entries.push((None, None));
                     }
                 }
-                if let Some(rest) = &arr.rest {
-                    let rest_pat = self.lower_pattern_with_defaults(&rest.argument);
-                    entries.push((Some(rest_pat), None));
+                let rest = arr
+                    .rest
+                    .as_ref()
+                    .map(|r| Box::new(self.lower_pattern_with_defaults(&r.argument)));
+                Pattern::Array {
+                    elements: entries,
+                    rest,
                 }
-                Pattern::Array(entries)
             }
             BindingPattern::AssignmentPattern(assign) => {
                 let pat = self.lower_pattern_with_defaults(&assign.left);
@@ -1058,8 +1083,7 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ForInStatement(for_in) => {
                 let prev = self.current_scope;
-                let binding = self.visit_for_left(&for_in.left);
-                let right = self.visit_expr(&for_in.right);
+                let (binding, right) = self.visit_for_left_and_right(&for_in.left, &for_in.right);
                 let body = self.visit_stmt(&for_in.body);
                 self.pop_scope(prev);
                 Stmt::ForIn {
@@ -1070,8 +1094,7 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ForOfStatement(for_of) => {
                 let prev = self.current_scope;
-                let binding = self.visit_for_left(&for_of.left);
-                let right = self.visit_expr(&for_of.right);
+                let (binding, right) = self.visit_for_left_and_right(&for_of.left, &for_of.right);
                 let body = self.visit_stmt(&for_of.body);
                 self.pop_scope(prev);
                 Stmt::ForOf {
@@ -1241,7 +1264,11 @@ impl<'src> Lowerer<'src> {
         self.alloc_stmt(lowered, span)
     }
 
-    fn visit_for_left(&mut self, left: &ForStatementLeft<'_>) -> Option<BindingId> {
+    fn visit_for_left_and_right(
+        &mut self,
+        left: &ForStatementLeft<'_>,
+        right_expr: &Expression<'_>,
+    ) -> (Option<BindingId>, ExprId) {
         match left {
             ForStatementLeft::VariableDeclaration(decl) => {
                 if decl.kind != VariableDeclarationKind::Var {
@@ -1249,22 +1276,25 @@ impl<'src> Lowerer<'src> {
                     let fn_scope = self.scope_data(scope).fn_scope;
                     self.hoist_var_decl(decl, scope, fn_scope);
                 }
+                let right = self.visit_expr(right_expr);
                 let first = decl
                     .declarations
                     .first()
                     .and_then(|d| self.first_binding_in_pattern(&d.id));
                 self.visit_var_decl(decl, None);
-                first
+                (first, right)
             }
             _ => {
-                if let Some(target) = left.as_assignment_target() {
+                let binding = if let Some(target) = left.as_assignment_target() {
                     match self.visit_assignment_target(target, false, true) {
                         AssignTarget::Binding { binding, .. } => binding,
                         _ => None,
                     }
                 } else {
                     None
-                }
+                };
+                let right = self.visit_expr(right_expr);
+                (binding, right)
             }
         }
     }
@@ -1328,10 +1358,23 @@ impl<'src> Lowerer<'src> {
             let name = spec.local.name();
             let exported: Box<str> = spec.exported.name().as_str().into();
             let span = TextSpan::from(spec.local.span());
-            let (_, resolved) = self.record_ref(name.as_str(), span, true, false, false);
+            let scope = self.current_scope;
+            let use_order = self.next_order();
+            let resolved = self.resolve_name(name.as_str(), scope);
             if let Some(id) = resolved {
-                self.hir.bindings[id.0 as usize].exported = true;
+                let binding = &mut self.hir.bindings[id.0 as usize];
+                binding.is_read = true;
+                binding.exported = true;
             }
+            self.hir.references.push(ReferenceData {
+                name: name.as_str().into(),
+                scope,
+                resolved,
+                use_order,
+                in_typeof: false,
+                is_tdz: false,
+            });
+            self.source_map.reference_spans.push(span);
             specifiers.push((name.as_str().into(), exported, resolved));
         }
         Stmt::ExportNamed {
@@ -1352,9 +1395,11 @@ impl<'src> Lowerer<'src> {
         let fn_scope = self.push_scope(ScopeKind::Function, has_use_strict);
 
         let name = if is_expr {
-            func.id
-                .as_ref()
-                .map(|ident| self.declare_binding(fn_scope, ident, BindingKind::Function, 0))
+            func.id.as_ref().map(|ident| {
+                let id = self.declare_binding(fn_scope, ident, BindingKind::Function, 0);
+                self.hir.bindings[id.0 as usize].is_read = true;
+                id
+            })
         } else {
             func.id.as_ref().and_then(|ident| {
                 self.predeclared
@@ -1438,10 +1483,11 @@ impl<'src> Lowerer<'src> {
         let prev = self.current_scope;
         let class_scope = self.push_scope(ScopeKind::Class, true);
         let name = if is_expr {
-            class
-                .id
-                .as_ref()
-                .map(|ident| self.declare_binding(class_scope, ident, BindingKind::Class, 0))
+            class.id.as_ref().map(|ident| {
+                let id = self.declare_binding(class_scope, ident, BindingKind::Class, 0);
+                self.hir.bindings[id.0 as usize].is_read = true;
+                id
+            })
         } else {
             class.id.as_ref().and_then(|ident| {
                 self.predeclared
@@ -1470,10 +1516,20 @@ impl<'src> Lowerer<'src> {
                         constructor = Some(func);
                     } else {
                         let method_name = property_key_static_name(&method.key).unwrap_or_default();
+                        let kind = match method.kind {
+                            MethodDefinitionKind::Get => ClassMethodKind::Get,
+                            MethodDefinitionKind::Set => ClassMethodKind::Set,
+                            _ => ClassMethodKind::Method,
+                        };
+                        let jsdoc =
+                            extract_leading_jsdoc(self.source, self.comments, method.span.start)
+                                .map(|p| p.info);
                         methods.push(ClassMethod {
                             name: method_name,
+                            kind,
                             func,
                             is_static: method.r#static,
+                            jsdoc,
                         });
                     }
                 }
@@ -1825,36 +1881,118 @@ impl<'src> Lowerer<'src> {
         }
     }
 
+    fn visit_chain_expr(&mut self, expr: &Expression<'_>) -> (ExprId, bool) {
+        let span = TextSpan::from(expr.span());
+        match expr {
+            Expression::StaticMemberExpression(m) => {
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
+                let optional = m.optional || inner_opt;
+                let id = self.alloc_expr(
+                    Expr::Member {
+                        object,
+                        prop: m.property.name.as_str().into(),
+                        optional,
+                    },
+                    span,
+                );
+                (id, optional)
+            }
+            Expression::ComputedMemberExpression(m) => {
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
+                let index = self.visit_expr(&m.expression);
+                let optional = m.optional || inner_opt;
+                let id = self.alloc_expr(
+                    Expr::Index {
+                        object,
+                        index,
+                        optional,
+                    },
+                    span,
+                );
+                (id, optional)
+            }
+            Expression::PrivateFieldExpression(m) => {
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
+                let optional = m.optional || inner_opt;
+                let id = self.alloc_expr(
+                    Expr::Member {
+                        object,
+                        prop: format!("#{}", m.field.name).into(),
+                        optional,
+                    },
+                    span,
+                );
+                (id, optional)
+            }
+            Expression::CallExpression(call) => {
+                let (callee, inner_opt) = self.visit_chain_expr(&call.callee);
+                let args = call
+                    .arguments
+                    .iter()
+                    .map(|arg| self.visit_argument(arg))
+                    .collect();
+                let optional = call.optional || inner_opt;
+                let id = self.alloc_expr(
+                    Expr::Call {
+                        callee,
+                        args,
+                        optional,
+                    },
+                    span,
+                );
+                (id, optional)
+            }
+            Expression::TSNonNullExpression(e) => {
+                let (_, inner_opt) = self.visit_chain_expr(&e.expression);
+                let id = self.alloc_expr(Expr::Other, span);
+                (id, inner_opt)
+            }
+            other => (self.visit_expr(other), false),
+        }
+    }
+
     fn visit_chain_element(&mut self, elem: &ChainElement<'_>) -> Expr {
         match elem {
-            ChainElement::CallExpression(call) => self.visit_call_expr(call),
+            ChainElement::CallExpression(call) => {
+                let (callee, inner_opt) = self.visit_chain_expr(&call.callee);
+                let args = call
+                    .arguments
+                    .iter()
+                    .map(|arg| self.visit_argument(arg))
+                    .collect();
+                Expr::Call {
+                    callee,
+                    args,
+                    optional: call.optional || inner_opt,
+                }
+            }
             ChainElement::StaticMemberExpression(m) => {
-                let object = self.visit_expr(&m.object);
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
                 Expr::Member {
                     object,
                     prop: m.property.name.as_str().into(),
-                    optional: m.optional,
+                    optional: m.optional || inner_opt,
                 }
             }
             ChainElement::ComputedMemberExpression(m) => {
-                let object = self.visit_expr(&m.object);
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
                 let index = self.visit_expr(&m.expression);
                 Expr::Index {
                     object,
                     index,
-                    optional: m.optional,
+                    optional: m.optional || inner_opt,
                 }
             }
             ChainElement::PrivateFieldExpression(m) => {
-                let object = self.visit_expr(&m.object);
+                let (object, inner_opt) = self.visit_chain_expr(&m.object);
                 Expr::Member {
                     object,
                     prop: format!("#{}", m.field.name).into(),
-                    optional: m.optional,
+                    optional: m.optional || inner_opt,
                 }
             }
             ChainElement::TSNonNullExpression(e) => {
-                self.visit_expr(&e.expression);
+                self.visit_chain_expr(&e.expression);
                 Expr::Other
             }
         }
@@ -2115,5 +2253,86 @@ impl<'src> Lowerer<'src> {
         if let Some(e) = expr.as_expression() {
             self.visit_expr(e);
         }
+    }
+}
+
+fn collect_jsdoc_type_names(info: &JsDocInfo, out: &mut Vec<Box<str>>) {
+    if let Some(ty) = &info.type_ann {
+        collect_type_expr_names(ty, out);
+    }
+    for param in &info.params {
+        if let Some(ty) = &param.ty {
+            collect_type_expr_names(ty, out);
+        }
+    }
+    if let Some(ret) = &info.returns {
+        collect_type_expr_names(ret, out);
+    }
+}
+
+fn collect_type_expr_names(expr: &TypeExpr, out: &mut Vec<Box<str>>) {
+    match expr {
+        TypeExpr::Named { name, args } => {
+            let root = name.split('.').next().unwrap_or(name);
+            if !root.is_empty() {
+                out.push(root.into());
+            }
+            for arg in args {
+                collect_type_expr_names(arg, out);
+            }
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::Promise(inner)
+        | TypeExpr::Set(inner)
+        | TypeExpr::Partial(inner)
+        | TypeExpr::Required(inner)
+        | TypeExpr::Readonly(inner)
+        | TypeExpr::KeyOf(inner) => collect_type_expr_names(inner, out),
+        TypeExpr::Map(a, b)
+        | TypeExpr::Record(a, b)
+        | TypeExpr::Pick(a, b)
+        | TypeExpr::Omit(a, b)
+        | TypeExpr::IndexedAccess(a, b) => {
+            collect_type_expr_names(a, out);
+            collect_type_expr_names(b, out);
+        }
+        TypeExpr::Tuple(items) | TypeExpr::Union(items) | TypeExpr::Intersection(items) => {
+            for item in items {
+                collect_type_expr_names(item, out);
+            }
+        }
+        TypeExpr::Object {
+            props,
+            index_sig,
+            ctor_sig,
+        } => {
+            for p in props {
+                collect_type_expr_names(&p.ty, out);
+            }
+            if let Some(idx) = index_sig {
+                collect_type_expr_names(idx, out);
+            }
+            if let Some(ctor) = ctor_sig {
+                for p in &ctor.params {
+                    collect_type_expr_names(&p.ty, out);
+                }
+                collect_type_expr_names(&ctor.ret, out);
+            }
+        }
+        TypeExpr::Function(sig) => {
+            for p in &sig.params {
+                collect_type_expr_names(&p.ty, out);
+            }
+            collect_type_expr_names(&sig.ret, out);
+        }
+        TypeExpr::Overloaded(sigs) => {
+            for sig in sigs {
+                for p in &sig.params {
+                    collect_type_expr_names(&p.ty, out);
+                }
+                collect_type_expr_names(&sig.ret, out);
+            }
+        }
+        _ => {}
     }
 }

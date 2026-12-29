@@ -107,10 +107,12 @@ fn merge_object_types(a: TypeExpr, b: TypeExpr) -> TypeExpr {
             TypeExpr::Object {
                 props: mut pa,
                 index_sig: ia,
+                ctor_sig: ca,
             },
             TypeExpr::Object {
                 props: pb,
                 index_sig: ib,
+                ctor_sig: cb,
             },
         ) => {
             for prop in pb {
@@ -123,6 +125,7 @@ fn merge_object_types(a: TypeExpr, b: TypeExpr) -> TypeExpr {
             TypeExpr::Object {
                 props: pa,
                 index_sig: ib.or(ia),
+                ctor_sig: cb.or(ca),
             }
         }
         (_, other) => other,
@@ -218,7 +221,11 @@ fn lower_ts_signatures(sigs: &[TSSignature<'_>]) -> TypeExpr {
         }
     }
 
-    TypeExpr::Object { props, index_sig }
+    TypeExpr::Object {
+        props,
+        index_sig,
+        ctor_sig: None,
+    }
 }
 
 fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
@@ -273,19 +280,21 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
     let inst = TypeExpr::Object {
         props: instance_props,
         index_sig: None,
+        ctor_sig: None,
     };
-    let ctor_fn = TypeExpr::Function(TypeExprFnSig {
+    let ctor_sig = TypeExprFnSig {
         params: ctor_params,
         ret: Box::new(inst.clone()),
-    });
+    };
     if static_props.is_empty() {
-        (inst, ctor_fn)
+        (inst, TypeExpr::Function(ctor_sig))
     } else {
         (
             inst,
             TypeExpr::Object {
                 props: static_props,
                 index_sig: None,
+                ctor_sig: Some(Box::new(ctor_sig)),
             },
         )
     }

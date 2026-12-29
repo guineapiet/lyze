@@ -193,11 +193,20 @@ pub struct FunctionData {
     pub is_arrow: bool,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ClassMethodKind {
+    Method,
+    Get,
+    Set,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClassMethod {
     pub name: Box<str>,
+    pub kind: ClassMethodKind,
     pub func: FunctionData,
     pub is_static: bool,
+    pub jsdoc: Option<JsDocInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -231,8 +240,14 @@ pub struct ImportSpec {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pattern {
     Ident(BindingId),
-    Object(Vec<(Box<str>, Pattern, Option<ExprId>)>),
-    Array(Vec<(Option<Pattern>, Option<ExprId>)>),
+    Object {
+        props: Vec<(Box<str>, Pattern, Option<ExprId>)>,
+        rest: Option<Box<Pattern>>,
+    },
+    Array {
+        elements: Vec<(Option<Pattern>, Option<ExprId>)>,
+        rest: Option<Box<Pattern>>,
+    },
     Other,
 }
 

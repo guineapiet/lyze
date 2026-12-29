@@ -515,7 +515,7 @@ mod tests {
         else {
             panic!("expected Call expr");
         };
-        assert!(!optional);
+        assert!(*optional);
         let Expr::Member {
             object,
             prop,
@@ -567,7 +567,7 @@ mod tests {
         let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[1].0 as usize] else {
             panic!("expected obj VarDecl");
         };
-        let Pattern::Object(entries) = &declarators[0].pattern else {
+        let Pattern::Object { props: entries, .. } = &declarators[0].pattern else {
             panic!("expected Pattern::Object");
         };
         assert_eq!(entries.len(), 2);
@@ -583,7 +583,10 @@ mod tests {
         let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[2].0 as usize] else {
             panic!("expected arr VarDecl");
         };
-        let Pattern::Array(items) = &declarators[0].pattern else {
+        let Pattern::Array {
+            elements: items, ..
+        } = &declarators[0].pattern
+        else {
             panic!("expected Pattern::Array");
         };
         assert_eq!(items.len(), 3);

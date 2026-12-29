@@ -233,12 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn closure_capture_const_vs_let() {
+    fn closure_capture_const_vs_reassigned_let() {
         let (hir, res) = infer_js(
-            "const a = localStorage.getItem('a');\nlet b = localStorage.getItem('b');\nif (a && b) {\n  const f = () => { const va = a.length; const vb = b.length; };\n  f();\n}\n",
+            "const a = localStorage.getItem('a');\nlet b = localStorage.getItem('b');\nlet c = localStorage.getItem('c');\nif (a && b && c) {\n  const f = () => { const va = a.length; const vb = b.length; const vc = c.length; };\n  f();\n}\nc = null;\n",
             InferOptions::default(),
         );
         assert_eq!(binding_display(&hir, &res, "va"), "number");
+        assert_eq!(binding_display(&hir, &res, "vb"), "number");
         assert_eq!(diag_codes(&res), vec![TypeDiagCode::NullableAccess]);
     }
 
@@ -250,11 +251,26 @@ mod tests {
         let (_, r2) = infer_js("const x = 42; x();\n", InferOptions::default());
         assert_eq!(diag_codes(&r2), vec![TypeDiagCode::NotCallable]);
 
-        let (_, r3) = infer_js(
+        let (_, r3_loose) = infer_js(
             "function f(a, b) { return a; } f(1);\n",
             InferOptions::default(),
         );
-        assert_eq!(diag_codes(&r3), vec![TypeDiagCode::WrongArity]);
+        assert!(r3_loose.diagnostics.is_empty());
+
+        let (_, r3_strict) = infer_js(
+            "function f(a, b) { return a; } f(1);\n",
+            InferOptions {
+                strict: true,
+                ..InferOptions::default()
+            },
+        );
+        assert_eq!(diag_codes(&r3_strict), vec![TypeDiagCode::WrongArity]);
+
+        let (_, r3_many) = infer_js(
+            "function f(a, b) { return a; } f(1, 2, 3);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&r3_many), vec![TypeDiagCode::WrongArity]);
 
         let (_, r4) = infer_js("Math.abs('nope');\n", InferOptions::default());
         assert_eq!(diag_codes(&r4), vec![TypeDiagCode::TypeMismatch]);
@@ -360,5 +376,75 @@ mod tests {
     fn syntax_error_suppresses_type_diagnostics() {
         let (_, res) = infer_js("const x = 42; x(; o.missing\n", InferOptions::default());
         assert!(res.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn wave1a_flow_and_destructuring_regressions() {
+        let (hir, res) = infer_js(
+            "const [head, ...tail] = [1, 2, 3];\nconst { a, ...rest } = { a: 1, b: 'x' };\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir, &res, "head"), "number");
+        assert_eq!(binding_display(&hir, &res, "tail"), "number[]");
+        assert_eq!(binding_display(&hir, &res, "a"), "number");
+        assert_eq!(binding_display(&hir, &res, "rest"), "{ b: string }");
+
+        let (hir_try, res_try) = infer_js(
+            "function f() {\n  let x = 1;\n  try { x = 'boom'; throw new Error(); } catch (e) { x; }\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(last_ref_display(&hir_try, &res_try, "x"), "number | string");
+
+        let (hir_fin, res_fin) = infer_js(
+            "function g() {\n  try { return 1; } finally { const z = document.querySelector('input'); z.value; }\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_fin), vec![TypeDiagCode::NullableAccess]);
+        let _ = hir_fin;
+
+        let (_, res_loop) = infer_js(
+            "while (Math.random() > 0.5) { const o = { a: 1 }; o.missing; }\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_loop), vec![TypeDiagCode::PropertyNotFound]);
+
+        let (hir_brk, res_brk) = infer_js(
+            "let v = 1;\nwhile (true) { v = 'hi'; break; }\nv;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(last_ref_display(&hir_brk, &res_brk, "v"), "string");
+
+        let (hir_cls, res_cls) = infer_js(
+            "class Box {\n  static tag = 'box';\n  static make() { return new Box(); }\n  get label() { return 'ok'; }\n}\nconst b = new Box();\nconst lbl = b.label;\nconst t = Box.tag;\nconst b2 = Box.make();\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_cls, &res_cls, "lbl"), "string");
+        assert_eq!(binding_display(&hir_cls, &res_cls, "t"), "string");
+        assert_eq!(binding_display(&hir_cls, &res_cls, "b2"), "Box");
+        assert!(res_cls.diagnostics.is_empty());
+
+        let (_, res_null) = infer_js("const n = null; n.foo();\n", InferOptions::default());
+        assert_eq!(diag_codes(&res_null), vec![TypeDiagCode::NullableAccess]);
+
+        let (_, res_loose) = infer_js("const x = 1; x == '1';\n", InferOptions::default());
+        assert!(res_loose.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn wave1a_jsdoc_rest_async_and_builtins() {
+        let (_, res_async) = infer_js(
+            "/** @returns {Promise<number>} */\nasync function getNum() { return 42; }\n/** @param {...number} nums */\nfunction sum(...nums) { return nums.length; }\nsum(1, 2, 3);\n",
+            InferOptions::default(),
+        );
+        assert!(res_async.diagnostics.is_empty());
+
+        let (hir_m, res_m) = infer_js(
+            "const m = [1, 2].map((x, i, arr) => x + i + arr.length);\nconst f = [1, 2].findLast(x => x > 1);\nconst r = new FileReader();\nconst img = new Image();\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_m, &res_m, "m"), "number[]");
+        assert_eq!(binding_display(&hir_m, &res_m, "f"), "number | undefined");
+        assert!(res_m.diagnostics.is_empty());
+        let _ = hir_m;
     }
 }

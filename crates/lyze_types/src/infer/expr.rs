@@ -1,0 +1,496 @@
+use std::collections::BTreeMap;
+
+use lyze_hir::{
+    ArrayItem, AssignOp, AssignTarget, BinaryOp, Expr, ExprId, LogicalOp, ObjectProp, UnaryOp,
+};
+
+use crate::ty::{PropTy, Ty, TypeId, TypeStore};
+
+use super::{FlowEnv, InferCtx, TypeDiagCode};
+
+const VALID_TYPEOF_STRINGS: &[&str] = &[
+    "string",
+    "number",
+    "boolean",
+    "bigint",
+    "symbol",
+    "undefined",
+    "object",
+    "function",
+];
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn infer_expr(
+        &mut self,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+    ) -> TypeId {
+        let expr = self.hir.exprs[expr_id.0 as usize].clone();
+        let ty = match expr {
+            Expr::Null => TypeStore::NULL,
+            Expr::Undefined => TypeStore::UNDEFINED,
+            Expr::Bool(b) => self.store.bool_lit(b),
+            Expr::Number(bits) => self.store.number_lit(bits),
+            Expr::Str(s) => self.store.string_lit(s),
+            Expr::BigInt => TypeStore::BIGINT,
+            Expr::RegExp => self
+                .builtins
+                .ctor_instances
+                .get("RegExp")
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN),
+            Expr::Template(parts) => {
+                for p in parts {
+                    let _ = self.infer_expr(p, env, None);
+                }
+                TypeStore::STRING
+            }
+            Expr::Ident { ref_id } => {
+                let r = &self.hir.references[ref_id.0 as usize];
+                if let Some(b) = r.resolved {
+                    env.get_binding(b)
+                } else if let Some(&gty) = self.globals.get(&r.name) {
+                    gty
+                } else if r.in_typeof {
+                    TypeStore::UNDEFINED
+                } else {
+                    TypeStore::UNKNOWN
+                }
+            }
+            Expr::This => self
+                .this_stack
+                .last()
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN),
+            Expr::Array(items) => {
+                let mut elem_tys = Vec::new();
+                for item in items {
+                    match item {
+                        ArrayItem::Expr(e) => {
+                            let t = self.infer_expr(e, env, None);
+                            elem_tys.push(self.store.widen_union_literals(t));
+                        }
+                        ArrayItem::Spread(e) => {
+                            let t = self.infer_expr(e, env, None);
+                            match self.store.get(t).clone() {
+                                Ty::Array(et) => elem_tys.push(et),
+                                Ty::Tuple(ts) => elem_tys.extend(ts),
+                                _ => elem_tys.push(TypeStore::UNKNOWN),
+                            }
+                        }
+                    }
+                }
+                let elem = if elem_tys.is_empty() {
+                    TypeStore::NEVER
+                } else {
+                    self.store.union(elem_tys)
+                };
+                self.store.array(elem)
+            }
+            Expr::Object(props) => self.infer_object_literal(props, env),
+            Expr::Member {
+                object,
+                prop,
+                optional,
+            } => self.infer_member(expr_id, object, &prop, optional, env),
+            Expr::Index {
+                object,
+                index,
+                optional,
+            } => {
+                let obj_ty = self.infer_expr(object, env, None);
+                let idx_ty = self.infer_expr(index, env, None);
+                if optional && self.store.is_nullable(obj_ty) {
+                    let non_null = self.store.remove_nullish(obj_ty);
+                    let res = self.infer_index_access(non_null, idx_ty, index);
+                    self.store.union([res, TypeStore::UNDEFINED])
+                } else {
+                    if !optional && self.is_strict_nullish_deref(obj_ty) {
+                        self.emit(
+                            TypeDiagCode::NullableAccess,
+                            object,
+                            format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                            Some(
+                                "Narrow with a null check or use optional chaining `?.`"
+                                    .to_string(),
+                            ),
+                        );
+                    }
+                    let base = if self.store.is_nullable(obj_ty) {
+                        self.store.remove_nullish(obj_ty)
+                    } else {
+                        obj_ty
+                    };
+                    self.infer_index_access(base, idx_ty, index)
+                }
+            }
+            Expr::Call {
+                callee,
+                args,
+                optional,
+            } => self.infer_call(expr_id, callee, &args, optional, env),
+            Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env),
+            Expr::Unary { op, arg } => self.infer_unary(op, arg, env),
+            Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
+            Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
+            Expr::Conditional {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let _ = self.infer_expr(test, env, None);
+                let mut then_env = env.clone();
+                let mut else_env = env.clone();
+                self.apply_condition_narrowing(test, true, &mut then_env);
+                self.apply_condition_narrowing(test, false, &mut else_env);
+                let t_ty = self.infer_expr(consequent, &mut then_env, contextual);
+                let e_ty = self.infer_expr(alternate, &mut else_env, contextual);
+                self.store.union([t_ty, e_ty])
+            }
+            Expr::Assign { target, op, value } => self.infer_assign(target, op, value, env),
+            Expr::Update { target } => {
+                if let Some(b) = target {
+                    self.assign_binding_both(env, b, TypeStore::NUMBER);
+                }
+                TypeStore::NUMBER
+            }
+            Expr::Await(inner) => {
+                let t = self.infer_expr(inner, env, None);
+                self.store.awaited(t)
+            }
+            Expr::Function(func) => {
+                let ctx_sig = contextual.and_then(|cid| match self.store.get(cid) {
+                    Ty::Function(s) => Some(s.clone()),
+                    _ => None,
+                });
+                self.infer_function(&func, env, ctx_sig.as_ref(), None)
+            }
+            Expr::Class(class) => self.infer_class(&class, env),
+            Expr::JsxElement => TypeStore::UNKNOWN,
+            Expr::Other => TypeStore::UNKNOWN,
+        };
+        self.record_expr(expr_id, ty)
+    }
+
+    fn infer_object_literal(&mut self, props: Vec<ObjectProp>, env: &mut FlowEnv) -> TypeId {
+        let mut map: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
+        let mut index_sig: Option<TypeId> = None;
+        let mut deferred_methods: Vec<(Box<str>, ExprId)> = Vec::new();
+
+        for prop in props {
+            match prop {
+                ObjectProp::Prop { key, value } => {
+                    if matches!(self.hir.exprs[value.0 as usize], Expr::Function(_)) {
+                        deferred_methods.push((key, value));
+                    } else {
+                        let t = self.infer_expr(value, env, None);
+                        let widened = self.store.widen_union_literals(t);
+                        map.insert(key, widened);
+                    }
+                }
+                ObjectProp::Computed { key, value } => {
+                    let key_ty = self.infer_expr(key, env, None);
+                    let val_ty = self.infer_expr(value, env, None);
+                    let widened = self.store.widen_union_literals(val_ty);
+                    if let Ty::StringLiteral(name) = self.store.get(key_ty).clone() {
+                        map.insert(name, widened);
+                    } else {
+                        index_sig = Some(match index_sig {
+                            Some(prev) => self.store.union([prev, widened]),
+                            None => widened,
+                        });
+                    }
+                }
+                ObjectProp::Spread(e) => {
+                    let t = self.infer_expr(e, env, None);
+                    if let Ty::Object(obj) = self.store.get(t).clone() {
+                        for p in obj.properties {
+                            map.insert(p.name, p.ty);
+                        }
+                        if let Some(isig) = obj.index_signature {
+                            index_sig = Some(match index_sig {
+                                Some(prev) => self.store.union([prev, isig]),
+                                None => isig,
+                            });
+                        }
+                    } else {
+                        index_sig = Some(TypeStore::ANY);
+                    }
+                }
+            }
+        }
+
+        if !deferred_methods.is_empty() {
+            let props_vec = map
+                .iter()
+                .map(|(name, &ty)| PropTy {
+                    name: name.clone(),
+                    ty,
+                    optional: false,
+                    readonly: false,
+                })
+                .collect();
+            let partial_obj = self.store.object_full(props_vec, index_sig, None);
+            for (key, value) in deferred_methods {
+                self.this_stack.push(partial_obj);
+                let t = self.infer_expr(value, env, None);
+                self.this_stack.pop();
+                map.insert(key, t);
+            }
+        }
+
+        let props_vec = map
+            .into_iter()
+            .map(|(name, ty)| PropTy {
+                name,
+                ty,
+                optional: false,
+                readonly: false,
+            })
+            .collect();
+        self.store.object_full(props_vec, index_sig, None)
+    }
+
+    fn infer_unary(&mut self, op: UnaryOp, arg: ExprId, env: &mut FlowEnv) -> TypeId {
+        let arg_ty = self.infer_expr(arg, env, None);
+        match op {
+            UnaryOp::Typeof => TypeStore::STRING,
+            UnaryOp::Not | UnaryOp::Delete => TypeStore::BOOLEAN,
+            UnaryOp::Neg => match self.store.get(arg_ty) {
+                Ty::NumberLiteral(bits) => {
+                    let n = -f64::from_bits(*bits);
+                    self.store.number_lit(n.to_bits())
+                }
+                _ => TypeStore::NUMBER,
+            },
+            UnaryOp::Plus | UnaryOp::BitNot => TypeStore::NUMBER,
+            UnaryOp::Void => TypeStore::UNDEFINED,
+        }
+    }
+
+    fn infer_add_type(&self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
+        if self.is_string_like(l_ty) || self.is_string_like(r_ty) {
+            TypeStore::STRING
+        } else if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+            TypeStore::BIGINT
+        } else if self.is_number_or_bool_like(l_ty) && self.is_number_or_bool_like(r_ty) {
+            TypeStore::NUMBER
+        } else if self.store.is_gradual(l_ty) || self.store.is_gradual(r_ty) {
+            TypeStore::ANY
+        } else {
+            TypeStore::UNKNOWN
+        }
+    }
+
+    fn infer_binary(
+        &mut self,
+        expr_id: ExprId,
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let l_ty = self.infer_expr(left, env, None);
+        let r_ty = self.infer_expr(right, env, None);
+        match op {
+            BinaryOp::Add => self.infer_add_type(l_ty, r_ty),
+            BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::Pow
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::Ushr => TypeStore::NUMBER,
+            BinaryOp::StrictEq | BinaryOp::StrictNeq => {
+                self.check_typeof_typo(expr_id, left, right);
+                if self.store.is_disjoint(l_ty, r_ty) {
+                    self.emit(
+                        TypeDiagCode::ImpossibleComparison,
+                        expr_id,
+                        format!(
+                            "Comparison between `{}` and `{}` appears unintentional because the types have no overlap",
+                            self.store.display(l_ty),
+                            self.store.display(r_ty)
+                        ),
+                        None,
+                    );
+                }
+                TypeStore::BOOLEAN
+            }
+            BinaryOp::Eq | BinaryOp::Neq => {
+                self.check_typeof_typo(expr_id, left, right);
+                TypeStore::BOOLEAN
+            }
+            BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte
+            | BinaryOp::In
+            | BinaryOp::Instanceof => TypeStore::BOOLEAN,
+        }
+    }
+
+    fn check_typeof_typo(&mut self, expr_id: ExprId, left: ExprId, right: ExprId) {
+        let pair = if matches!(
+            self.hir.exprs[left.0 as usize],
+            Expr::Unary {
+                op: UnaryOp::Typeof,
+                ..
+            }
+        ) {
+            Some(right)
+        } else if matches!(
+            self.hir.exprs[right.0 as usize],
+            Expr::Unary {
+                op: UnaryOp::Typeof,
+                ..
+            }
+        ) {
+            Some(left)
+        } else {
+            None
+        };
+        if let Some(str_expr) = pair
+            && let Expr::Str(s) = self.hir.exprs[str_expr.0 as usize].clone()
+            && !VALID_TYPEOF_STRINGS.contains(&&*s)
+        {
+            self.emit(
+                TypeDiagCode::ImpossibleComparison,
+                expr_id,
+                format!("`typeof` will never return \"{s}\""),
+                Some(format!(
+                    "Valid values are: {}",
+                    VALID_TYPEOF_STRINGS.join(", ")
+                )),
+            );
+        }
+    }
+
+    fn is_string_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::String | Ty::StringLiteral(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_string_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_bigint_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::BigInt => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_bigint_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Number | Ty::NumberLiteral(_) | Ty::Boolean | Ty::BoolLiteral(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_number_or_bool_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn infer_logical(
+        &mut self,
+        op: LogicalOp,
+        left: ExprId,
+        right: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let l_ty = self.infer_expr(left, env, None);
+        let mut r_env = env.clone();
+        match op {
+            LogicalOp::And => {
+                self.apply_condition_narrowing(left, true, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let falsy_l = self.store.keep_falsy(l_ty);
+                self.store.union([falsy_l, r_ty])
+            }
+            LogicalOp::Or => {
+                self.apply_condition_narrowing(left, false, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let truthy_l = self.store.keep_truthy(l_ty);
+                self.store.union([truthy_l, r_ty])
+            }
+            LogicalOp::NullishCoalesce => {
+                let non_null_l = self.store.remove_nullish(l_ty);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                self.store.union([non_null_l, r_ty])
+            }
+        }
+    }
+
+    fn infer_assign(
+        &mut self,
+        target: AssignTarget,
+        op: AssignOp,
+        value: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let val_ty = self.infer_expr(value, env, None);
+        let widened = self.store.widen_union_literals(val_ty);
+        match target {
+            AssignTarget::Binding { binding, .. } => {
+                if let Some(b) = binding {
+                    let result_ty = match op {
+                        AssignOp::Assign => widened,
+                        AssignOp::AddAssign => {
+                            let cur = env.get_binding(b);
+                            self.infer_add_type(cur, widened)
+                        }
+                        AssignOp::OtherAssign => TypeStore::NUMBER,
+                    };
+                    self.assign_binding_both(env, b, result_ty);
+                    return result_ty;
+                }
+                widened
+            }
+            AssignTarget::Member { object, prop } => {
+                if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    if let Some(map) = self.empty_obj_bindings.get_mut(&b) {
+                        map.entry(prop.clone())
+                            .and_modify(|old| {
+                                *old = self.store.union([*old, widened]);
+                            })
+                            .or_insert(widened);
+                        let new_obj = self.store.build_object_from_map(
+                            map.iter().map(|(k, &v)| (k.clone(), (v, false))).collect(),
+                            None,
+                        );
+                        self.define_binding_both(env, b, new_obj);
+                        self.record_expr(object, new_obj);
+                        return val_ty;
+                    }
+                    let obj_ty = env.get_binding(b);
+                    if matches!(self.store.get(obj_ty), Ty::Object(_)) {
+                        let merged = self.store.merge_object_prop(obj_ty, &prop, widened);
+                        self.assign_binding_both(env, b, merged);
+                    }
+                    env.member_narrowings.remove(&(b, prop));
+                } else {
+                    let _ = self.infer_expr(object, env, None);
+                }
+                val_ty
+            }
+            AssignTarget::Index { object, index } => {
+                let _ = self.infer_expr(object, env, None);
+                let _ = self.infer_expr(index, env, None);
+                val_ty
+            }
+            AssignTarget::Other => val_ty,
+        }
+    }
+}

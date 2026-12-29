@@ -49,6 +49,7 @@ fn build_namespace_export(exports: &[(Box<str>, ExportedTy)]) -> ExportedTy {
         properties,
         index_signature: None,
         nominal_name: None,
+        ctor_sig: None,
     })
 }
 
@@ -448,7 +449,7 @@ pub(crate) fn resolve_unit_imports<'db>(
                 }
             }
             Stmt::ExportAll { source, .. } => {
-                let res = resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host);
+                let res = resolve_module_target(db, from_file, source, html_host);
                 if matches!(res, ResolutionResult::Unresolved)
                     && let Some(diags) = diagnostics.as_deref_mut()
                 {
