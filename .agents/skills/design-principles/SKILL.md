@@ -46,9 +46,13 @@ Durable engineering invariants for `lyze` (`lyze-rs`): a Rust JavaScript analyze
 - **Litmus Test:** Given an incomplete mid-keystroke buffer, unclosed `<script>` tag, malformed importmap JSON, remote URL import, or unsupported recursive `.d.ts` type, does the code return a calm degraded result with the right `Ty` variant rather than panicking, hitting the network, or spamming false positives?
 
 ### 7. Empirical Verification Over Intuition
-- **Rule:** Back every diagnostic rule, inference refinement, and performance claim with concrete evidence before merging: `mdtest`-style expectation tests for typing, `$0` cursor fixtures for IDE queries, `insta` snapshots for output formatting, corpus/fuzz checks (`cargo-fuzz`, real-world JS repos) for crash and false-positive rates, and `divan` benchmarks (including allocations) for perf claims. Coordinate goals and benchmark methodology with [project-goals](../project-goals/SKILL.md) and [empirical-research](../empirical-research/SKILL.md).
-- **Why:** Intuitions about JS edge cases, false-positive rates, and Salsa memoization overhead are reliably wrong. Measurable tests catch regressions in allocation count, latency, and precision before they compound.
-- **Litmus Test:** Does this change include a reproducible test or benchmark (not just prose reasoning) proving the expected behavior, false-positive impact, or performance delta?
+- **Rule:** Back every diagnostic rule, inference refinement, and performance claim with concrete executable evidence before merging:
+  - **Paired positive + negative/preservation tests:** Every rule, narrowing, or diagnostic must test both that it fires when expected AND that it does *not* over-narrow or false-positive on adjacent valid JS/HTML (e.g., wide-type `===`/`!==`, closures, idiomatic JS patterns).
+  - **Independent adversarial verification:** An agent who did *not* author the code must red-team new analyzer, type-checker, or LSP logic before a milestone closes.
+  - **Executable invariant & corpus gates:** No prose-only gates—property/invariant tests and real-world JS+HTML corpus sweeps must run via `cargo test` alongside `mdtest` fixtures, `$0` IDE fixtures, `insta` snapshots, `cargo-fuzz`, and `divan` benchmarks (including allocations).
+  Coordinate goals and benchmark methodology with [project-goals](../project-goals/SKILL.md) and [empirical-research](../empirical-research/SKILL.md).
+- **Why:** Happy-path tests written by the same author miss subtle unsoundness and over-narrowing (e.g., `if (a === b) throw ...;` collapsing `number` to `never`/`unknown`). Intuitions about JS edge cases, false-positive rates, and Salsa overhead are reliably wrong.
+- **Litmus Test:** Does this change include paired positive and negative/preservation tests, runnable invariant/corpus checks, and (for milestone logic) an independent red-team pass by a non-author?
 
 ### 8. Incremental, Reversible Scope
 - **Rule:** Ship small vertical slices with staged built-ins/features and explicit non-goals (e.g., Phase 1 curated stdlib stubs → Phase 2 80/20 `.d.ts` subset → Phase 3 binary-serialized `.d.ts` snapshots). Prefer simple structures that are easy to delete or refine once corpus data demands it.
@@ -56,9 +60,9 @@ Durable engineering invariants for `lyze` (`lyze-rs`): a Rust JavaScript analyze
 - **Litmus Test:** Can this change be landed as a working vertical slice with explicit deferred non-goals, without adding speculative machinery for a future phase?
 
 ### 9. Aggressive Simplification & Zero Comments
-- **Rule:** Aggressively simplify code, data structures, and crate layout before moving to the next step. **Comments are banned completely in Rust source files** (`//`, `///`, `//!`, `/* */` — zero comments, zero doc comments; test fixture strings like `// error:` inside `.md` fixtures or JS test inputs are test data, not Rust comments). Delete dead code, unused helpers, unused crates, and `#[allow(dead_code)]` immediately rather than keeping them "for later."
-- **Why:** Comments rot, clutter diffs, and mask unclear code; dead code and speculative stubs add cognitive and maintenance drag. Self-explanatory naming, small functions, and lean types keep the codebase easy to read and refactor.
-- **Litmus Test:** Does this diff have **zero** Rust comments, **zero** dead code or unused placeholder crates/helpers, and is there any simpler way to achieve the exact same behavior without losing correctness or performance?
+- **Rule:** Aggressively simplify code, data structures, and crate layout before moving to the next step. Keep modules focused and auditable—split monolithic files exceeding ~600–800 lines into small, single-responsibility modules (e.g., separate narrowing, calls, expressions, and statements). **Comments are banned completely in Rust source files** (`//`, `///`, `//!`, `/* */` — zero comments, zero doc comments; test fixture strings like `// error:` inside `.md` fixtures or JS test inputs are test data, not Rust comments). Delete dead code, unused helpers, unused crates, and `#[allow(dead_code)]` immediately rather than keeping them "for later."
+- **Why:** Multi-thousand-line files get rubber-stamped instead of audited line-by-line; comments rot and mask unclear code; dead code and speculative stubs add maintenance drag. Small modules, self-explanatory naming, and lean types keep the codebase easy to read and refactor.
+- **Litmus Test:** Is every touched file focused and under ~600–800 lines (or split cleanly), with **zero** Rust comments, **zero** dead code or unused placeholder crates/helpers, and no simpler equivalent way to achieve the same behavior?
 
 ---
 
@@ -73,7 +77,7 @@ Apply these steps when evaluating a design proposal, RFC, or PR:
    - What happens on a body-only edit?
    - What happens on a circular import or recursive type?
    - What happens on `foo.` (broken syntax), an unclosed `<script>` tag, malformed importmap JSON, an offline remote URL, or an unsupported `.d.ts` type?
-4. **Verify evidence & hygiene.** Confirm `mdtest`, `$0` fixture, `insta`, fuzz/corpus, or `divan` evidence matches the claim being made. Before signing off on any change or milestone, confirm **zero** Rust comments (`//`, `///`, `//!`, `/* */`), **zero** dead code/`#[allow(dead_code)]`/unused crates or helpers, and no unaddressed simplification opportunity.
+4. **Verify evidence & hygiene.** Confirm paired positive + negative/preservation tests, runnable invariant/corpus `cargo test` gates, and matching `$0`/`insta`/`divan` evidence; require an independent non-author red-team pass before closing a milestone. Before signing off, confirm focused modules (~600–800 lines max, split by responsibility), **zero** Rust comments (`//`, `///`, `//!`, `/* */`), **zero** dead code/`#[allow(dead_code)]`/unused crates or helpers, and no unaddressed simplification opportunity.
 5. **Resolve principle conflicts explicitly.** When two principles pull in opposite directions, state the trade-off and choose the default bias below (override only with written evidence):
    - *Precision vs. Locality (2/3):* Prefer **locality** and low false positives unless a local rule fails on a common plain-JS pattern shown in real-world tests.
    - *Performance vs. Early Cutoff / Layering (5):* Keep **layering and early cutoff** unless a `divan` benchmark shows the boundary itself is the dominant bottleneck.
