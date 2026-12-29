@@ -351,26 +351,24 @@ fn render_human(
 
 fn build_miette_report(display_path: &str, text: &Arc<str>, diag: &Diagnostic) -> Report {
     let text_len = text.len();
-    let labels = if diag.labels.is_empty() {
-        vec![to_labeled_span(
+    let has_primary = diag.labels.iter().any(|label| label.span == diag.span);
+    let mut labels = Vec::with_capacity(diag.labels.len() + usize::from(!has_primary));
+    if !has_primary {
+        labels.push(to_labeled_span(
             diag.span.start,
             diag.span.end,
             text_len,
             None,
-        )]
-    } else {
-        diag.labels
-            .iter()
-            .map(|label| {
-                to_labeled_span(
-                    label.span.start,
-                    label.span.end,
-                    text_len,
-                    label.message.clone(),
-                )
-            })
-            .collect()
-    };
+        ));
+    }
+    for label in &diag.labels {
+        labels.push(to_labeled_span(
+            label.span.start,
+            label.span.end,
+            text_len,
+            label.message.clone(),
+        ));
+    }
 
     let severity = match diag.severity {
         Severity::Error => MietteSeverity::Error,

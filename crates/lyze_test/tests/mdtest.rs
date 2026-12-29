@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use lyze_check::Severity;
 use lyze_test::{ExpectationKind, parse_mdtest, run_mdtest_file, run_mdtest_str};
 
 #[test]
@@ -107,17 +108,55 @@ fn parses_document_without_heading_and_multiple_html_comments() {
     assert_eq!(cases[0].files[0].expectations.len(), 2);
     assert_eq!(
         cases[0].files[0].expectations[0].kind,
-        ExpectationKind::Error {
+        ExpectationKind::Diagnostic {
+            severity: Severity::Error,
             code: Some("html-syntax".to_string()),
             message: "first".to_string(),
         }
     );
     assert_eq!(
         cases[0].files[0].expectations[1].kind,
-        ExpectationKind::Error {
+        ExpectationKind::Diagnostic {
+            severity: Severity::Error,
             code: None,
             message: "second".to_string(),
         }
+    );
+}
+
+#[test]
+fn fails_on_severity_mismatch_warning_vs_error() {
+    let md_expect_error_got_warning = "\
+## Severity mismatch case
+
+```mjs
+const unused = 1; // error[unused-binding]: Unused binding
+```
+";
+    let err = run_mdtest_str("unit.md", md_expect_error_got_warning)
+        .expect_err("expected error vs warning severity mismatch");
+    assert!(
+        err.contains("missing expected error[unused-binding]"),
+        "{err}"
+    );
+    assert!(err.contains("unexpected warning[unused-binding]"), "{err}");
+
+    let md_expect_warning_got_error = "\
+## Severity mismatch reverse
+
+```mjs
+const bad = missing; // warning[unresolved-reference]: Cannot find name
+```
+";
+    let err = run_mdtest_str("unit.md", md_expect_warning_got_error)
+        .expect_err("expected warning vs error severity mismatch");
+    assert!(
+        err.contains("missing expected warning[unresolved-reference]"),
+        "{err}"
+    );
+    assert!(
+        err.contains("unexpected error[unresolved-reference]"),
+        "{err}"
     );
 }
 

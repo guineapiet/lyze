@@ -619,6 +619,8 @@ version = "0.1.0"
 dependencies = [
  "lyze_db",
  "lyze_syntax",
+ "oxc_ast",
+ "oxc_span",
  "salsa",
 ]
 

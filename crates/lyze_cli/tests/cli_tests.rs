@@ -66,7 +66,7 @@ fn check_valid_js_and_html_exits_zero() {
     );
     dir.write(
         "index.html",
-        "<!doctype html>\n<html>\n<body>\n<script type=\"module\">\nconst x = await fetch('/api');\n</script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html>\n<body>\n<script type=\"module\">\nconst x = await fetch('/api');\nconsole.log(x);\n</script>\n</body>\n</html>\n",
     );
 
     let output = run_lyze(&["check", dir.path().to_str().unwrap()]);
@@ -160,6 +160,96 @@ fn check_skips_node_modules_by_default() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Checked 1 file(s): no errors."), "{stdout}");
+}
+
+#[test]
+fn check_milestone1_warnings_multispans_and_importmap() {
+    let unused_dir = TempDir::new("unused_warning");
+    unused_dir.write("warn.js", "export function f() { const unused = 1; }\n");
+
+    let default_out = run_lyze(&["check", unused_dir.path().to_str().unwrap()]);
+    assert_eq!(
+        default_out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&default_out.stdout),
+        String::from_utf8_lossy(&default_out.stderr)
+    );
+    let default_stdout = String::from_utf8_lossy(&default_out.stdout);
+    assert!(
+        default_stdout.contains("unused-binding"),
+        "{default_stdout}"
+    );
+    assert!(
+        default_stdout.contains("Found 0 error(s) and 1 warning(s)"),
+        "{default_stdout}"
+    );
+
+    let denied_out = run_lyze(&[
+        "check",
+        "--deny-warnings",
+        unused_dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        denied_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&denied_out.stdout),
+        String::from_utf8_lossy(&denied_out.stderr)
+    );
+
+    let redecl_dir = TempDir::new("redeclared");
+    redecl_dir.write("dup.js", "let a = 1;\nlet a = 2;\nconsole.log(a);\n");
+
+    let redecl_out = run_lyze(&[
+        "check",
+        "--format=human",
+        redecl_dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        redecl_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&redecl_out.stdout),
+        String::from_utf8_lossy(&redecl_out.stderr)
+    );
+    let redecl_stdout = String::from_utf8_lossy(&redecl_out.stdout);
+    assert!(
+        redecl_stdout.contains("redeclared-binding"),
+        "{redecl_stdout}"
+    );
+    assert!(
+        redecl_stdout.contains("previously declared here"),
+        "{redecl_stdout}"
+    );
+    assert!(
+        redecl_stdout.contains("let a = 1;") && redecl_stdout.contains("let a = 2;"),
+        "{redecl_stdout}"
+    );
+
+    let importmap_dir = TempDir::new("importmap");
+    let html_path = importmap_dir.write(
+        "index.html",
+        "<!doctype html>\n<script type=\"importmap\">\n{\n  \"imports\": { \"pkg\": }\n}\n</script>\n",
+    );
+
+    let imap_out = run_lyze(&["check", "--format=json", html_path.to_str().unwrap()]);
+    assert_eq!(
+        imap_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&imap_out.stdout),
+        String::from_utf8_lossy(&imap_out.stderr)
+    );
+    let imap_json: serde_json::Value =
+        serde_json::from_slice(&imap_out.stdout).expect("stdout should be valid JSON");
+    let items = imap_json.as_array().expect("JSON output must be an array");
+    let imap_diag = items
+        .iter()
+        .find(|d| d["code"] == "importmap-invalid")
+        .unwrap_or_else(|| panic!("expected importmap-invalid in {imap_json}"));
+    assert_eq!(imap_diag["line"], 4, "{imap_diag}");
+    assert_eq!(imap_diag["col"], 23, "{imap_diag}");
 }
 
 #[test]
