@@ -1,0 +1,81 @@
+---
+name: design-principles
+description: Enforces lyze-rs's durable architectural and engineering design principles—covering Salsa/HIR boundaries, pragmatic plain-JS type inference, cycle-safe Rust ownership, early cutoff, graceful degradation, and empirical verification. Activate when designing a feature, writing an RFC, structuring crates or queries, reviewing a PR/diff, or resolving architectural trade-offs in lyze.
+---
+
+# `lyze` Design Principles
+
+Durable engineering invariants for `lyze` (`lyze-rs`): a Rust JavaScript analyzer, type inferencer/checker, and LSP server. These principles distill the architecture and prior-art lessons in `RESEARCH.md` (Ezno, STC, `typescript-go`, Flow, Biome v2, Oxc, Astral `ty`, Meta `pyrefly`) into operational rules.
+
+---
+
+## Core Principles
+
+### 1. One Engine, Zero Drift
+- **Rule:** `lyze check` (CLI, `--watch`, JSON/SARIF) and `lyze lsp` execute the exact same Salsa `RootDatabase` and query pipeline. Both `.js` and `.html`/`.htm` files flow through the unified `FileKind` + `JsUnit` (`Standalone` | `Embedded`) model—never fork separate lint/editor logic or create synthetic virtual-`.js` VFS URI hacks.
+- **Why:** Parallel checking paths and Volar/VS Code-style virtual-file URI shims silently drift in diagnostics, resolution, and span mapping—producing bugs where CI disagrees with the editor. One frozen `db.snapshot()` serves both `rayon` batch workers and LSP request workers.
+- **Litmus Test:** If this change alters a diagnostic, inferred type, or resolution rule, do `lyze check` and `lyze lsp`—on both `.js` and embedded `<script>` blocks in `.html`—reflect the identical result from one Salsa query without synthetic URIs?
+
+### 2. Pragmatic Plain-JS First
+- **Rule:** Optimize for real-world plain JavaScript, including plain HTML+JS (`<script>`, `<script type="importmap">`, curated Phase 1 Browser/DOM built-ins): high-confidence bug detection, low false positives, and crisp inferred types—not bug-for-bug `tsc` parity or Turing-complete type-level computation.
+- **Why:** `tsc` is an undocumented moving spec; STC stalled chasing 100% parity, and Ezno hit friction where complex `@types/*` metaprogramming clashed with soundness-first evaluation.
+- **Litmus Test:** Does this change catch a real bug or meaningfully improve plain-JS / HTML+JS DX without requiring undocumented `tsc` heuristics or recursive conditional/mapped type machinery?
+
+### 3. Locality Over Global Cleverness
+- **Rule:** Use bidirectional typing + Local Type Inference (LTI) with per-function CFG/use-def narrowing and explicit summary boundaries: `ModuleSummary` for ES/CJS modules, `ClassicScriptSummary` folded into `HtmlGlobalSummary` for classic `<script>` ordering, and interned `HostContextId` (`Standalone` | `HtmlHost`) to parameterize cross-file checking. Never concatenate whole-document ASTs/CFGs or build unconstrained whole-program constraint graphs.
+- **Why:** Flow's legacy global inference caused unreadable "action-at-a-distance" errors and poor multi-file scaling until it pivoted to Types-First + LTI. Local summaries keep errors anchored where the mistake happened, avoid $O(H \times F)$ re-checks across multiple HTML pages, and make queries naturally incremental.
+- **Litmus Test:** Can a developer explain why an expression got its type or error by inspecting only that function/script body and its direct `ModuleSummary` / `HtmlGlobalSummary`—without tracing distant call sites or concatenated document CFGs?
+
+### 4. Data-Oriented, Ownership-Clean, Cycle-Safe Rust
+- **Rule:** Represent IR and types with flat indexed arenas and immutable, interned IDs (`ItemId`, `ExprId`, `BindingId`, `TypeId`). Never leak `'ast` lifetimes into Salsa, never use `unsafe` lifetime transmutes, never build cyclic `Rc<RefCell<T>>` graphs, and never assume JS imports or types form a DAG.
+- **Why:** Cyclic mutable graphs fight Rust's borrow checker (STC's stall; why `typescript-go` chose Go). Circular ESM/CJS imports and recursive types are valid JS; Salsa queries that can participate in cycles must define `cycle_initial` and `cycle_fn` with bounded widening.
+- **Litmus Test:** Does this type/query cross a Salsa boundary as `Send + Sync + 'static` with zero `unsafe`, zero cyclic `Rc<RefCell<T>>`, and an explicit termination strategy if its dependencies form a cycle?
+
+### 5. Strict Layering & Early Cutoff
+- **Rule:** Keep `lyze_syntax` Salsa-free to isolate `oxc_parser`/`oxc_ast`/`oxc_jsdoc` and `html5gum` `0.x` API churn (with AST lowering inside `lyze_hir` completing the parser isolation boundary). Lower each transient `oxc_allocator` arena into owned HIR inside one Salsa query and drop the arena immediately. Separate stable positional HIR IDs from `SourceMap`, and offset-free `HtmlStructure` from `HtmlSourceMap`. Isolate function-body edits behind `ModuleSummary`, importmap parsing (`NormalizedImportMap`) from `oxc_resolver`, and assign explicit Salsa `Durability` tiers (`HIGH` stdlib/`node_modules`, `MEDIUM` configs, `LOW` user JS/HTML).
+- **Why:** Without ID/`SourceMap` and `HtmlStructure`/`HtmlSourceMap` separation, whitespace or non-`<script>`/`<base>` HTML edits cascade through the entire graph. Without `ModuleSummary` early cutoff, editing a function body re-checks every downstream importer. Without `lyze_syntax` and importmap isolation, upstream `0.x` upgrades or importmap tweaks churn unrelated crates/caches.
+- **Litmus Test:** If a user adds a newline, edits HTML markup outside `<script>`/`<base>`, or edits a non-exported line in a function body, does Salsa stop invalidation before downstream importers recompute—and can `oxc_ast` or `html5gum` change without touching `lyze_types` or `lyze_ide`?
+
+### 6. Graceful Degradation Over Crashes or Noise
+- **Rule:** Never panic on broken mid-keystroke syntax, unclosed `<script>` tags, malformed importmap JSON, malformed UTF-16 positions, unsupported `.d.ts` constructs, or runaway recursion. Keep the four gradual/error types semantically distinct:
+  - `Ty::Error` — parse/resolution failure (suppresses cascading errors).
+  - `Ty::Dynamic(DynamicReason::UnsupportedDts | UnannotatedParam | ExternalUrl)` — unmodeled `.d.ts`, loose-mode unannotated param, or offline remote CDN URL like `https://esm.sh/...` (suppresses false positives and network I/O while staying observable in hover/telemetry).
+  - `Ty::Any` — explicit user `any`.
+  - `Ty::Unknown` — safe top type requiring narrowing before use.
+- **Why:** Editors constantly run on incomplete buffers (`foo.`, unclosed `<script>` tags), malformed `<script type="importmap">` JSON, remote CDN URLs, and npm packages full of advanced `.d.ts`. Collapsing these variants into one `Any` destroys diagnostic clarity and hides regressions.
+- **Litmus Test:** Given an incomplete mid-keystroke buffer, unclosed `<script>` tag, malformed importmap JSON, remote URL import, or unsupported recursive `.d.ts` type, does the code return a calm degraded result with the right `Ty` variant rather than panicking, hitting the network, or spamming false positives?
+
+### 7. Empirical Verification Over Intuition
+- **Rule:** Back every diagnostic rule, inference refinement, and performance claim with concrete evidence before merging: `mdtest`-style expectation tests for typing, `$0` cursor fixtures for IDE queries, `insta` snapshots for output formatting, corpus/fuzz checks (`cargo-fuzz`, real-world JS repos) for crash and false-positive rates, and `divan` benchmarks (including allocations) for perf claims. Coordinate goals and benchmark methodology with [project-goals](../project-goals/SKILL.md) and [empirical-research](../empirical-research/SKILL.md).
+- **Why:** Intuitions about JS edge cases, false-positive rates, and Salsa memoization overhead are reliably wrong. Measurable tests catch regressions in allocation count, latency, and precision before they compound.
+- **Litmus Test:** Does this change include a reproducible test or benchmark (not just prose reasoning) proving the expected behavior, false-positive impact, or performance delta?
+
+### 8. Incremental, Reversible Scope
+- **Rule:** Ship small vertical slices with staged built-ins/features and explicit non-goals (e.g., Phase 1 curated stdlib stubs → Phase 2 80/20 `.d.ts` subset → Phase 3 binary-serialized `.d.ts` snapshots). Prefer simple structures that are easy to delete or refine once corpus data demands it.
+- **Why:** Speculative generalization delays working end-to-end feedback and locks in premature abstractions before real-world JS repos reveal what actually matters.
+- **Litmus Test:** Can this change be landed as a working vertical slice with explicit deferred non-goals, without adding speculative machinery for a future phase?
+
+### 9. Aggressive Simplification & Zero Comments
+- **Rule:** Aggressively simplify code, data structures, and crate layout before moving to the next step. **Comments are banned completely in Rust source files** (`//`, `///`, `//!`, `/* */` — zero comments, zero doc comments; test fixture strings like `// error:` inside `.md` fixtures or JS test inputs are test data, not Rust comments). Delete dead code, unused helpers, unused crates, and `#[allow(dead_code)]` immediately rather than keeping them "for later."
+- **Why:** Comments rot, clutter diffs, and mask unclear code; dead code and speculative stubs add cognitive and maintenance drag. Self-explanatory naming, small functions, and lean types keep the codebase easy to read and refactor.
+- **Litmus Test:** Does this diff have **zero** Rust comments, **zero** dead code or unused placeholder crates/helpers, and is there any simpler way to achieve the exact same behavior without losing correctness or performance?
+
+---
+
+## Decision & Review Procedure
+
+Apply these steps when evaluating a design proposal, RFC, or PR:
+
+1. **Locate the layer.** Confirm the change lives in the right crate (`lyze_db`, `lyze_syntax`, `lyze_hir`, `lyze_resolve`, `lyze_types`, `lyze_check`, `lyze_ide`, `lyze_server`, `lyze_cli`) and respects one-way dependencies.
+2. **Run the litmus tests.** Walk Principles 1–9 and flag any "no" answer explicitly with the principle number and concrete violation.
+3. **Check invalidation & failure paths.** Ask:
+   - What happens on a whitespace-only edit or HTML markup edit outside `<script>`/`<base>`?
+   - What happens on a body-only edit?
+   - What happens on a circular import or recursive type?
+   - What happens on `foo.` (broken syntax), an unclosed `<script>` tag, malformed importmap JSON, an offline remote URL, or an unsupported `.d.ts` type?
+4. **Verify evidence & hygiene.** Confirm `mdtest`, `$0` fixture, `insta`, fuzz/corpus, or `divan` evidence matches the claim being made. Before signing off on any change or milestone, confirm **zero** Rust comments (`//`, `///`, `//!`, `/* */`), **zero** dead code/`#[allow(dead_code)]`/unused crates or helpers, and no unaddressed simplification opportunity.
+5. **Resolve principle conflicts explicitly.** When two principles pull in opposite directions, state the trade-off and choose the default bias below (override only with written evidence):
+   - *Precision vs. Locality (2/3):* Prefer **locality** and low false positives unless a local rule fails on a common plain-JS pattern shown in real-world tests.
+   - *Performance vs. Early Cutoff / Layering (5):* Keep **layering and early cutoff** unless a `divan` benchmark shows the boundary itself is the dominant bottleneck.
+   - *Soundness vs. Graceful Degradation (2/6):* Prefer **graceful degradation** (`Ty::Dynamic(...)` with a visible reason) over panics or cascading false positives in plain JS; tighten behavior behind `--strict`.
+   - *Completeness vs. Reversible Scope (8):* Ship the **small vertical slice** and record the deferred tail as an explicit non-goal.
