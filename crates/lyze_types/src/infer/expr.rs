@@ -73,12 +73,27 @@ impl<'a> InferCtx<'a> {
                 self.store.refined_string(acc)
             }
             Expr::Ident { ref_id } => {
-                let r = &self.hir.references[ref_id.0 as usize];
-                if let Some(b) = r.resolved {
+                let (resolved, name, in_typeof) = {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    (r.resolved, r.name.clone(), r.in_typeof)
+                };
+                if let Some(b) = resolved {
                     env.get_binding(b)
-                } else if let Some(&gty) = self.globals.get(&r.name) {
+                } else if let Some(&gty) = self.globals.get(&name) {
                     gty
-                } else if r.in_typeof {
+                } else if let Some((gty, ctor_inst)) =
+                    crate::stdlib_bridge::materialize_stdlib_global(
+                        &mut self.store,
+                        &name,
+                        self.options.env,
+                    )
+                {
+                    self.globals.insert(name.clone(), gty);
+                    if let Some(inst) = ctor_inst {
+                        self.builtins.ctor_instances.insert(name, inst);
+                    }
+                    gty
+                } else if in_typeof {
                     TypeStore::UNDEFINED
                 } else {
                     TypeStore::UNKNOWN

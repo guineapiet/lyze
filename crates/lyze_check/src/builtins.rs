@@ -1,3 +1,6 @@
+use lyze_stdlib::StdlibRegistry;
+use lyze_types::EnvKind;
+
 const ES_GLOBALS: &[&str] = &[
     "AbortController",
     "AbortSignal",
@@ -172,6 +175,20 @@ pub(crate) fn is_node_cjs_global(name: &str) -> bool {
 #[inline]
 pub(crate) fn is_restricted_global(name: &str) -> bool {
     RESTRICTED_GLOBALS.binary_search(&name).is_ok()
+}
+
+pub(crate) fn is_builtin_global(name: &str, env: EnvKind) -> bool {
+    let include_dom = !matches!(env, EnvKind::NodeCjs);
+    if StdlibRegistry::global().has_global(name, include_dom) {
+        return true;
+    }
+    match env {
+        EnvKind::NodeCjs => is_es_global(name) || is_node_cjs_global(name),
+        EnvKind::Browser => is_es_global(name) || is_browser_global(name),
+        EnvKind::Universal => {
+            is_es_global(name) || is_browser_global(name) || is_node_cjs_global(name)
+        }
+    }
 }
 
 #[cfg(test)]

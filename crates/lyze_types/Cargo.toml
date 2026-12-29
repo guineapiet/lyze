@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 lyze_hir.workspace = true
+lyze_stdlib.workspace = true
 
 [dev-dependencies]
 lyze_db.workspace = true

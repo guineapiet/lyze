@@ -788,3 +788,70 @@ fn did_change_watched_files_deletion_removes_file() {
 
     h.shutdown();
 }
+
+#[test]
+fn lsp_definition_and_hover_range_error_in_html() {
+    let dir = TempDir::new("stdlib_range_error");
+    let html_path = dir.write(
+        "index.html",
+        "<!doctype html><html><body><script type=\"module\">\nthrow new RangeError('bad');\n</script></body></html>\n",
+    );
+    let html_uri = uri(&html_path);
+
+    let (mut h, _) = LspHarness::start(dir.path(), pull_caps());
+    let text = fs::read_to_string(&html_path).unwrap();
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": html_uri,
+                "languageId": "html",
+                "version": 1,
+                "text": text
+            }
+        }),
+    );
+
+    let def = h.request(
+        "textDocument/definition",
+        json!({
+            "textDocument": { "uri": html_uri },
+            "position": { "line": 1, "character": 12 }
+        }),
+    );
+    let def_uri = def["uri"]
+        .as_str()
+        .expect("expected file:// uri in definition");
+    assert!(
+        def_uri.starts_with("file://"),
+        "expected file:// uri, got: {def_uri}"
+    );
+    let line = def["range"]["start"]["line"]
+        .as_u64()
+        .expect("expected line number in definition");
+    assert!(
+        line > 0,
+        "expected non-zero exact line number inside cached .d.ts, got: {def}"
+    );
+
+    let hover = h.request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": html_uri },
+            "position": { "line": 1, "character": 12 }
+        }),
+    );
+    let hover_val = hover["contents"]["value"]
+        .as_str()
+        .expect("expected hover contents value");
+    assert!(
+        hover_val.contains("RangeError"),
+        "expected RangeError in hover, got: {hover_val}"
+    );
+    assert!(
+        hover_val.contains("developer.mozilla.org"),
+        "expected MDN link in hover, got: {hover_val}"
+    );
+
+    h.shutdown();
+}

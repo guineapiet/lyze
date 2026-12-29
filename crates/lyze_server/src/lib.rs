@@ -806,6 +806,10 @@ fn location_to_lsp(
         let idx = line_index(db, target_file);
         return to_lsp_location(loc, idx, encoding, text);
     }
+    if let Ok(disk_text) = std::fs::read_to_string(&loc.path) {
+        let idx = lyze_db::SourceLineIndex::new(&disk_text);
+        return to_lsp_location(loc, &idx, encoding, &disk_text);
+    }
     let uri = path_to_uri(&loc.path)?;
     Some(gen_lsp_types::Location {
         uri,

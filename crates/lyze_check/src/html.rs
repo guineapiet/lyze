@@ -11,7 +11,7 @@ use lyze_hir::{
 use lyze_resolve::{ResolutionResult, document_import_map, resolve_html_script_src};
 use lyze_types::{EnvKind, ExportedTy, InferOptions, UnitInferenceResult, infer_unit};
 
-use crate::builtins::{is_browser_global, is_es_global, is_restricted_global};
+use crate::builtins::{is_builtin_global, is_restricted_global};
 use crate::modules::{
     ClassicScriptSummary, HostContext, HostContextKind, classic_script_summary,
     resolve_unit_imports,
@@ -36,7 +36,7 @@ impl ClassicGlobalEnv {
     }
 
     fn is_allowed_global(&self, name: &str) -> bool {
-        is_es_global(name) || is_browser_global(name) || self.decls.contains_key(name)
+        is_builtin_global(name, EnvKind::Browser) || self.decls.contains_key(name)
     }
 
     fn fold_script(
@@ -260,7 +260,7 @@ fn process_embedded_script(
             false,
             |name| match env {
                 Some(e) => e.is_allowed_global(name),
-                None => is_es_global(name) || is_browser_global(name),
+                None => is_builtin_global(name, EnvKind::Browser),
             },
             suppress_unresolved,
             diags,

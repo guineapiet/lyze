@@ -200,6 +200,12 @@ pub(crate) fn to_lsp_completion_item(item: &IdeCompletionItem) -> CompletionItem
         label: item.label.clone(),
         kind: Some(kind),
         detail: item.detail.clone(),
+        documentation: item.documentation.as_ref().map(|doc| {
+            Documentation::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: doc.clone(),
+            })
+        }),
         ..Default::default()
     }
 }

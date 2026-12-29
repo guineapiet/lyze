@@ -12,7 +12,7 @@ use lyze_hir::{
 };
 use lyze_types::{EnvKind, InferOptions, TypeDiagnostic, UnitInferenceResult, infer_unit};
 
-use crate::builtins::{is_browser_global, is_es_global, is_node_cjs_global};
+use crate::builtins::{is_builtin_global, is_node_cjs_global};
 use crate::html::{check_html_file, infer_html_units};
 use crate::modules::resolve_unit_imports;
 pub use crate::modules::{
@@ -249,10 +249,7 @@ pub fn check_file_with_options(
                 &source_map,
                 0,
                 is_dts,
-                |name| match env_kind {
-                    EnvKind::NodeCjs => is_es_global(name) || is_node_cjs_global(name),
-                    _ => is_es_global(name) || is_browser_global(name) || is_node_cjs_global(name),
-                },
+                |name| is_builtin_global(name, env_kind) || is_node_cjs_global(name),
                 is_dts,
                 &mut diagnostics,
             );

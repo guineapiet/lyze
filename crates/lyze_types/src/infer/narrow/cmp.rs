@@ -33,18 +33,30 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn resolve_ctor_instance(&self, expr_id: ExprId) -> Option<TypeId> {
+    pub(super) fn resolve_ctor_instance(&mut self, expr_id: ExprId) -> Option<TypeId> {
         if let Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] {
-            let r = &self.hir.references[ref_id.0 as usize];
-            if let Some(b) = r.resolved
+            let (resolved, name) = {
+                let r = &self.hir.references[ref_id.0 as usize];
+                (r.resolved, r.name.clone())
+            };
+            if let Some(b) = resolved
                 && let Some(&inst) = self.class_instances.get(&b)
             {
                 return Some(inst);
             }
-            if r.resolved.is_none()
-                && let Some(&inst) = self.builtins.ctor_instances.get(&r.name)
-            {
-                return Some(inst);
+            if resolved.is_none() {
+                if let Some(&inst) = self.builtins.ctor_instances.get(&name) {
+                    return Some(inst);
+                }
+                if let Some((gty, Some(inst))) = crate::stdlib_bridge::materialize_stdlib_global(
+                    &mut self.store,
+                    &name,
+                    self.options.env,
+                ) {
+                    self.globals.insert(name.clone(), gty);
+                    self.builtins.ctor_instances.insert(name, inst);
+                    return Some(inst);
+                }
             }
         }
         None

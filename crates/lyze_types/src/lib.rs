@@ -2,6 +2,7 @@ mod builtins;
 mod domain;
 mod heap;
 mod infer;
+mod stdlib_bridge;
 mod summary;
 mod ty;
 mod type_expr;
@@ -1264,5 +1265,59 @@ mod tests {
             "pure GuardCheck should not emit MayThrow: {:?}",
             res_guard_only.diagnostics
         );
+    }
+
+    #[test]
+    fn wave2_infer_new_callee_and_stdlib_integration() {
+        let (hir_err, res_err) = infer_js(
+            "const err = new RangeError('msg');\n",
+            InferOptions::default(),
+        );
+        assert!(res_err.diagnostics.is_empty());
+        assert_eq!(binding_display(&hir_err, &res_err, "err"), "RangeError");
+        let range_err_disp = last_ref_display(&hir_err, &res_err, "RangeError");
+        assert_ne!(
+            range_err_disp, "unknown",
+            "expected RangeError callee to be recorded, got unknown"
+        );
+
+        let (hir_dom, res_dom) = infer_js(
+            "const canvas = document.createElement('canvas');\nconst ctx = canvas.getContext('2d');\nconst w = canvas.width;\ncanvas.addEventListener('click', (e) => console.log(e));\nconst video = document.querySelector('video');\nconst dlg = document.createElement('dialog');\nconst ws = new WebSocket('wss://example.com');\nws.send('hi');\nconst rs = ws.readyState;\nconst io = new IntersectionObserver((entries) => console.log(entries));\nio.disconnect();\nconst ac = new AbortController();\nac.abort();\nconst ab = ac.signal.aborted;\nconst fmt = new Intl.NumberFormat('en-US');\nconst formatted = fmt.format(42);\nconst buf = new Float32Array(16);\nconst bl = buf.byteLength;\nconst audio = new AudioContext();\nconst st = audio.state;\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_dom.diagnostics.is_empty(),
+            "expected zero diagnostics for ES2024 + Browser/DOM APIs, got: {:?}",
+            res_dom.diagnostics
+        );
+        assert_eq!(
+            binding_display(&hir_dom, &res_dom, "canvas"),
+            "HTMLCanvasElement"
+        );
+        assert_eq!(binding_display(&hir_dom, &res_dom, "w"), "number");
+        assert_eq!(
+            binding_display(&hir_dom, &res_dom, "video"),
+            "HTMLVideoElement | null"
+        );
+        assert_eq!(
+            binding_display(&hir_dom, &res_dom, "dlg"),
+            "HTMLDialogElement"
+        );
+        assert_eq!(binding_display(&hir_dom, &res_dom, "ws"), "WebSocket");
+        assert_eq!(binding_display(&hir_dom, &res_dom, "ab"), "boolean");
+        assert_eq!(binding_display(&hir_dom, &res_dom, "bl"), "number");
+        assert_eq!(binding_display(&hir_dom, &res_dom, "audio"), "AudioContext");
+        let _ = (
+            binding_display(&hir_dom, &res_dom, "ctx"),
+            binding_display(&hir_dom, &res_dom, "rs"),
+            binding_display(&hir_dom, &res_dom, "st"),
+            binding_display(&hir_dom, &res_dom, "formatted"),
+        );
+
+        let (_, res_bad) = infer_js(
+            "const canvas = document.createElement('canvas');\ncanvas.nonExistentMethod();\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_bad), vec![TypeDiagCode::PropertyNotFound]);
     }
 }

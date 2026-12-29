@@ -1443,15 +1443,21 @@ pub(crate) fn lookup_member_on_type(
     let cloned = store.get(ty).clone();
     match cloned {
         Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
-        Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name),
+        Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name).or_else(|| {
+            crate::stdlib_bridge::materialize_stdlib_member(store, "String", prop_name)
+        }),
         Ty::RefinedString(sd) => {
             if prop_name == "length" {
                 return Some(store.refined_number(sd.len));
             }
-            lookup_string_member(store, prop_name)
+            lookup_string_member(store, prop_name).or_else(|| {
+                crate::stdlib_bridge::materialize_stdlib_member(store, "String", prop_name)
+            })
         }
         Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => {
-            lookup_number_member(store, prop_name)
+            lookup_number_member(store, prop_name).or_else(|| {
+                crate::stdlib_bridge::materialize_stdlib_member(store, "Number", prop_name)
+            })
         }
         Ty::BigInt | Ty::RefinedBigInt(_) => match prop_name {
             "toString" => Some(fn_ty(
@@ -1460,16 +1466,19 @@ pub(crate) fn lookup_member_on_type(
                 TypeStore::STRING,
             )),
             "valueOf" => Some(fn_ty(store, vec![], TypeStore::BIGINT)),
-            _ => None,
+            _ => crate::stdlib_bridge::materialize_stdlib_member(store, "BigInt", prop_name),
         },
         Ty::Symbol | Ty::RefinedSymbol(_) => match prop_name {
             "toString" => Some(fn_ty(store, vec![], TypeStore::STRING)),
             "valueOf" => Some(fn_ty(store, vec![], TypeStore::SYMBOL)),
             "description" => Some(store.union([TypeStore::STRING, TypeStore::UNDEFINED])),
-            _ => None,
+            _ => crate::stdlib_bridge::materialize_stdlib_member(store, "Symbol", prop_name),
         },
-        Ty::Boolean | Ty::BoolLiteral(_) => lookup_boolean_member(store, prop_name),
-        Ty::Array(elem) => lookup_array_member(store, elem, prop_name),
+        Ty::Boolean | Ty::BoolLiteral(_) => lookup_boolean_member(store, prop_name).or_else(|| {
+            crate::stdlib_bridge::materialize_stdlib_member(store, "Boolean", prop_name)
+        }),
+        Ty::Array(elem) => lookup_array_member(store, elem, prop_name)
+            .or_else(|| crate::stdlib_bridge::materialize_stdlib_member(store, "Array", prop_name)),
         Ty::Tuple(items) => {
             if prop_name == "length" {
                 return Some(store.number_lit((items.len() as f64).to_bits()));
@@ -1480,11 +1489,17 @@ pub(crate) fn lookup_member_on_type(
                 return Some(item);
             }
             let elem = store.union(items);
-            lookup_array_member(store, elem, prop_name)
+            lookup_array_member(store, elem, prop_name).or_else(|| {
+                crate::stdlib_bridge::materialize_stdlib_member(store, "Array", prop_name)
+            })
         }
-        Ty::Promise(inner) => lookup_promise_member(store, inner, prop_name),
-        Ty::Map(k, v) => lookup_map_member(store, k, v, prop_name),
-        Ty::Set(v) => lookup_set_member(store, v, prop_name),
+        Ty::Promise(inner) => lookup_promise_member(store, inner, prop_name).or_else(|| {
+            crate::stdlib_bridge::materialize_stdlib_member(store, "Promise", prop_name)
+        }),
+        Ty::Map(k, v) => lookup_map_member(store, k, v, prop_name)
+            .or_else(|| crate::stdlib_bridge::materialize_stdlib_member(store, "Map", prop_name)),
+        Ty::Set(v) => lookup_set_member(store, v, prop_name)
+            .or_else(|| crate::stdlib_bridge::materialize_stdlib_member(store, "Set", prop_name)),
         Ty::Object(obj) => {
             if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop_name) {
                 return Some(p.ty);
@@ -1506,6 +1521,14 @@ pub(crate) fn lookup_member_on_type(
                     if steps > 32 {
                         break;
                     }
+                }
+            }
+            if let Some(nom) = obj.nominal {
+                let nom_name = store.nominal_name(nom).to_owned();
+                if let Some(mty) =
+                    crate::stdlib_bridge::materialize_stdlib_member(store, &nom_name, prop_name)
+                {
+                    return Some(mty);
                 }
             }
             lookup_object_proto_member(store, prop_name)
@@ -1984,7 +2007,19 @@ const OBJECT_PROTO_MEMBERS: &[&str] = &["toString", "valueOf", "hasOwnProperty"]
 
 pub fn builtin_globals(store: &mut TypeStore, env: EnvKind) -> Vec<(Box<str>, TypeId)> {
     let builtins = populate_builtins(store, env);
-    let mut entries: Vec<(Box<str>, TypeId)> = builtins.globals.into_iter().collect();
+    let mut map = builtins.globals;
+    let include_dom = !matches!(env, EnvKind::NodeCjs);
+    let extra_names: Vec<Box<str>> = lyze_stdlib::StdlibRegistry::global()
+        .global_names(include_dom)
+        .filter(|name| !map.contains_key(*name))
+        .map(Box::from)
+        .collect();
+    for name in extra_names {
+        let ty = crate::stdlib_bridge::materialize_stdlib_global(store, &name, env)
+            .map_or(TypeStore::UNKNOWN, |(t, _)| t);
+        map.insert(name, ty);
+    }
+    let mut entries: Vec<(Box<str>, TypeId)> = map.into_iter().collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     entries
 }
@@ -1995,6 +2030,16 @@ pub fn list_properties(store: &mut TypeStore, ty: TypeId) -> Vec<(Box<str>, Type
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out.dedup_by(|a, b| a.0 == b.0);
     out
+}
+
+fn merge_stdlib_props(store: &mut TypeStore, iface_name: &str, out: &mut Vec<(Box<str>, TypeId)>) {
+    let existing: std::collections::HashSet<Box<str>> =
+        out.iter().map(|(n, _)| n.clone()).collect();
+    for (name, ty) in crate::stdlib_bridge::collect_stdlib_properties(store, iface_name) {
+        if !existing.contains(&name) {
+            out.push((name, ty));
+        }
+    }
 }
 
 fn collect_properties(
@@ -2014,19 +2059,21 @@ fn collect_properties(
                 collect_properties(store, member, out, depth + 1);
             }
         }
-        Ty::String | Ty::StringLiteral(_) => {
+        Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => {
             for &name in STRING_MEMBERS {
                 if let Some(mty) = lookup_string_member(store, name) {
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "String", out);
         }
-        Ty::Number | Ty::NumberLiteral(_) => {
+        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => {
             for &name in NUMBER_MEMBERS {
                 if let Some(mty) = lookup_number_member(store, name) {
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Number", out);
         }
         Ty::Boolean | Ty::BoolLiteral(_) => {
             for &name in BOOLEAN_MEMBERS {
@@ -2034,6 +2081,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Boolean", out);
         }
         Ty::Array(elem) => {
             for &name in ARRAY_MEMBERS {
@@ -2041,6 +2089,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Array", out);
         }
         Ty::Tuple(items) => {
             let elem = store.union(items);
@@ -2049,6 +2098,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Array", out);
         }
         Ty::Promise(inner) => {
             for &name in PROMISE_MEMBERS {
@@ -2056,6 +2106,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Promise", out);
         }
         Ty::Map(k, v) => {
             for &name in MAP_MEMBERS {
@@ -2063,6 +2114,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Map", out);
         }
         Ty::Set(v) => {
             for &name in SET_MEMBERS {
@@ -2070,6 +2122,7 @@ fn collect_properties(
                     out.push((name.into(), mty));
                 }
             }
+            merge_stdlib_props(store, "Set", out);
         }
         Ty::Object(obj) => {
             for p in &obj.properties {
@@ -2091,6 +2144,10 @@ fn collect_properties(
                         break;
                     }
                 }
+            }
+            if let Some(nom) = obj.nominal {
+                let nom_name = store.nominal_name(nom).to_owned();
+                merge_stdlib_props(store, &nom_name, out);
             }
             for &name in OBJECT_PROTO_MEMBERS {
                 if let Some(mty) = lookup_object_proto_member(store, name) {

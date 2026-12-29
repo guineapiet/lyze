@@ -1,0 +1,316 @@
+use std::collections::HashSet;
+
+use lyze_stdlib::StdlibRegistry;
+use lyze_stdlib::model::{StdlibFnSig, StdlibType};
+
+use crate::builtins::EnvKind;
+use crate::domain::NumDomain;
+use crate::ty::{FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
+
+const MAX_NOMINAL_DEPTH: u8 = 16;
+const MAX_TYPE_DEPTH: u8 = 6;
+
+pub(crate) fn ensure_stdlib_nominal(store: &mut TypeStore, iface_name: &str) -> TypeId {
+    let mut visited = HashSet::new();
+    ensure_stdlib_nominal_inner(store, iface_name, 0, &mut visited)
+}
+
+fn ensure_stdlib_nominal_inner(
+    store: &mut TypeStore,
+    iface_name: &str,
+    depth: u8,
+    visited: &mut HashSet<Box<str>>,
+) -> TypeId {
+    if let Some(nom) = store.nominal_by_name(iface_name) {
+        if let Some(inst) = store.nominal_instance_ty(nom) {
+            return inst;
+        }
+        let inst = store.object_full(Vec::new(), None, Some(nom));
+        store.set_nominal_instance_ty(nom, inst);
+        return inst;
+    }
+
+    if depth >= MAX_NOMINAL_DEPTH || !visited.insert(iface_name.into()) {
+        return TypeStore::UNKNOWN;
+    }
+
+    let reg = StdlibRegistry::global();
+    let parent_nom: Option<NominalId> = reg.lookup_interface(iface_name).and_then(|iface| {
+        let &parent_id = iface.extends.first()?;
+        let parent_name = reg.str_at(parent_id);
+        let _ = ensure_stdlib_nominal_inner(store, parent_name, depth + 1, visited);
+        store.nominal_by_name(parent_name)
+    });
+
+    if let Some(nom) = store.nominal_by_name(iface_name)
+        && let Some(inst) = store.nominal_instance_ty(nom)
+    {
+        return inst;
+    }
+
+    let nom = store.new_nominal(iface_name, parent_nom);
+    let inst = store.object_full(Vec::new(), None, Some(nom));
+    store.set_nominal_instance_ty(nom, inst);
+    inst
+}
+
+fn convert_fn_sig(store: &mut TypeStore, sig: &StdlibFnSig, depth: u8) -> FnSig {
+    let reg = StdlibRegistry::global();
+    let mut params = Vec::with_capacity(sig.params.len());
+    let mut rest_param = None;
+    for p in &sig.params {
+        let ty = convert_stdlib_type(store, &p.ty, depth + 1);
+        if p.is_rest {
+            let elem = match store.get(ty).clone() {
+                Ty::Array(e) => e,
+                _ => ty,
+            };
+            rest_param = Some(elem);
+        } else {
+            params.push(ParamTy {
+                name: reg.str_at(p.name).into(),
+                ty,
+                optional: p.optional,
+            });
+        }
+    }
+    let ret = convert_stdlib_type(store, &sig.ret, depth + 1);
+    FnSig::simple(params, rest_param, ret)
+}
+
+pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth: u8) -> TypeId {
+    if depth > MAX_TYPE_DEPTH {
+        return TypeStore::UNKNOWN;
+    }
+    let reg = StdlibRegistry::global();
+    match ty {
+        StdlibType::String => TypeStore::STRING,
+        StdlibType::Number => TypeStore::NUMBER,
+        StdlibType::Boolean => TypeStore::BOOLEAN,
+        StdlibType::BigInt => TypeStore::BIGINT,
+        StdlibType::Symbol => TypeStore::SYMBOL,
+        StdlibType::Any => TypeStore::ANY,
+        StdlibType::Unknown => TypeStore::UNKNOWN,
+        StdlibType::Void => TypeStore::VOID,
+        StdlibType::Never => TypeStore::NEVER,
+        StdlibType::Null => TypeStore::NULL,
+        StdlibType::Undefined => TypeStore::UNDEFINED,
+        StdlibType::This => TypeStore::ANY,
+        StdlibType::StringLit(id) => store.string_lit(reg.str_at(*id)),
+        StdlibType::NumberLit(bits) => store.number_lit(*bits),
+        StdlibType::BoolLit(b) => store.bool_lit(*b),
+        StdlibType::Array(inner) => {
+            let elem = convert_stdlib_type(store, inner, depth + 1);
+            store.array(elem)
+        }
+        StdlibType::Tuple(items) => {
+            let converted: Vec<TypeId> = items
+                .iter()
+                .map(|t| convert_stdlib_type(store, t, depth + 1))
+                .collect();
+            store.intern(Ty::Tuple(converted))
+        }
+        StdlibType::Promise(inner) => {
+            let elem = convert_stdlib_type(store, inner, depth + 1);
+            store.promise(elem)
+        }
+        StdlibType::Map(k, v) => {
+            let kt = convert_stdlib_type(store, k, depth + 1);
+            let vt = convert_stdlib_type(store, v, depth + 1);
+            store.intern(Ty::Map(kt, vt))
+        }
+        StdlibType::Set(v) => {
+            let vt = convert_stdlib_type(store, v, depth + 1);
+            store.intern(Ty::Set(vt))
+        }
+        StdlibType::Union(items) => {
+            let converted: Vec<TypeId> = items
+                .iter()
+                .map(|t| convert_stdlib_type(store, t, depth + 1))
+                .collect();
+            store.union(converted)
+        }
+        StdlibType::Fn(sig) => {
+            let converted = convert_fn_sig(store, sig, depth + 1);
+            store.intern(Ty::Function(converted))
+        }
+        StdlibType::Overloaded(sigs) => {
+            let converted: Vec<FnSig> = sigs
+                .iter()
+                .map(|s| convert_fn_sig(store, s, depth + 1))
+                .collect();
+            match converted.len() {
+                0 => TypeStore::UNKNOWN,
+                1 => {
+                    let sig = converted
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
+                    store.intern(Ty::Function(sig))
+                }
+                _ => store.intern(Ty::Overloaded(converted)),
+            }
+        }
+        StdlibType::Object(props) => {
+            let converted: Vec<PropTy> = props
+                .iter()
+                .map(|p| PropTy {
+                    name: reg.str_at(p.name).into(),
+                    ty: convert_stdlib_type(store, &p.ty, depth + 1),
+                    optional: p.optional,
+                    readonly: p.readonly,
+                })
+                .collect();
+            store.object(converted)
+        }
+        StdlibType::IndexRecord(val) => {
+            let vt = convert_stdlib_type(store, val, depth + 1);
+            store.object_full(Vec::new(), Some(vt), None)
+        }
+        StdlibType::Named(id) => {
+            let name = reg.str_at(*id);
+            if let Some(nom) = store.nominal_by_name(name)
+                && let Some(inst) = store.nominal_instance_ty(nom)
+            {
+                return inst;
+            }
+            if reg.lookup_interface(name).is_some() {
+                return ensure_stdlib_nominal(store, name);
+            }
+            if let Some(alias) = reg.lookup_alias(name) {
+                return convert_stdlib_type(store, &alias.ty, depth + 1);
+            }
+            TypeStore::UNKNOWN
+        }
+    }
+}
+
+pub(crate) fn materialize_stdlib_global(
+    store: &mut TypeStore,
+    name: &str,
+    env: EnvKind,
+) -> Option<(TypeId, Option<TypeId>)> {
+    let include_dom = !matches!(env, EnvKind::NodeCjs);
+    let reg = StdlibRegistry::global();
+    let g = reg.lookup_global(name, include_dom)?;
+    let mut ctor_instance = g
+        .ctor_instance
+        .map(|id| ensure_stdlib_nominal(store, reg.str_at(id)));
+
+    let ty = match &g.ty {
+        StdlibType::Named(iface_id) => {
+            let iface_name = reg.str_at(*iface_id);
+            if let Some(iface) = reg.lookup_interface(iface_name) {
+                let _ = ensure_stdlib_nominal(store, iface_name);
+                let nom = store.nominal_by_name(iface_name);
+                if let Some(first_ctor) = iface.ctor_sigs.first() {
+                    let mut ctor_sig = convert_fn_sig(store, first_ctor, 0);
+                    if matches!(store.get(ctor_sig.ret), Ty::Unknown)
+                        && let Some(inst) = ctor_instance
+                    {
+                        ctor_sig.ret = inst;
+                    }
+                    let index_sig = iface
+                        .index_sig
+                        .as_ref()
+                        .map(|t| convert_stdlib_type(store, t, 1));
+                    store.object_with_ctor(Vec::new(), index_sig, nom, Some(Box::new(ctor_sig)))
+                } else if !iface.call_sigs.is_empty() {
+                    let sigs: Vec<FnSig> = iface
+                        .call_sigs
+                        .iter()
+                        .map(|s| convert_fn_sig(store, s, 0))
+                        .collect();
+                    if sigs.len() == 1 {
+                        let sig = sigs
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
+                        store.intern(Ty::Function(sig))
+                    } else {
+                        store.intern(Ty::Overloaded(sigs))
+                    }
+                } else {
+                    ensure_stdlib_nominal(store, iface_name)
+                }
+            } else {
+                convert_stdlib_type(store, &g.ty, 0)
+            }
+        }
+        StdlibType::Object(props) => {
+            let mut proto_inst = ctor_instance;
+            let converted: Vec<PropTy> = props
+                .iter()
+                .map(|p| {
+                    let prop_name = reg.str_at(p.name);
+                    if prop_name == "prototype"
+                        && proto_inst.is_none()
+                        && let StdlibType::Named(pid) = p.ty
+                    {
+                        let pname = reg.str_at(pid);
+                        if reg.lookup_interface(pname).is_some() {
+                            proto_inst = Some(ensure_stdlib_nominal(store, pname));
+                        }
+                    }
+                    PropTy {
+                        name: prop_name.into(),
+                        ty: convert_stdlib_type(store, &p.ty, 1),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                    }
+                })
+                .collect();
+            if let Some(inst) = proto_inst {
+                ctor_instance = Some(inst);
+                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
+                store.object_with_ctor(converted, None, None, Some(Box::new(ctor_sig)))
+            } else {
+                store.object(converted)
+            }
+        }
+        other => convert_stdlib_type(store, other, 0),
+    };
+
+    Some((ty, ctor_instance))
+}
+
+pub(crate) fn materialize_stdlib_member(
+    store: &mut TypeStore,
+    iface_name: &str,
+    prop: &str,
+) -> Option<TypeId> {
+    let reg = StdlibRegistry::global();
+    let member = reg.lookup_member(iface_name, prop)?;
+    if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
+        return Some(store.refined_number(NumDomain::non_negative_int()));
+    }
+    Some(convert_stdlib_type(store, &member.ty, 0))
+}
+
+pub(crate) fn tag_name_element_type(store: &mut TypeStore, tag: &str) -> Option<TypeId> {
+    let reg = StdlibRegistry::global();
+    let member = reg.lookup_member("HTMLElementTagNameMap", tag)?;
+    match member.ty {
+        StdlibType::Named(id) => Some(ensure_stdlib_nominal(store, reg.str_at(id))),
+        _ => None,
+    }
+}
+
+pub(crate) fn collect_stdlib_properties(
+    store: &mut TypeStore,
+    iface_name: &str,
+) -> Vec<(Box<str>, TypeId)> {
+    let reg = StdlibRegistry::global();
+    reg.collect_interface_members(iface_name)
+        .into_iter()
+        .map(|m| {
+            let name = reg.str_at(m.name);
+            let ty = if matches!(name, "length" | "size") && matches!(m.ty, StdlibType::Number) {
+                store.refined_number(NumDomain::non_negative_int())
+            } else {
+                convert_stdlib_type(store, &m.ty, 0)
+            };
+            (name.into(), ty)
+        })
+        .collect()
+}

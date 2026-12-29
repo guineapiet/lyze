@@ -8,6 +8,7 @@ license.workspace = true
 lyze_db.workspace = true
 lyze_hir.workspace = true
 lyze_resolve.workspace = true
+lyze_stdlib.workspace = true
 lyze_types.workspace = true
 salsa.workspace = true
 

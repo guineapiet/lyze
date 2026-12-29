@@ -61,6 +61,30 @@ impl<'a> InferCtx<'a> {
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "document"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && matches!(prop, "createElement" | "querySelector")
+            && let Some(&arg0) = args.first()
+            && let Expr::Str(tag) = self.hir.exprs[arg0.0 as usize].clone()
+        {
+            let _ = self.infer_expr(arg0, env, None);
+            for &extra in args.iter().skip(1) {
+                let _ = self.infer_expr(extra, env, None);
+            }
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            if let Some(elem_ty) =
+                crate::stdlib_bridge::tag_name_element_type(&mut self.store, &tag)
+            {
+                if prop == "createElement" {
+                    return Some(elem_ty);
+                }
+                return Some(self.store.union([elem_ty, TypeStore::NULL]));
+            }
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "Symbol"
             && prop == "for"
             && let Some(&arg0) = args.first()
@@ -378,24 +402,40 @@ impl<'a> InferCtx<'a> {
             let _ = self.infer_expr(a, env, None);
         }
         if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize] {
-            let r = &self.hir.references[ref_id.0 as usize];
-            if let Some(b) = r.resolved
+            let (resolved, name) = {
+                let r = &self.hir.references[ref_id.0 as usize];
+                (r.resolved, r.name.clone())
+            };
+            if let Some(b) = resolved
                 && let Some(&inst) = self.class_instances.get(&b)
             {
-                let nom_name = r.name.clone();
                 let init_fields = self.class_init_fields.get(&b).cloned().unwrap_or_default();
+                let _ = self.infer_expr(callee, env, None);
                 self.pending_expr_fact = Some((
                     expr_id,
-                    HeapFact::Instance(InstanceTypestate::new(nom_name, init_fields)),
+                    HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
                 ));
                 return inst;
             }
-            if r.resolved.is_none()
-                && let Some(&inst) = self.builtins.ctor_instances.get(&r.name)
+            if resolved.is_none()
+                && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
-                if let Some(fact) = self.alloc_new_collection(&r.name, args, env) {
+                let _ = self.infer_expr(callee, env, None);
+                if let Some(fact) = self.alloc_new_collection(&name, args, env) {
                     self.pending_expr_fact = Some((expr_id, fact));
                 }
+                return inst;
+            }
+            if resolved.is_none()
+                && let Some((gty, Some(inst))) = crate::stdlib_bridge::materialize_stdlib_global(
+                    &mut self.store,
+                    &name,
+                    self.options.env,
+                )
+            {
+                self.globals.insert(name.clone(), gty);
+                self.builtins.ctor_instances.insert(name, inst);
+                self.record_expr(callee, gty);
                 return inst;
             }
         }

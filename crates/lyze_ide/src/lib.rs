@@ -1,3 +1,5 @@
+mod stdlib_ide;
+
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -54,6 +56,7 @@ pub struct CompletionItem {
     pub label: String,
     pub detail: Option<String>,
     pub kind: CompletionKind,
+    pub documentation: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -704,6 +707,8 @@ fn hover_in_unit(
         }
     }
 
+    let include_dom = stdlib_ide::include_dom_for_env(env_kind_for_file(db, file));
+
     for (idx, &span) in unit.source_map.reference_spans.iter().enumerate() {
         if !span_contains(span, local) {
             continue;
@@ -711,40 +716,68 @@ fn hover_in_unit(
         let len = span_len(span);
         if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
             && let Some(ref_data) = unit.hir.references.get(idx)
-            && let Some(bid) = ref_data.resolved
-            && let (Some(binding), Some(&life_ty)) = (
-                unit.hir.bindings.get(bid.0 as usize),
-                unit.inference.binding_types.get(bid.0 as usize),
-            )
         {
-            let expr_idx = unit
-                .hir
-                .exprs
-                .iter()
-                .position(|e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx));
-            let flow_ty = expr_idx
-                .and_then(|e_idx| unit.inference.expr_types.get(e_idx).copied())
-                .unwrap_or(life_ty);
-            let declared_has_throws = fn_throw_suffix(&unit.inference.store, flow_ty).is_some()
-                || fn_throw_suffix(&unit.inference.store, life_ty).is_some();
-            let throw_override =
-                expr_idx.and_then(|e_idx| call_site_throw_line(unit, e_idx, declared_has_throws));
-            let contents = format_binding_hover(
-                &unit.inference.store,
-                binding.kind,
-                &binding.name,
-                flow_ty,
-                life_ty,
-                throw_override,
-            );
-            best = Some((
-                len,
-                HoverResult {
-                    contents,
-                    span: span.offset_by(unit.base_offset),
-                },
-                Some(bid),
-            ));
+            if let Some(bid) = ref_data.resolved {
+                if let (Some(binding), Some(&life_ty)) = (
+                    unit.hir.bindings.get(bid.0 as usize),
+                    unit.inference.binding_types.get(bid.0 as usize),
+                ) {
+                    let expr_idx = unit.hir.exprs.iter().position(
+                        |e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx),
+                    );
+                    let flow_ty = expr_idx
+                        .and_then(|e_idx| unit.inference.expr_types.get(e_idx).copied())
+                        .unwrap_or(life_ty);
+                    let declared_has_throws = fn_throw_suffix(&unit.inference.store, flow_ty)
+                        .is_some()
+                        || fn_throw_suffix(&unit.inference.store, life_ty).is_some();
+                    let throw_override = expr_idx
+                        .and_then(|e_idx| call_site_throw_line(unit, e_idx, declared_has_throws));
+                    let contents = format_binding_hover(
+                        &unit.inference.store,
+                        binding.kind,
+                        &binding.name,
+                        flow_ty,
+                        life_ty,
+                        throw_override,
+                    );
+                    best = Some((
+                        len,
+                        HoverResult {
+                            contents,
+                            span: span.offset_by(unit.base_offset),
+                        },
+                        Some(bid),
+                    ));
+                }
+            } else {
+                let expr_idx =
+                    unit.hir.exprs.iter().position(
+                        |e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx),
+                    );
+                let ty = expr_idx.and_then(|e_idx| unit.inference.expr_types.get(e_idx).copied());
+                let doc = stdlib_ide::global_doc(&ref_data.name, include_dom);
+                if doc.is_some()
+                    || ty.is_some_and(|t| !matches!(unit.inference.store.get(t), Ty::Unknown))
+                {
+                    let display = ty
+                        .map(|t| display_ty_for_hover(&unit.inference.store, t))
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let mut contents = format!("```js\n(global) {}: {display}\n```", ref_data.name);
+                    if let Some(d) = doc {
+                        contents.push_str("\n\n");
+                        contents.push_str(d);
+                    }
+                    best = Some((
+                        len,
+                        HoverResult {
+                            contents,
+                            span: span.offset_by(unit.base_offset),
+                        },
+                        None,
+                    ));
+                }
+            }
         }
     }
 
@@ -778,10 +811,38 @@ fn hover_in_unit(
                         .map(|s| format!("\n{s}"))
                 })
                 .unwrap_or_default();
+            let mut contents = format!("```js\n{display}{throw_line}\n```");
+            if let Some(Expr::Member { object, prop, .. }) = unit.hir.exprs.get(idx) {
+                let receiver_ty = unit
+                    .inference
+                    .expr_types
+                    .get(object.0 as usize)
+                    .copied()
+                    .unwrap_or(TypeStore::UNKNOWN);
+                let receiver_global_name = match unit.hir.exprs.get(object.0 as usize) {
+                    Some(Expr::Ident { ref_id }) => unit
+                        .hir
+                        .references
+                        .get(ref_id.0 as usize)
+                        .filter(|r| r.resolved.is_none())
+                        .map(|r| r.name.as_ref()),
+                    _ => None,
+                };
+                if let Some(doc) = stdlib_ide::member_doc(
+                    &unit.inference.store,
+                    receiver_ty,
+                    prop,
+                    receiver_global_name,
+                    include_dom,
+                ) {
+                    contents.push_str("\n\n");
+                    contents.push_str(doc);
+                }
+            }
             best = Some((
                 len,
                 HoverResult {
-                    contents: format!("```js\n{display}{throw_line}\n```"),
+                    contents,
                     span: span.offset_by(unit.base_offset),
                 },
                 None,
@@ -1033,6 +1094,7 @@ fn signature_help_in_js(
 
     let mut documentation: Option<String> = None;
     let mut resolved: Option<(TypeStore, TypeId)> = None;
+    let mut used_builtin_root = false;
 
     if let Some(u) = unit
         && let Some(idx) = u
@@ -1083,15 +1145,35 @@ fn signature_help_in_js(
         let globals = builtin_globals(&mut store, env);
         if let Some((_, ty)) = globals.into_iter().find(|(n, _)| n.as_ref() == parts[0]) {
             resolved = Some((store, ty));
+            used_builtin_root = true;
         }
     }
 
     let (mut store, mut current_ty) = resolved?;
+    let mut prev_ty = None;
 
     for part in &parts[1..] {
+        prev_ty = Some(current_ty);
         let props = list_properties(&mut store, current_ty);
         let (_, prop_ty) = props.into_iter().find(|(name, _)| name.as_ref() == *part)?;
         current_ty = prop_ty;
+    }
+
+    if documentation.is_none() {
+        let include_dom = stdlib_ide::include_dom_for_env(env);
+        if parts.len() == 1 {
+            documentation = stdlib_ide::global_doc(parts[0], include_dom).map(str::to_string);
+        } else if let Some(recv_ty) = prev_ty {
+            let recv_global = (parts.len() == 2 && used_builtin_root).then_some(parts[0]);
+            documentation = stdlib_ide::member_doc(
+                &store,
+                recv_ty,
+                parts[parts.len() - 1],
+                recv_global,
+                include_dom,
+            )
+            .map(str::to_string);
+        }
     }
 
     let mut sigs = Vec::new();
@@ -1188,6 +1270,11 @@ fn collect_fn_sigs(store: &TypeStore, ty: TypeId, out: &mut Vec<FnSig>) {
     match store.get(ty) {
         Ty::Function(sig) => out.push(sig.clone()),
         Ty::Overloaded(sigs) => out.extend(sigs.iter().cloned()),
+        Ty::Object(obj) => {
+            if let Some(ctor) = &obj.ctor_sig {
+                out.push((**ctor).clone());
+            }
+        }
         Ty::Union(members) => {
             for &m in members {
                 collect_fn_sigs(store, m, out);
@@ -1315,6 +1402,8 @@ fn goto_def_in_unit(
     let local = offset.saturating_sub(base_offset);
     let html_host = (file.kind(db) == FileKind::Html).then_some(file);
 
+    let include_dom = stdlib_ide::include_dom_for_env(env_kind_for_file(db, file));
+
     if let Some(target) = target_at_offset(hir, source_map, local) {
         match target {
             SymbolTarget::Binding(bid) => {
@@ -1333,10 +1422,56 @@ fn goto_def_in_unit(
                 });
             }
             SymbolTarget::Unresolved(name) => {
-                if file.kind(db) == FileKind::Html {
-                    return find_html_global_decl(db, file, &name);
+                if file.kind(db) == FileKind::Html
+                    && let Some(loc) = find_html_global_decl(db, file, &name)
+                {
+                    return Some(loc);
                 }
-                return None;
+                return stdlib_ide::global_def(&name, include_dom);
+            }
+        }
+    }
+
+    let mut best_member: Option<(u32, usize)> = None;
+    for (idx, expr) in hir.exprs.iter().enumerate() {
+        if matches!(expr, Expr::Member { .. })
+            && let Some(&span) = source_map.expr_spans.get(idx)
+            && span_contains(span, local)
+        {
+            let len = span_len(span);
+            if best_member.is_none_or(|(best_len, _)| len < best_len) {
+                best_member = Some((len, idx));
+            }
+        }
+    }
+    if let Some((_, member_idx)) = best_member
+        && let Some(Expr::Member { object, prop, .. }) = hir.exprs.get(member_idx)
+    {
+        let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+        if let Some(unit) = units.iter().find(|u| u.base_offset == base_offset) {
+            let receiver_ty = unit
+                .inference
+                .expr_types
+                .get(object.0 as usize)
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN);
+            let receiver_global_name = match unit.hir.exprs.get(object.0 as usize) {
+                Some(Expr::Ident { ref_id }) => unit
+                    .hir
+                    .references
+                    .get(ref_id.0 as usize)
+                    .filter(|r| r.resolved.is_none())
+                    .map(|r| r.name.as_ref()),
+                _ => None,
+            };
+            if let Some(loc) = stdlib_ide::member_def(
+                &unit.inference.store,
+                receiver_ty,
+                prop,
+                receiver_global_name,
+                include_dom,
+            ) {
+                return Some(loc);
             }
         }
     }
@@ -2065,7 +2200,12 @@ fn complete_in_js(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
 
+    let include_dom = stdlib_ide::include_dom_for_env(env);
     if let Some(recv) = receiver {
+        let receiver_global_name = match &recv {
+            CompletionReceiver::Chain(segments) if segments.len() == 1 => Some(segments[0].0),
+            _ => None,
+        };
         let repaired = infer_repaired_completion_unit(raw_text, local_offset, env);
         let resolved: Option<(TypeStore, TypeId)> = match recv {
             CompletionReceiver::Chain(segments) => {
@@ -2136,10 +2276,19 @@ fn complete_in_js(
                     Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Method,
                     _ => CompletionKind::Property,
                 };
+                let documentation = stdlib_ide::member_doc(
+                    &store,
+                    recv_ty,
+                    &name,
+                    receiver_global_name,
+                    include_dom,
+                )
+                .map(str::to_string);
                 items.push(CompletionItem {
                     label: name.to_string(),
                     detail: Some(store.display(prop_ty)),
                     kind,
+                    documentation,
                 });
             }
         }
@@ -2170,6 +2319,7 @@ fn complete_in_js(
                 label: binding.name.to_string(),
                 detail,
                 kind,
+                documentation: None,
             });
         }
     }
@@ -2185,6 +2335,7 @@ fn complete_in_js(
             label: name.to_string(),
             detail: detail.clone(),
             kind: CompletionKind::Variable,
+            documentation: None,
         });
     }
 
@@ -2200,10 +2351,12 @@ fn complete_in_js(
             Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Function,
             _ => CompletionKind::Variable,
         };
+        let documentation = stdlib_ide::global_doc(&name, include_dom).map(str::to_string);
         items.push(CompletionItem {
             label: name.to_string(),
             detail: Some(store.display(ty)),
             kind,
+            documentation,
         });
     }
 
@@ -2299,6 +2452,7 @@ fn complete_html_script_src(
             label,
             detail: None,
             kind: CompletionKind::File,
+            documentation: None,
         });
     }
 

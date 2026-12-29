@@ -1063,3 +1063,190 @@ fn call_site_hover_on_callee_identifier_reflects_discharged_throws() {
         h_clean.contents
     );
 }
+
+#[test]
+fn hover_range_error_in_js_shows_mdn_docstring() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function div(a, b) {\n",
+        "  if (b === 0) throw new Range$0Error('b cannot be 0');\n",
+        "  return a / b;\n",
+        "}\n",
+    ));
+    let h = hover(&f.db, f.cursor_file, f.cursor_offset).expect("expected hover on RangeError");
+    assert!(
+        !h.contents.contains("unknown"),
+        "expected non-unknown hover for RangeError, got: {}",
+        h.contents
+    );
+    assert!(
+        h.contents.contains("RangeError"),
+        "expected RangeError in hover, got: {}",
+        h.contents
+    );
+    assert!(
+        h.contents.contains("developer.mozilla.org"),
+        "expected MDN link in RangeError hover, got: {}",
+        h.contents
+    );
+}
+
+#[test]
+fn hover_range_error_in_html_module_shows_mdn_docstring() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<!doctype html><html><body><script type=\"module\">\n",
+        "throw new Range$0Error('bad value');\n",
+        "</script></body></html>\n",
+    ));
+    let h = hover(&f.db, f.cursor_file, f.cursor_offset).expect("expected hover on RangeError");
+    assert!(
+        !h.contents.contains("unknown"),
+        "expected non-unknown hover for RangeError, got: {}",
+        h.contents
+    );
+    assert!(
+        h.contents.contains("RangeError"),
+        "expected RangeError in hover, got: {}",
+        h.contents
+    );
+    assert!(
+        h.contents.contains("developer.mozilla.org"),
+        "expected MDN link in RangeError hover, got: {}",
+        h.contents
+    );
+}
+
+#[test]
+fn hover_canvas_members_in_html_show_mdn_docstrings() {
+    let f_ctx = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<!doctype html><html><body><script>\n",
+        "const canvas = document.createElement('canvas');\n",
+        "canvas.get$0Context('2d');\n",
+        "</script></body></html>\n",
+    ));
+    let h_ctx = hover(&f_ctx.db, f_ctx.cursor_file, f_ctx.cursor_offset)
+        .expect("expected hover on getContext");
+    assert!(
+        h_ctx.contents.contains("developer.mozilla.org"),
+        "expected MDN link in getContext hover, got: {}",
+        h_ctx.contents
+    );
+
+    let f_ev = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<!doctype html><html><body><script>\n",
+        "const canvas = document.createElement('canvas');\n",
+        "canvas.add$0EventListener('click', () => {});\n",
+        "</script></body></html>\n",
+    ));
+    let h_ev = hover(&f_ev.db, f_ev.cursor_file, f_ev.cursor_offset)
+        .expect("expected hover on addEventListener");
+    assert!(
+        h_ev.contents.contains("developer.mozilla.org"),
+        "expected MDN link in addEventListener hover, got: {}",
+        h_ev.contents
+    );
+}
+
+#[test]
+fn goto_def_builtins_materializes_dts_with_exact_span() {
+    for (src, expected_word) in [
+        ("throw new Range$0Error('x');\n", "RangeError"),
+        ("document.query$0Selector('div');\n", "querySelector"),
+        (
+            "const canvas = document.createElement('canvas');\ncanvas.add$0EventListener('click', () => {});\n",
+            "addEventListener",
+        ),
+    ] {
+        let spec = format!(
+            "{}{}{}- /index.html\n<script>\n{src}</script>\n",
+            "/", "/", ""
+        );
+        let f = fixture(&spec);
+        let loc = goto_definition(&f.db, f.cursor_file, f.cursor_offset)
+            .unwrap_or_else(|| panic!("expected goto_definition for {expected_word}"));
+        let text = std::fs::read_to_string(&loc.path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", loc.path.display()));
+        let slice = &text[loc.span.start as usize..loc.span.end as usize];
+        assert!(
+            slice.contains(expected_word),
+            "expected {expected_word} in def slice, got: {slice}"
+        );
+    }
+}
+
+#[test]
+fn signature_help_builtins_include_mdn_documentation() {
+    let f_err = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "throw new RangeError($0);\n",
+    ));
+    let sig_err = signature_help(&f_err.db, f_err.cursor_file, f_err.cursor_offset)
+        .expect("expected signature help for new RangeError(");
+    assert!(
+        !sig_err.signatures.is_empty(),
+        "expected at least one signature for RangeError"
+    );
+    let doc_err = sig_err.signatures[0].documentation.as_deref().unwrap_or("");
+    assert!(
+        doc_err.contains("developer.mozilla.org"),
+        "expected MDN doc in RangeError signature help, got: {doc_err}"
+    );
+
+    let f_qs = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>\n",
+        "document.querySelector($0);\n",
+        "</script>\n",
+    ));
+    let sig_qs = signature_help(&f_qs.db, f_qs.cursor_file, f_qs.cursor_offset)
+        .expect("expected signature help for document.querySelector(");
+    assert!(
+        !sig_qs.signatures.is_empty(),
+        "expected at least one signature for querySelector"
+    );
+    let doc_qs = sig_qs.signatures[0].documentation.as_deref().unwrap_or("");
+    assert!(
+        doc_qs.contains("developer.mozilla.org"),
+        "expected MDN doc in querySelector signature help, got: {doc_qs}"
+    );
+}
+
+#[test]
+fn completions_canvas_members_include_mdn_documentation() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>\n",
+        "const canvas = document.createElement('canvas');\n",
+        "canvas.$0\n",
+        "</script>\n",
+    ));
+    let items = completions(&f.db, f.cursor_file, f.cursor_offset);
+    for expected in ["getContext", "width", "height", "addEventListener"] {
+        let item = items
+            .iter()
+            .find(|i| i.label == expected)
+            .unwrap_or_else(|| panic!("missing canvas completion {expected}"));
+        let doc = item.documentation.as_deref().unwrap_or("");
+        assert!(
+            !doc.is_empty(),
+            "expected non-empty documentation for canvas.{expected}"
+        );
+    }
+}
