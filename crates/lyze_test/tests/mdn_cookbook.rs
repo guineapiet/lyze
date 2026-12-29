@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use lyze_check::{CheckOptions, Severity, check_file, infer_file_units};
+use lyze_check::{CheckOptions, Severity, check_file_with_options, infer_file_units};
 use lyze_db::{Durability, RootDatabase, SourceFile};
 use lyze_hir::{BindingKind, Expr};
 use lyze_ide::{goto_definition, hover};
@@ -738,7 +738,14 @@ fn mdn_cookbook_hover_gd_and_diagnostics_gate() {
             .set_file_from_path(PathBuf::from(snippet.path), snippet.source, Durability::LOW)
             .unwrap_or_else(|| panic!("failed to register {}", snippet.path));
 
-        let diags = check_file(&db, sf);
+        let diags = check_file_with_options(
+            &db,
+            sf,
+            CheckOptions {
+                strict: false,
+                verify_invariants: true,
+            },
+        );
         for d in diags.iter().filter(|d| d.severity == Severity::Error) {
             total_errors += 1;
             failures.push(format!(

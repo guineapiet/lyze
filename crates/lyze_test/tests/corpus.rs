@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use lyze_check::{CheckOptions, check_file, infer_file_units};
+use lyze_check::{CheckOptions, check_file_with_options, infer_file_units};
 use lyze_db::{Durability, RootDatabase, SourceFile};
 
 #[test]
@@ -196,9 +196,14 @@ console.log(color);
     let mut dynamic_expr_count: u64 = 0;
     let mut unsupported_dts_count: u64 = 0;
 
+    let check_opts = CheckOptions {
+        strict: false,
+        verify_invariants: true,
+    };
+
     for (path, sf) in &registered {
         if *path != "/src/classic_defer.js" {
-            let diags = check_file(&db, *sf);
+            let diags = check_file_with_options(&db, *sf, check_opts);
             for d in diags {
                 all_diags.push(format!(
                     "{path}: {:?}[{}]: {}",

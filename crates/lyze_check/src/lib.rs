@@ -23,6 +23,7 @@ pub use crate::modules::{
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckOptions {
     pub strict: bool,
+    pub verify_invariants: bool,
 }
 
 pub struct InferredUnit {
@@ -227,11 +228,12 @@ pub fn check_file_with_options(
     options: CheckOptions,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    let mut verified_units = Vec::new();
     let kind = file.kind(db);
 
     match kind {
         FileKind::Html => {
-            check_html_file(db, file, options, &mut diagnostics);
+            verified_units = check_html_file(db, file, options, &mut diagnostics);
         }
         FileKind::Js | FileKind::Jsx | FileKind::Dts => {
             let unit = JsUnit::Standalone(file);
@@ -273,6 +275,14 @@ pub fn check_file_with_options(
                 };
                 let inference = infer_unit(&hir, &infer_opts);
                 push_type_diagnostics(&inference.diagnostics, &source_map, 0, &mut diagnostics);
+                if options.verify_invariants {
+                    verified_units.push(InferredUnit {
+                        base_offset: 0,
+                        hir,
+                        source_map,
+                        inference,
+                    });
+                }
             }
         }
     }
@@ -286,7 +296,87 @@ pub fn check_file_with_options(
         ))
     });
 
+    if options.verify_invariants {
+        verify_file_invariants(db, file, &diagnostics, &verified_units);
+    }
+
     diagnostics
+}
+
+fn verify_file_invariants(
+    db: &dyn Db,
+    file: SourceFile,
+    diagnostics: &[Diagnostic],
+    units: &[InferredUnit],
+) {
+    let text_len = file.text(db).len() as u32;
+    let path = file.path(db);
+    let mut seen: HashSet<(Severity, TextSpan, &str, &str)> = HashSet::new();
+
+    for diag in diagnostics {
+        assert!(
+            seen.insert((diag.severity, diag.span, diag.code, diag.message.as_str())),
+            "invariant violation in {}: duplicate diagnostic {:?}[{}] at {:?}: {}",
+            path.display(),
+            diag.severity,
+            diag.code,
+            diag.span,
+            diag.message
+        );
+        assert!(
+            diag.span.start <= diag.span.end && diag.span.end <= text_len,
+            "invariant violation in {}: diagnostic span {:?} out of bounds (len {text_len}) for [{}] {}",
+            path.display(),
+            diag.span,
+            diag.code,
+            diag.message
+        );
+        for label in &diag.labels {
+            assert!(
+                label.span.start <= label.span.end && label.span.end <= text_len,
+                "invariant violation in {}: label span {:?} out of bounds (len {text_len}) for [{}] {}",
+                path.display(),
+                label.span,
+                diag.code,
+                diag.message
+            );
+        }
+        if matches!(diag.code, "nullable-access" | "not-callable") {
+            assert!(
+                !diag.message.contains("`unknown`"),
+                "invariant violation in {}: diagnostic [{}] reports `unknown` type: {}",
+                path.display(),
+                diag.code,
+                diag.message
+            );
+        }
+    }
+
+    for unit in units {
+        assert!(
+            unit.inference.dynamic_expr_count <= unit.inference.total_expr_count,
+            "invariant violation in {}: dynamic_expr_count ({}) > total_expr_count ({})",
+            path.display(),
+            unit.inference.dynamic_expr_count,
+            unit.inference.total_expr_count
+        );
+        assert_eq!(
+            unit.inference.expr_types.len(),
+            unit.hir.exprs.len(),
+            "invariant violation in {}: expr_types.len() ({}) != hir.exprs.len() ({})",
+            path.display(),
+            unit.inference.expr_types.len(),
+            unit.hir.exprs.len()
+        );
+        assert_eq!(
+            unit.inference.binding_types.len(),
+            unit.hir.bindings.len(),
+            "invariant violation in {}: binding_types.len() ({}) != hir.bindings.len() ({})",
+            path.display(),
+            unit.inference.binding_types.len(),
+            unit.hir.bindings.len()
+        );
+    }
 }
 
 pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<InferredUnit> {

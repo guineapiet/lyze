@@ -1,0 +1,5702 @@
+[
+  {
+    "val": "0",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "Number.isInteger(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x === 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x !== 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "Number.isInteger(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x === 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x !== 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-0",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-0",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "Number.isInteger(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "1",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "1",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "Number.isInteger(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x < 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x < 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-1",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-1",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "Number.isInteger(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x > 10",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x >= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "42",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "42",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "Number.isFinite(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0.5",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0.5",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x > 10",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x >= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "Infinity",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x < 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x < 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-Infinity",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"number\"",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "Number.isNaN(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "NaN",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "NaN",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x !== \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"\"",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"0\"",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"   \"",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"false\"",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === \"hello\"",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "\"hello\"",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "true",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "true",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "false",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "false",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x == null",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x != null",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x === null",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x !== null",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "null",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "null",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x == null",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x != null",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x !== undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "undefined",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "undefined",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x === 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x !== 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "0n",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "0n",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "1n",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "1n",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x < 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x < 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "-1n",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "-1n",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x < 0",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x <= 0",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x > 0",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x >= 0",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x < 10",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x <= 10",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x > 10",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x >= 10",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x < 0n",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x >= 0n",
+    "outcome": "throws"
+  },
+  {
+    "val": "Symbol(\"x\")",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "{}",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{}",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "{ a: 1 }",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "Array.isArray(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x <= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "[]",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "[]",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "Array.isArray(x)",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x > 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x >= 0",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x < 10",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x <= 10",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "[1]",
+    "guard": "x >= 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "[1]",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"object\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x === \"function\"",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "() => 1",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Error(\"e\")",
+    "guard": "x instanceof Error",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Map()",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x == null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x != null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === null",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x !== null",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === undefined",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x !== undefined",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"string\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"number\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"boolean\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"bigint\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"symbol\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"undefined\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"object\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x === \"function\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "typeof x !== \"string\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "Array.isArray(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "Number.isNaN(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "Number.isFinite(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "Number.isInteger(x)",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x !== 0",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x < 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x <= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x > 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x >= 0",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x < 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x <= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x > 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x >= 10",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === \"\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x !== \"\"",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === \"hello\"",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x === 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x !== 0n",
+    "outcome": "true"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x < 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x >= 0n",
+    "outcome": "false"
+  },
+  {
+    "val": "new Set()",
+    "guard": "x instanceof Error",
+    "outcome": "false"
+  }
+]

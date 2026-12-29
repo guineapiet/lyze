@@ -537,3 +537,50 @@ fn check_json_and_sarif_use_utf16_columns_for_emoji() {
     assert_eq!(region["startLine"], 1, "{region}");
     assert_eq!(region["startColumn"], utf16_col, "{region}");
 }
+
+#[test]
+fn check_verify_invariants_and_dump_types_json() {
+    let dir = TempDir::new("dump_types");
+    let file = dir.write(
+        "types.js",
+        "export function double(n) { return n * 2; }\nexport const x = 42;\n",
+    );
+
+    let out = run_lyze(&[
+        "check",
+        "--verify-invariants",
+        "--format=json",
+        "--dump-types",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("stdout should be valid JSON");
+    let files = parsed.as_array().expect("dump-types output must be array");
+    assert_eq!(files.len(), 1);
+    let entry = &files[0];
+    assert!(
+        entry["file"].as_str().unwrap().ends_with("types.js"),
+        "{entry}"
+    );
+    let bindings = entry["bindings"].as_array().unwrap();
+    let x_binding = bindings
+        .iter()
+        .find(|b| b["name"] == "x")
+        .expect("missing binding x");
+    assert_eq!(x_binding["init_ty"], "42");
+    assert_eq!(x_binding["life_ty"], "42");
+    assert!(x_binding["span"].is_array());
+    let exprs = entry["exprs"].as_array().unwrap();
+    assert!(!exprs.is_empty());
+    assert!(exprs[0]["line"].as_u64().unwrap() >= 1);
+    assert!(exprs[0]["col"].as_u64().unwrap() >= 1);
+    assert!(exprs[0]["span"].is_array());
+    assert!(exprs[0]["ty"].is_string());
+    assert_eq!(entry["diagnostics"].as_array().unwrap().len(), 0);
+}

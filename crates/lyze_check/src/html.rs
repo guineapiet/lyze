@@ -282,8 +282,10 @@ pub(crate) fn check_html_file(
     file: SourceFile,
     options: CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
-) {
-    run_html_file(db, file, options, Some(diagnostics), None);
+) -> Vec<InferredUnit> {
+    let mut inferred = options.verify_invariants.then(Vec::new);
+    run_html_file(db, file, options, Some(diagnostics), inferred.as_mut());
+    inferred.unwrap_or_default()
 }
 
 pub(crate) fn infer_html_units(

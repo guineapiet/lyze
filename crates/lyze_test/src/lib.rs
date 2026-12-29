@@ -266,6 +266,7 @@ fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
     for (fixture, source_file) in registered {
         let options = CheckOptions {
             strict: fixture.strict,
+            verify_invariants: true,
         };
         let diags = check_file_with_options(&db, source_file, options);
         let idx = line_index(&db, source_file);

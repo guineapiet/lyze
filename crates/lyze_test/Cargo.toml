@@ -13,6 +13,8 @@ lyze_hir.workspace = true
 lyze_ide.workspace = true
 lyze_syntax.workspace = true
 lyze_types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

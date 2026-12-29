@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ignore::WalkBuilder;
-use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options};
+use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options, infer_file_units};
 use lyze_db::{
     Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index, normalize_path,
 };
@@ -72,6 +72,15 @@ struct CheckArgs {
 
     #[arg(long, help = "Watch files and re-check incrementally on changes")]
     watch: bool,
+
+    #[arg(long, help = "Verify internal compiler invariants after checking")]
+    verify_invariants: bool,
+
+    #[arg(
+        long,
+        help = "Include inferred binding and expression types in JSON output"
+    )]
+    dump_types: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -109,6 +118,30 @@ struct JsonDiagnostic {
     start: u32,
     end: u32,
     help: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonTypeDumpFile {
+    file: String,
+    bindings: Vec<JsonBindingType>,
+    exprs: Vec<JsonExprType>,
+    diagnostics: Vec<JsonDiagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonBindingType {
+    name: String,
+    span: [u32; 2],
+    init_ty: String,
+    life_ty: String,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonExprType {
+    line: u32,
+    col: u32,
+    span: [u32; 2],
+    ty: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -306,6 +339,7 @@ fn check_and_render(
 ) -> std::io::Result<(usize, usize)> {
     let options = CheckOptions {
         strict: args.strict,
+        verify_invariants: args.verify_invariants,
     };
     let entries: Vec<(PathBuf, SourceFile, Arc<str>)> = loaded
         .iter()
@@ -343,6 +377,9 @@ fn check_and_render(
             error_count,
             warning_count,
         )?,
+        OutputFormat::Json if args.dump_types => {
+            render_json_types(&snapshot, &results, options, args.max_diagnostics)?
+        }
         OutputFormat::Json => render_json(&snapshot, &results, args.max_diagnostics)?,
         OutputFormat::Sarif => render_sarif(&snapshot, &results, args.max_diagnostics)?,
     }
@@ -705,6 +742,101 @@ fn render_json(
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     serde_json::to_writer_pretty(&mut handle, &items).map_err(std::io::Error::other)?;
+    writeln!(handle)
+}
+
+fn render_json_types(
+    db: &RootDatabase,
+    results: &[FileCheckResult],
+    options: CheckOptions,
+    max_diagnostics: Option<usize>,
+) -> std::io::Result<()> {
+    let limit = max_diagnostics.unwrap_or(usize::MAX);
+    let mut dump = Vec::with_capacity(results.len());
+
+    for res in results {
+        let idx = line_index(db, res.file);
+        let display_path = res.path.display().to_string();
+        let units = infer_file_units(db, res.file, options);
+        let mut bindings = Vec::new();
+        let mut exprs = Vec::new();
+
+        for unit in &units {
+            let store = &unit.inference.store;
+            for (i, binding) in unit.hir.bindings.iter().enumerate() {
+                let span = unit
+                    .source_map
+                    .binding_spans
+                    .get(i)
+                    .copied()
+                    .unwrap_or_else(|| lyze_hir::TextSpan::new(0, 0))
+                    .offset_by(unit.base_offset);
+                let init_ty = unit
+                    .inference
+                    .binding_init_types
+                    .get(i)
+                    .map_or_else(|| "unknown".to_string(), |&t| store.display(t));
+                let life_ty = unit
+                    .inference
+                    .binding_types
+                    .get(i)
+                    .map_or_else(|| "unknown".to_string(), |&t| store.display(t));
+                bindings.push(JsonBindingType {
+                    name: binding.name.to_string(),
+                    span: [span.start, span.end],
+                    init_ty,
+                    life_ty,
+                });
+            }
+            for (i, &ty_id) in unit.inference.expr_types.iter().enumerate() {
+                let Some(raw_span) = unit.source_map.expr_spans.get(i).copied() else {
+                    continue;
+                };
+                let span = raw_span.offset_by(unit.base_offset);
+                let pos = idx.line_col(span.start, PositionEncoding::Utf16, &res.text);
+                exprs.push(JsonExprType {
+                    line: pos.line + 1,
+                    col: pos.col + 1,
+                    span: [span.start, span.end],
+                    ty: store.display(ty_id),
+                });
+            }
+        }
+
+        let mut diagnostics = Vec::new();
+        for diag in res.diagnostics.iter().take(limit) {
+            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf16, &res.text);
+            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf16, &res.text);
+            let severity = match diag.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            diagnostics.push(JsonDiagnostic {
+                path: display_path.clone(),
+                code: diag.code,
+                severity,
+                message: diag.message.clone(),
+                line: start_pos.line + 1,
+                col: start_pos.col + 1,
+                end_line: end_pos.line + 1,
+                end_col: end_pos.col + 1,
+                start: diag.span.start,
+                end: diag.span.end,
+                help: diag.help.clone(),
+            });
+        }
+
+        dump.push(JsonTypeDumpFile {
+            file: display_path,
+            bindings,
+            exprs,
+            diagnostics,
+        });
+    }
+
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    serde_json::to_writer_pretty(&mut handle, &dump).map_err(std::io::Error::other)?;
     writeln!(handle)
 }
 
