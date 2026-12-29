@@ -451,9 +451,9 @@ mod tests {
         assert_eq!(init_of(2), &Expr::Bool(true));
         assert_eq!(init_of(3), &Expr::Number(42.0f64.to_bits()));
         assert_eq!(init_of(5), &Expr::Str("hi".into()));
-        assert_eq!(init_of(6), &Expr::BigInt);
-        assert_eq!(init_of(7), &Expr::RegExp);
-        assert!(matches!(init_of(8), Expr::Template(parts) if parts.len() == 1));
+        assert_eq!(init_of(6), &Expr::BigInt(Some(1)));
+        assert!(matches!(init_of(7), Expr::RegExp { .. }));
+        assert!(matches!(init_of(8), Expr::Template { exprs, .. } if exprs.len() == 1));
         assert!(matches!(
             init_of(9),
             Expr::Binary {

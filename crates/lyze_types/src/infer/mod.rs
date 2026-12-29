@@ -234,6 +234,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) typedefs: HashMap<Box<str>, TypeExpr>,
     pub(super) jsdoc_map: HashMap<BindingId, &'a JsDocInfo>,
     pub(super) unsupported_dts_count: u32,
+    pub(super) next_symbol_id: u32,
+    pub(super) loop_thresholds: Vec<f64>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -260,6 +262,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         .collect();
 
     let reassigned_bindings = collect_reassigned_bindings(hir);
+    let loop_thresholds = collect_loop_thresholds(hir);
 
     let mut ctx = InferCtx {
         hir,
@@ -287,6 +290,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         typedefs,
         jsdoc_map,
         unsupported_dts_count: 0,
+        next_symbol_id: 1,
+        loop_thresholds,
     };
 
     let init_ty = if options.strict {
@@ -381,13 +386,30 @@ fn collect_reassigned_bindings(hir: &HirUnit) -> HashSet<BindingId> {
             } => {
                 reassigned.insert(*b);
             }
-            Expr::Update { target: Some(b) } => {
+            Expr::Update {
+                target: Some(b), ..
+            } => {
                 reassigned.insert(*b);
             }
             _ => {}
         }
     }
     reassigned
+}
+
+fn collect_loop_thresholds(hir: &HirUnit) -> Vec<f64> {
+    let mut ts = vec![-1.0, 0.0, 1.0];
+    for expr in &hir.exprs {
+        if let Expr::Number(bits) = expr {
+            let v = f64::from_bits(*bits);
+            if v.is_finite() {
+                ts.push(v);
+            }
+        }
+    }
+    ts.sort_by(|a, b| a.total_cmp(b));
+    ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    ts
 }
 
 fn collect_pattern_exports(
@@ -580,10 +602,37 @@ impl<'a> InferCtx<'a> {
             let b = back.bindings[i];
             let joined = if a == b {
                 a
+            } else if let (Some(na), Some(nb)) =
+                (self.store.as_num_domain(a), self.store.as_num_domain(b))
+            {
+                let widened_nd = na.widen_with_thresholds(&nb, &self.loop_thresholds);
+                let widened = self.store.refined_number(widened_nd);
+                if self.reassigned_bindings.contains(&BindingId(i as u32))
+                    && let Some(slot) = self.base_binding_types.get_mut(i)
+                    && *slot != TypeStore::UNKNOWN
+                {
+                    let lu = self.store.union([*slot, widened]);
+                    *slot = self.store.coalesce_literals(lu, MAX_LIFECYCLE_LITERALS);
+                }
+                widened
+            } else if let (Some(sa), Some(sb)) =
+                (self.store.as_str_domain(a), self.store.as_str_domain(b))
+            {
+                let widened_sd = sa.widen(&sb);
+                let widened = self.store.refined_string(widened_sd);
+                if self.reassigned_bindings.contains(&BindingId(i as u32))
+                    && let Some(slot) = self.base_binding_types.get_mut(i)
+                    && *slot != TypeStore::UNKNOWN
+                {
+                    let lu = self.store.union([*slot, widened]);
+                    *slot = self.store.coalesce_literals(lu, MAX_LIFECYCLE_LITERALS);
+                }
+                widened
             } else {
                 let u = self.store.union([a, b]);
                 let widened = self.store.widen_union_literals(u);
-                if let Some(slot) = self.base_binding_types.get_mut(i)
+                if self.reassigned_bindings.contains(&BindingId(i as u32))
+                    && let Some(slot) = self.base_binding_types.get_mut(i)
                     && *slot != TypeStore::UNKNOWN
                 {
                     let lu = self.store.union([*slot, widened]);

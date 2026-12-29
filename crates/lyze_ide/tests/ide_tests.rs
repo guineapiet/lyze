@@ -152,7 +152,7 @@ fn hover_js_var_function_and_expression() {
 
     let f_expr = fixture(concat!("/", "/", "- /main.js\n", "const x = 1 $0+ 2;\n",));
     let h3 = hover(&f_expr.db, f_expr.cursor_file, f_expr.cursor_offset).unwrap();
-    assert_eq!(h3.contents, "```js\nnumber\n```");
+    assert_eq!(h3.contents, "```js\n3\n```");
 }
 
 #[test]

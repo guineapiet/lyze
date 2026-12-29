@@ -1,6 +1,7 @@
 use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::builtins::lookup_member_on_type;
+use crate::domain::{CmpMask, SymbolDomain};
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, StoredPredicate};
@@ -67,16 +68,32 @@ impl<'a> InferCtx<'a> {
                     | BinaryOp::StrictNeq
                     | BinaryOp::Eq
                     | BinaryOp::Neq
+                    | BinaryOp::Lt
+                    | BinaryOp::Lte
+                    | BinaryOp::Gt
+                    | BinaryOp::Gte
                     | BinaryOp::Instanceof
                     | BinaryOp::In
             ),
             Expr::Call { callee, .. } => {
-                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
-                    && &**prop == "isArray"
-                    && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                    && &*self.hir.references[ref_id.0 as usize].name == "Array"
-                {
-                    return true;
+                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] {
+                    if &**prop == "isArray"
+                        && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                        && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                    {
+                        return true;
+                    }
+                    if matches!(
+                        &**prop,
+                        "isFinite" | "isInteger" | "isSafeInteger" | "isNaN"
+                    ) && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                        && &*self.hir.references[ref_id.0 as usize].name == "Number"
+                    {
+                        return true;
+                    }
+                    if matches!(&**prop, "startsWith" | "endsWith" | "includes" | "test") {
+                        return true;
+                    }
                 }
                 false
             }
@@ -207,20 +224,73 @@ impl<'a> InferCtx<'a> {
                 self.apply_binary_narrowing(op, left, right, truthy, env);
             }
             Expr::Call { callee, args, .. } => {
-                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
-                    && &**prop == "isArray"
-                    && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                    && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
                     && let Some(&arg0) = args.first()
-                    && let Some(target) = self.extract_binding_or_member(arg0)
                 {
-                    let cur = self.get_target_type(&target, env);
-                    let next = if truthy {
-                        self.filter_array_type(cur)
-                    } else {
-                        self.exclude_array_type(cur)
-                    };
-                    self.set_target_type(&target, next, env);
+                    if &*prop == "isArray"
+                        && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                        && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                        && let Some(target) = self.extract_binding_or_member(arg0)
+                    {
+                        let cur = self.get_target_type(&target, env);
+                        let next = if truthy {
+                            self.filter_array_type(cur)
+                        } else {
+                            self.exclude_array_type(cur)
+                        };
+                        self.set_target_type(&target, next, env);
+                        return;
+                    }
+                    if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                        && &*self.hir.references[ref_id.0 as usize].name == "Number"
+                        && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                        && let Some(target) = self.extract_binding_or_member(arg0)
+                    {
+                        let cur = self.get_target_type(&target, env);
+                        if let Some(nd) = self.store.as_num_domain(cur) {
+                            let next_nd = match &*prop {
+                                "isFinite" => Some(nd.narrow_is_finite(truthy)),
+                                "isInteger" => Some(nd.narrow_is_integer(truthy)),
+                                "isSafeInteger" => Some(nd.narrow_is_safe_integer(truthy)),
+                                "isNaN" => Some(nd.narrow_is_nan(truthy)),
+                                _ => None,
+                            };
+                            if let Some(nnd) = next_nd {
+                                let next = self.store.refined_number(nnd);
+                                self.set_target_type(&target, next, env);
+                                return;
+                            }
+                        }
+                    }
+                    if matches!(&*prop, "startsWith" | "endsWith" | "includes")
+                        && let Some(target) = self.extract_binding_or_member(object)
+                        && let Expr::Str(lit) = self.hir.exprs[arg0.0 as usize].clone()
+                    {
+                        let cur = self.get_target_type(&target, env);
+                        if let Some(sd) = self.store.as_str_domain(cur) {
+                            let next_sd = match &*prop {
+                                "startsWith" => sd.narrow_starts_with(&lit, truthy),
+                                "endsWith" => sd.narrow_ends_with(&lit, truthy),
+                                "includes" => sd.narrow_includes(&lit, truthy),
+                                _ => unreachable!(),
+                            };
+                            let next = self.store.refined_string(next_sd);
+                            self.set_target_type(&target, next, env);
+                            return;
+                        }
+                    }
+                    if &*prop == "test"
+                        && let Expr::RegExp { pattern, flags } =
+                            self.hir.exprs[object.0 as usize].clone()
+                        && let Some(target) = self.extract_binding_or_member(arg0)
+                    {
+                        let cur = self.get_target_type(&target, env);
+                        if let Some(sd) = self.store.as_str_domain(cur) {
+                            let next_sd = sd.narrow_regex_test(&pattern, &flags, truthy);
+                            let next = self.store.refined_string(next_sd);
+                            self.set_target_type(&target, next, env);
+                        }
+                    }
                 }
             }
             Expr::Ident { ref_id } => {
@@ -297,6 +367,37 @@ impl<'a> InferCtx<'a> {
                     self.apply_equality_narrowing(&target, r_ty, eq, env);
                 } else if let Some(target) = self.extract_binding_or_member(right) {
                     self.apply_equality_narrowing(&target, l_ty, eq, env);
+                }
+            }
+            BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
+                let raw_mask = match op {
+                    BinaryOp::Lt => CmpMask::lt(),
+                    BinaryOp::Lte => CmpMask::lte(),
+                    BinaryOp::Gt => CmpMask::gt(),
+                    BinaryOp::Gte => CmpMask::gte(),
+                    _ => unreachable!(),
+                };
+                let mask = if truthy {
+                    raw_mask
+                } else {
+                    raw_mask.complement()
+                };
+                let flip = |m: CmpMask| -> CmpMask {
+                    let mut bits = m.0 & (CmpMask::EQ | CmpMask::UNORD);
+                    if m.has(CmpMask::LT) {
+                        bits |= CmpMask::GT;
+                    }
+                    if m.has(CmpMask::GT) {
+                        bits |= CmpMask::LT;
+                    }
+                    CmpMask(bits)
+                };
+                let l_ty = self.expr_types[left.0 as usize];
+                let r_ty = self.expr_types[right.0 as usize];
+                if let Some(target) = self.extract_binding_or_member(left) {
+                    self.apply_relational_narrowing(&target, r_ty, mask, env);
+                } else if let Some(target) = self.extract_binding_or_member(right) {
+                    self.apply_relational_narrowing(&target, l_ty, flip(mask), env);
                 }
             }
             BinaryOp::Eq | BinaryOp::Neq => {
@@ -440,11 +541,17 @@ impl<'a> InferCtx<'a> {
 
     fn matches_typeof_tag(&self, ty: TypeId, tag: &str) -> bool {
         match tag {
-            "string" => matches!(self.store.get(ty), Ty::String | Ty::StringLiteral(_)),
-            "number" => matches!(self.store.get(ty), Ty::Number | Ty::NumberLiteral(_)),
+            "string" => matches!(
+                self.store.get(ty),
+                Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_)
+            ),
+            "number" => matches!(
+                self.store.get(ty),
+                Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_)
+            ),
             "boolean" => matches!(self.store.get(ty), Ty::Boolean | Ty::BoolLiteral(_)),
-            "bigint" => matches!(self.store.get(ty), Ty::BigInt),
-            "symbol" => matches!(self.store.get(ty), Ty::Symbol),
+            "bigint" => matches!(self.store.get(ty), Ty::BigInt | Ty::RefinedBigInt(_)),
+            "symbol" => matches!(self.store.get(ty), Ty::Symbol | Ty::RefinedSymbol(_)),
             "undefined" => matches!(self.store.get(ty), Ty::Undefined | Ty::Void),
             "function" => matches!(self.store.get(ty), Ty::Function(_) | Ty::Overloaded(_)),
             "object" => matches!(
@@ -505,14 +612,63 @@ impl<'a> InferCtx<'a> {
     }
 
     fn is_unit_type(&self, id: TypeId) -> bool {
-        matches!(
-            self.store.get(id),
+        match self.store.get(id) {
             Ty::Null
-                | Ty::Undefined
-                | Ty::StringLiteral(_)
-                | Ty::NumberLiteral(_)
-                | Ty::BoolLiteral(_)
-        )
+            | Ty::Undefined
+            | Ty::StringLiteral(_)
+            | Ty::NumberLiteral(_)
+            | Ty::BoolLiteral(_) => true,
+            Ty::RefinedBigInt(bd) => bd.singleton_value().is_some(),
+            Ty::RefinedSymbol(sd) => {
+                matches!(sd, SymbolDomain::Unique(_) | SymbolDomain::Registered(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn apply_relational_narrowing(
+        &mut self,
+        target: &NarrowTarget,
+        rhs: TypeId,
+        mask: CmpMask,
+        env: &mut FlowEnv,
+    ) {
+        if let NarrowTarget::Member(b, prop) = target
+            && &**prop == "length"
+            && let Some(c_bits) = self
+                .store
+                .as_num_domain(rhs)
+                .and_then(|d| d.singleton_f64())
+        {
+            let cur_obj = env.get_binding(*b);
+            if let Some(sd) = self.store.as_str_domain(cur_obj) {
+                let next_sd = sd.narrow_length_cmp(mask, f64::from_bits(c_bits));
+                let next_str = self.store.refined_string(next_sd);
+                env.narrow_binding(*b, next_str);
+            }
+        }
+        let cur = self.get_target_type(target, env);
+        if let Some(c_bits) = self
+            .store
+            .as_num_domain(rhs)
+            .and_then(|d| d.singleton_f64())
+            && let Some(nd) = self.store.as_num_domain(cur)
+        {
+            let next_nd = nd.narrow_cmp(mask, f64::from_bits(c_bits));
+            let next = self.store.refined_number(next_nd);
+            self.set_target_type(target, next, env);
+            return;
+        }
+        if let Some(c) = self
+            .store
+            .as_bigint_domain(rhs)
+            .and_then(|d| d.singleton_value())
+            && let Some(bd) = self.store.as_bigint_domain(cur)
+        {
+            let next_bd = bd.narrow_cmp(mask, c);
+            let next = self.store.refined_bigint(next_bd);
+            self.set_target_type(target, next, env);
+        }
     }
 
     pub(super) fn apply_equality_narrowing(
@@ -548,6 +704,22 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        if let NarrowTarget::Member(b, prop) = target
+            && &**prop == "length"
+            && let Some(c_bits) = self
+                .store
+                .as_num_domain(rhs)
+                .and_then(|d| d.singleton_f64())
+        {
+            let cur_obj = env.get_binding(*b);
+            if let Some(sd) = self.store.as_str_domain(cur_obj) {
+                let mask = if eq { CmpMask::eq() } else { CmpMask::neq() };
+                let next_sd = sd.narrow_length_cmp(mask, f64::from_bits(c_bits));
+                let next_str = self.store.refined_string(next_sd);
+                env.narrow_binding(*b, next_str);
+            }
+        }
+
         let cur = self.get_target_type(target, env);
         let next = if eq {
             if matches!(self.store.get(rhs), Ty::Null) {
@@ -563,6 +735,27 @@ impl<'a> InferCtx<'a> {
             self.store.remove_null(cur)
         } else if matches!(self.store.get(rhs), Ty::Undefined) {
             self.store.remove_undefined(cur)
+        } else if let Some(c_bits) = self
+            .store
+            .as_num_domain(rhs)
+            .and_then(|d| d.singleton_f64())
+            && let Some(nd) = self.store.as_num_domain(cur)
+        {
+            let next_nd = nd.narrow_cmp(CmpMask::neq(), f64::from_bits(c_bits));
+            self.store.refined_number(next_nd)
+        } else if let Some(c) = self
+            .store
+            .as_bigint_domain(rhs)
+            .and_then(|d| d.singleton_value())
+            && let Some(bd) = self.store.as_bigint_domain(cur)
+        {
+            let next_bd = bd.exclude_singleton(c);
+            self.store.refined_bigint(next_bd)
+        } else if let Ty::StringLiteral(s) = self.store.get(rhs).clone()
+            && let Some(sd) = self.store.as_str_domain(cur)
+        {
+            let next_sd = sd.narrow_exclude_lit(&s);
+            self.store.refined_string(next_sd)
         } else if rhs_is_unit {
             self.exclude_assignable(cur, rhs)
         } else {

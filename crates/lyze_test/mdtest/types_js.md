@@ -94,8 +94,8 @@ let b = localStorage.getItem("b");
 let c = localStorage.getItem("c");
 if (a && b && c) {
   const f = () => {
-    const va = a.length; // revealed: number
-    const vb = b.length; // revealed: number
+    const va = a.length; // revealed: number (>= 0, int)
+    const vb = b.length; // revealed: number (>= 0, int)
     const vc = c.length; // error[nullable-access]: null
     return va + vb + vc;
   };

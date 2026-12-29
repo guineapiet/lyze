@@ -1,9 +1,15 @@
 mod builtins;
+mod domain;
 mod infer;
 mod ty;
 mod type_expr;
 
 pub use crate::builtins::{EnvKind, builtin_globals, list_properties};
+pub use crate::domain::{
+    BigIntDomain, BigIntInterval, Bound, BoundVal, CHAR_ALL, CHAR_ASCII_OTHER, CHAR_DIGIT,
+    CHAR_IDENT_EXTRA, CHAR_LOWER, CHAR_NON_ASCII, CHAR_UPPER, CmpMask, Interval, NanState,
+    NumDomain, StrDomain, SymbolDomain, ZeroSign,
+};
 pub use crate::infer::{
     InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
 };
@@ -238,8 +244,8 @@ mod tests {
             "const a = localStorage.getItem('a');\nlet b = localStorage.getItem('b');\nlet c = localStorage.getItem('c');\nif (a && b && c) {\n  const f = () => { const va = a.length; const vb = b.length; const vc = c.length; };\n  f();\n}\nc = null;\n",
             InferOptions::default(),
         );
-        assert_eq!(binding_display(&hir, &res, "va"), "number");
-        assert_eq!(binding_display(&hir, &res, "vb"), "number");
+        assert_eq!(binding_display(&hir, &res, "va"), "number (>= 0, int)");
+        assert_eq!(binding_display(&hir, &res, "vb"), "number (>= 0, int)");
         assert_eq!(diag_codes(&res), vec![TypeDiagCode::NullableAccess]);
     }
 
@@ -490,14 +496,20 @@ mod tests {
             "function f(x, y) {\n  const ok = typeof x === 'string' && y !== null;\n  if (ok) {\n    const xl = x.length;\n    const ys = y;\n  }\n}\n",
             InferOptions::default(),
         );
-        assert_eq!(binding_display(&hir_pred, &res_pred, "xl"), "number");
+        assert_eq!(
+            binding_display(&hir_pred, &res_pred, "xl"),
+            "number (>= 0, int)"
+        );
         assert!(res_pred.diagnostics.is_empty());
 
         let (hir_stale, res_stale) = infer_js(
             "function g(x) {\n  let y = localStorage.getItem('k');\n  const ok = typeof x === 'string' && y !== null;\n  y = null;\n  if (ok) {\n    const a = x.length;\n    const b = y.length;\n  }\n}\n",
             InferOptions::default(),
         );
-        assert_eq!(binding_display(&hir_stale, &res_stale, "a"), "number");
+        assert_eq!(
+            binding_display(&hir_stale, &res_stale, "a"),
+            "number (>= 0, int)"
+        );
         assert_eq!(diag_codes(&res_stale), vec![TypeDiagCode::NullableAccess]);
 
         let (_, res_sync) = infer_js(
@@ -515,5 +527,74 @@ mod tests {
             InferOptions::default(),
         );
         assert_eq!(diag_codes(&res_esc), vec![TypeDiagCode::NullableAccess]);
+    }
+
+    #[test]
+    fn slice2_num_domain_math_and_nan_provenance() {
+        let (hir, res) = infer_js(
+            "function clamp(raw) {\n  if (typeof raw !== 'string') return 0;\n  const r = Math.random();\n  const roll = Math.floor(Math.random() * 10);\n  const n = Number(raw);\n  const c = n < 0 ? 0 : n > 1 ? 1 : n;\n  return c;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir, &res, "r"), "number ([0, 1))");
+        assert_eq!(binding_display(&hir, &res, "roll"), "number ([0, 9], int)");
+        assert_eq!(binding_display(&hir, &res, "c"), "number ([0, 1] | NaN)");
+
+        let (hir2, res2) = infer_js(
+            "function f(x) {\n  if (typeof x !== 'number') return 0;\n  if (x > 10 || x < 0) throw new Error('range');\n  const scaled = x * 10;\n  return scaled;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir2, &res2, "scaled"), "number ([0, 100])");
+
+        let (hir3, res3) = infer_js(
+            "function g(x) {\n  if (typeof x !== 'number') return 0;\n  if (x === 0) return 0;\n  const nz = x;\n  return nz;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir3, &res3, "nz"), "number (!= 0)");
+
+        let nd_div = NumDomain::closed(-20.0, 20.0, true, NanState::Absent);
+        let nd_mod = nd_div.rem(&NumDomain::singleton(3.0));
+        assert_eq!(nd_mod.display(false), "number ([-2, 2], int)");
+    }
+
+    #[test]
+    fn slice2_loop_widening_string_regex_bigint_and_symbol() {
+        let (hir_loop, res_loop) = infer_js(
+            "for (let i = 0; i < 10; i++) {\n  const cur = i;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            binding_display(&hir_loop, &res_loop, "cur"),
+            "number ([0, 9], int)"
+        );
+
+        let (hir_str, res_str) = infer_js(
+            "function f(raw, slug, portStr) {\n  if (typeof raw !== 'string' || raw.length === 0) return;\n  const t = raw.trim();\n  const tl = t.length;\n  if (typeof slug !== 'string') return;\n  const url = `https://cdn.example.com/u/${slug}.json`;\n  if (typeof portStr !== 'string' || !/^[1-9]\\d{0,4}$/.test(portStr)) return;\n  const port = Number(portStr);\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            binding_display(&hir_str, &res_str, "tl"),
+            "number (>= 0, int)"
+        );
+        assert_eq!(
+            binding_display(&hir_str, &res_str, "url"),
+            "`https://cdn.example.com/u/${string}.json`"
+        );
+        assert_eq!(
+            binding_display(&hir_str, &res_str, "port"),
+            "number ([1, 99999], int)"
+        );
+
+        let (hir_bi, res_bi) = infer_js(
+            "function b(x) {\n  if (typeof x !== 'bigint') return;\n  if (x === 0n) return;\n  const nz = x;\n  if (x >= 0n) {\n    const pos = x;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_bi, &res_bi, "nz"), "bigint (!= 0n)");
+        assert_eq!(binding_display(&hir_bi, &res_bi, "pos"), "bigint (>= 1n)");
+
+        let (hir_sym, res_sym) = infer_js(
+            "const UNSET = Symbol('unset');\nfunction s() {\n  let slot = Math.random() > 0.5 ? UNSET : 'ready';\n  if (slot === UNSET) {\n    slot = 'ready';\n  }\n  const done = slot;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_sym, &res_sym, "done"), "\"ready\"");
     }
 }

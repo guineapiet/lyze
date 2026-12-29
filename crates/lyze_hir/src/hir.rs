@@ -264,9 +264,15 @@ pub enum Expr {
     Bool(bool),
     Number(u64),
     Str(Box<str>),
-    BigInt,
-    RegExp,
-    Template(Vec<ExprId>),
+    BigInt(Option<i128>),
+    RegExp {
+        pattern: Box<str>,
+        flags: Box<str>,
+    },
+    Template {
+        quasis: Vec<Box<str>>,
+        exprs: Vec<ExprId>,
+    },
     Ident {
         ref_id: RefId,
     },
@@ -318,6 +324,7 @@ pub enum Expr {
     },
     Update {
         target: Option<BindingId>,
+        is_inc: bool,
     },
     Await(ExprId),
     Function(FunctionData),

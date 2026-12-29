@@ -4,7 +4,10 @@ use lyze_check::{CheckOptions, check_file, infer_file_units};
 use lyze_db::{Durability, PositionEncoding, RootDatabase, line_index};
 use lyze_ide::{completions, goto_definition, hover, inlay_hints, signature_help};
 use lyze_syntax::{JsParseMode, parse_html, parse_importmap, parse_js_diagnostics};
-use lyze_types::{FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore};
+use lyze_types::{
+    BigIntDomain, Bound, CHAR_DIGIT, FnSig, NanState, NumDomain, ParamTy, PropTy, StrDomain,
+    SymbolDomain, Ty, TypeId, TypeStore,
+};
 
 fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
     let mut store = TypeStore::new();
@@ -89,6 +92,26 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         ret: TypeStore::STRING,
     }));
 
+    let num_0_10 = store.refined_number(NumDomain::closed(0.0, 10.0, false, NanState::Latent));
+    let num_0_1_open = store.refined_number(NumDomain::unit_open_hi());
+    let num_nz = store.refined_number(NumDomain::not_zero(false, NanState::Latent));
+    let num_ge0_int = store.refined_number(NumDomain::non_negative_int());
+    let num_0_10_nan =
+        store.refined_number(NumDomain::closed(0.0, 10.0, false, NanState::Explicit));
+
+    let str_ne = store.refined_string(StrDomain::non_empty());
+    let str_pfx = store.refined_string(StrDomain::top().narrow_starts_with("https://", true));
+    let str_sfx = store.refined_string(StrDomain::top().narrow_ends_with(".json", true));
+    let mut digits_dom = StrDomain::top();
+    digits_dom.charset = CHAR_DIGIT;
+    digits_dom.len = NumDomain::closed(1.0, 5.0, true, NanState::Absent);
+    let str_digits = store.refined_string(digits_dom);
+
+    let bi_ge0 = store.refined_bigint(BigIntDomain::range(Some(0), None));
+    let bi_nz = store.refined_bigint(BigIntDomain::not_zero());
+    let sym_u1 = store.refined_symbol(SymbolDomain::Unique(1));
+    let sym_u2 = store.refined_symbol(SymbolDomain::Unique(2));
+
     let types = vec![
         TypeStore::NEVER,
         TypeStore::UNKNOWN,
@@ -131,7 +154,21 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         ty_input,
         fn_n_to_s,
         fn_u_to_s,
+        num_0_10,
+        num_0_1_open,
+        num_nz,
+        num_ge0_int,
+        num_0_10_nan,
+        str_ne,
+        str_pfx,
+        str_sfx,
+        str_digits,
+        bi_ge0,
+        bi_nz,
+        sym_u1,
+        sym_u2,
     ];
+    let _ = Bound::finite(0.0, true);
     (store, types)
 }
 
@@ -199,6 +236,19 @@ fn subtyping_and_union_algebraic_laws() {
                 "union commutativity failed for ({}, {})",
                 store.display(a),
                 store.display(b)
+            );
+            let ab = store.union([a, b]);
+            assert!(
+                store.is_assignable(a, ab),
+                "union upper bound failed: {} <: {}",
+                store.display(a),
+                store.display(ab)
+            );
+            assert!(
+                store.is_assignable(b, ab),
+                "union upper bound failed: {} <: {}",
+                store.display(b),
+                store.display(ab)
             );
         }
     }

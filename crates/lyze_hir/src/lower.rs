@@ -12,7 +12,7 @@ use oxc_ast::ast::{
     ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeValue, JSXChild, JSXElement,
     JSXElementName, JSXExpression, JSXMemberExpressionObject, LogicalOperator, MemberExpression,
     MethodDefinitionKind, ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget,
-    Statement, StringLiteral, TemplateLiteral, UnaryOperator, VariableDeclaration,
+    Statement, StringLiteral, TemplateLiteral, UnaryOperator, UpdateOperator, VariableDeclaration,
     VariableDeclarationKind,
 };
 use oxc_span::GetSpan;
@@ -1583,8 +1583,11 @@ impl<'src> Lowerer<'src> {
             Expression::BooleanLiteral(b) => Expr::Bool(b.value),
             Expression::NumericLiteral(n) => Expr::Number(canonical_f64_bits(n.value)),
             Expression::StringLiteral(s) => Expr::Str(string_literal_value(s)),
-            Expression::BigIntLiteral(_) => Expr::BigInt,
-            Expression::RegExpLiteral(_) => Expr::RegExp,
+            Expression::BigIntLiteral(bi) => Expr::BigInt(parse_bigint_literal(bi.value.as_str())),
+            Expression::RegExpLiteral(re) => Expr::RegExp {
+                pattern: re.regex.pattern.text.as_str().into(),
+                flags: re.regex.flags.to_string().into(),
+            },
             Expression::ThisExpression(_) => Expr::This,
             Expression::Identifier(ident) => {
                 if ident.name.as_str() == "undefined"
@@ -1677,7 +1680,10 @@ impl<'src> Lowerer<'src> {
                     AssignTarget::Binding { binding, .. } => binding,
                     _ => None,
                 };
-                Expr::Update { target }
+                Expr::Update {
+                    target,
+                    is_inc: upd.operator == UpdateOperator::Increment,
+                }
             }
             Expression::CallExpression(call) => self.visit_call_expr(call),
             Expression::NewExpression(new_expr) => {
@@ -1818,14 +1824,14 @@ impl<'src> Lowerer<'src> {
             }
             Expression::ClassExpression(class) => Expr::Class(self.visit_class(class, true)),
             Expression::TemplateLiteral(tpl) => {
-                let exprs = self.visit_template_literal(tpl);
-                Expr::Template(exprs)
+                let (quasis, exprs) = self.visit_template_literal(tpl);
+                Expr::Template { quasis, exprs }
             }
             Expression::TaggedTemplateExpression(tagged) => {
                 let tag = self.visit_expr(&tagged.tag);
-                let quasi_exprs = self.visit_template_literal(&tagged.quasi);
+                let (quasis, exprs) = self.visit_template_literal(&tagged.quasi);
                 let quasi_span = TextSpan::from(tagged.quasi.span);
-                let quasi_id = self.alloc_expr(Expr::Template(quasi_exprs), quasi_span);
+                let quasi_id = self.alloc_expr(Expr::Template { quasis, exprs }, quasi_span);
                 Expr::Call {
                     callee: tag,
                     args: vec![quasi_id],
@@ -2011,8 +2017,24 @@ impl<'src> Lowerer<'src> {
         }
     }
 
-    fn visit_template_literal(&mut self, tpl: &TemplateLiteral<'_>) -> Vec<ExprId> {
-        tpl.expressions.iter().map(|e| self.visit_expr(e)).collect()
+    fn visit_template_literal(
+        &mut self,
+        tpl: &TemplateLiteral<'_>,
+    ) -> (Vec<Box<str>>, Vec<ExprId>) {
+        let quasis = tpl
+            .quasis
+            .iter()
+            .map(|q| {
+                q.value
+                    .cooked
+                    .as_ref()
+                    .and_then(|c| c.as_str())
+                    .unwrap_or(q.value.raw.as_str())
+                    .into()
+            })
+            .collect();
+        let exprs = tpl.expressions.iter().map(|e| self.visit_expr(e)).collect();
+        (quasis, exprs)
     }
 
     fn visit_property_key(&mut self, key: &PropertyKey<'_>) -> Option<ExprId> {
@@ -2334,5 +2356,28 @@ fn collect_type_expr_names(expr: &TypeExpr, out: &mut Vec<Box<str>>) {
             }
         }
         _ => {}
+    }
+}
+
+fn parse_bigint_literal(raw: &str) -> Option<i128> {
+    let s = raw.trim().strip_suffix('n').unwrap_or(raw.trim());
+    let cleaned: String = s.chars().filter(|&c| c != '_').collect();
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        i128::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        i128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        i128::from_str_radix(oct, 8).ok()
+    } else {
+        cleaned.parse::<i128>().ok()
     }
 }

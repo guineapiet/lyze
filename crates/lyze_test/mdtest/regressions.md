@@ -151,7 +151,7 @@ export function checkNull() {
 ```js
 const tag = Math.random() > 0.5 ? "a" : "b";
 export const strAdd = tag + 1; // revealed: string
-export const bigAdd = 1n + 2n; // revealed: bigint
+export const bigAdd = 1n + 2n; // revealed: 3n
 export const numBool = 1 + true; // revealed: number
 ```
 
@@ -159,7 +159,7 @@ export const numBool = 1 + true; // revealed: number
 
 ```js
 export const [head, ...tail] = [1, 2, 3];
-export const tailLen = tail.length; // revealed: number
+export const tailLen = tail.length; // revealed: number (>= 0, int)
 export const tailRef = tail; // revealed: number[]
 ```
 

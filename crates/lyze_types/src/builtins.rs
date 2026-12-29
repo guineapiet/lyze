@@ -752,6 +752,8 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     ]);
 
     let math_pow = fn_ty(store, vec![param("x", num), param("y", num)], num);
+    let rand_ret = store.refined_number(crate::domain::NumDomain::unit_open_hi());
+    let math_random_fn = fn_ty(store, vec![], rand_ret);
     let math_ty = store.object(vec![
         prop("PI", num),
         prop("E", num),
@@ -774,7 +776,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         prop("min", num_variadic),
         prop("max", num_variadic),
         prop("hypot", num_variadic),
-        prop("random", num_fn_0),
+        prop("random", math_random_fn),
     ]);
 
     let json_parse = fn_ty(
@@ -1446,12 +1448,35 @@ pub(crate) fn lookup_member_on_type(
     match cloned {
         Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
         Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name),
-        Ty::Number | Ty::NumberLiteral(_) => lookup_number_member(store, prop_name),
+        Ty::RefinedString(sd) => {
+            if prop_name == "length" {
+                return Some(store.refined_number(sd.len));
+            }
+            lookup_string_member(store, prop_name)
+        }
+        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => {
+            lookup_number_member(store, prop_name)
+        }
+        Ty::BigInt | Ty::RefinedBigInt(_) => match prop_name {
+            "toString" => Some(fn_ty(
+                store,
+                vec![opt_param("radix", TypeStore::NUMBER)],
+                TypeStore::STRING,
+            )),
+            "valueOf" => Some(fn_ty(store, vec![], TypeStore::BIGINT)),
+            _ => None,
+        },
+        Ty::Symbol | Ty::RefinedSymbol(_) => match prop_name {
+            "toString" => Some(fn_ty(store, vec![], TypeStore::STRING)),
+            "valueOf" => Some(fn_ty(store, vec![], TypeStore::SYMBOL)),
+            "description" => Some(store.union([TypeStore::STRING, TypeStore::UNDEFINED])),
+            _ => None,
+        },
         Ty::Boolean | Ty::BoolLiteral(_) => lookup_boolean_member(store, prop_name),
         Ty::Array(elem) => lookup_array_member(store, elem, prop_name),
         Ty::Tuple(items) => {
             if prop_name == "length" {
-                return Some(TypeStore::NUMBER);
+                return Some(store.number_lit((items.len() as f64).to_bits()));
             }
             if let Ok(idx) = prop_name.parse::<usize>()
                 && let Some(&item) = items.get(idx)
@@ -1490,7 +1515,7 @@ pub(crate) fn lookup_member_on_type(
             lookup_object_proto_member(store, prop_name)
         }
         Ty::Function(_) | Ty::Overloaded(_) => match prop_name {
-            "length" => Some(TypeStore::NUMBER),
+            "length" => Some(store.refined_number(crate::domain::NumDomain::non_negative_int())),
             "name" => Some(TypeStore::STRING),
             "call" | "apply" | "bind" => Some(fn_rest(
                 store,
@@ -1526,7 +1551,7 @@ fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<TypeId> {
     let num = TypeStore::NUMBER;
     let bool_ = TypeStore::BOOLEAN;
     match name {
-        "length" => Some(num),
+        "length" => Some(store.refined_number(crate::domain::NumDomain::non_negative_int())),
         "toUpperCase" | "toLowerCase" | "trim" | "trimStart" | "trimEnd" | "toString"
         | "valueOf" => Some(fn_ty(store, vec![], str_)),
         "split" => {
@@ -1608,7 +1633,7 @@ fn lookup_array_member(store: &mut TypeStore, elem: TypeId, name: &str) -> Optio
     let void = TypeStore::VOID;
     let arr = store.array(elem);
     match name {
-        "length" => Some(num),
+        "length" => Some(store.refined_number(crate::domain::NumDomain::non_negative_int())),
         "push" | "unshift" => Some(fn_rest(store, vec![], elem, num)),
         "pop" | "shift" => {
             let ret = store.union([elem, TypeStore::UNDEFINED]);
@@ -1812,7 +1837,7 @@ fn lookup_promise_member(store: &mut TypeStore, inner: TypeId, name: &str) -> Op
 fn lookup_map_member(store: &mut TypeStore, k: TypeId, v: TypeId, name: &str) -> Option<TypeId> {
     let map_ty = store.intern(Ty::Map(k, v));
     match name {
-        "size" => Some(TypeStore::NUMBER),
+        "size" => Some(store.refined_number(crate::domain::NumDomain::non_negative_int())),
         "get" => {
             let ret = store.union([v, TypeStore::UNDEFINED]);
             Some(fn_ty(store, vec![param("key", k)], ret))
@@ -1852,7 +1877,7 @@ fn lookup_map_member(store: &mut TypeStore, k: TypeId, v: TypeId, name: &str) ->
 fn lookup_set_member(store: &mut TypeStore, v: TypeId, name: &str) -> Option<TypeId> {
     let set_ty = store.intern(Ty::Set(v));
     match name {
-        "size" => Some(TypeStore::NUMBER),
+        "size" => Some(store.refined_number(crate::domain::NumDomain::non_negative_int())),
         "add" => Some(fn_ty(store, vec![param("value", v)], set_ty)),
         "has" | "delete" => Some(fn_ty(store, vec![param("value", v)], TypeStore::BOOLEAN)),
         "clear" => Some(fn_ty(store, vec![], TypeStore::VOID)),

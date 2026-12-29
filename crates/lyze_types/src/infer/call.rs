@@ -1,6 +1,7 @@
 use lyze_hir::{Expr, ExprId};
 
 use crate::builtins::lookup_member_on_type;
+use crate::domain::{NumDomain, SymbolDomain};
 use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::narrow::NarrowTarget;
@@ -183,6 +184,36 @@ impl<'a> InferCtx<'a> {
             };
         }
 
+        if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+        {
+            let name = self.hir.references[ref_id.0 as usize].name.clone();
+            if &*name == "Symbol" {
+                let id = self.next_symbol_id;
+                self.next_symbol_id = self.next_symbol_id.wrapping_add(1);
+                for &arg in args {
+                    let _ = self.infer_expr(arg, env, None);
+                }
+                return self.store.refined_symbol(SymbolDomain::Unique(id));
+            }
+            if matches!(&*name, "Number" | "parseInt") {
+                if let Some(&arg0) = args.first() {
+                    let arg_ty = self.infer_expr(arg0, env, None);
+                    for &extra in args.iter().skip(1) {
+                        let _ = self.infer_expr(extra, env, None);
+                    }
+                    if let Some(sd) = self.store.as_str_domain(arg_ty) {
+                        return self.store.refined_number(sd.to_number_domain());
+                    }
+                    if let Some(nd) = self.store.as_num_domain(arg_ty) {
+                        return self.store.refined_number(nd);
+                    }
+                    return self.store.refined_number(NumDomain::top_explicit_nan());
+                }
+                return self.store.number_lit(0.0f64.to_bits());
+            }
+        }
+
         let allow_fewer_args = !self.options.strict && self.is_unannotated_user_callee(callee);
         let callee_ty = if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, None);
@@ -256,6 +287,93 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(callee, mty);
             }
             return Some(TypeStore::NUMBER);
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "Symbol"
+            && prop == "for"
+            && let Some(&arg0) = args.first()
+        {
+            let arg_ty = self.infer_expr(arg0, env, None);
+            if let Ty::StringLiteral(key) = self.store.get(arg_ty).clone() {
+                return Some(self.store.refined_symbol(SymbolDomain::Registered(key)));
+            }
+            return Some(TypeStore::SYMBOL);
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "Math"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+        {
+            let mut arg_tys = Vec::with_capacity(args.len());
+            for &arg in args {
+                arg_tys.push(self.infer_expr(arg, env, None));
+            }
+            for (&arg_expr, &at) in args.iter().zip(arg_tys.iter()) {
+                if !self.store.is_assignable(at, TypeStore::NUMBER) {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        arg_expr,
+                        format!(
+                            "Argument of type `{}` is not assignable to parameter of type `number`",
+                            self.store.display(at)
+                        ),
+                        None,
+                    );
+                }
+            }
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let first_nd = arg_tys.first().and_then(|&t| self.store.as_num_domain(t));
+            let res_nd = match (prop, first_nd) {
+                ("floor", Some(nd)) => Some(nd.math_floor()),
+                ("ceil", Some(nd)) => Some(nd.math_ceil()),
+                ("trunc", Some(nd)) => Some(nd.math_trunc()),
+                ("round", Some(nd)) => Some(nd.math_round()),
+                ("abs", Some(nd)) => Some(nd.math_abs()),
+                ("sqrt", Some(nd)) => Some(nd.math_sqrt()),
+                ("min", Some(first)) => {
+                    let mut acc = first;
+                    for &at in arg_tys.iter().skip(1) {
+                        if let Some(nd) = self.store.as_num_domain(at) {
+                            acc = acc.math_min(&nd);
+                        } else {
+                            return Some(TypeStore::NUMBER);
+                        }
+                    }
+                    Some(acc)
+                }
+                ("max", Some(first)) => {
+                    let mut acc = first;
+                    for &at in arg_tys.iter().skip(1) {
+                        if let Some(nd) = self.store.as_num_domain(at) {
+                            acc = acc.math_max(&nd);
+                        } else {
+                            return Some(TypeStore::NUMBER);
+                        }
+                    }
+                    Some(acc)
+                }
+                _ => None,
+            };
+            if let Some(nd) = res_nd {
+                return Some(self.store.refined_number(nd));
+            }
+            if prop == "random" {
+                return Some(self.store.refined_number(NumDomain::unit_open_hi()));
+            }
+            return Some(TypeStore::NUMBER);
+        }
+
+        if matches!(prop, "trim" | "trimStart" | "trimEnd")
+            && let Some(sd) = self.store.as_str_domain(recv_ty)
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let trimmed = sd.trim();
+            return Some(self.store.refined_string(trimmed));
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]

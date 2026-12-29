@@ -4,6 +4,7 @@ use lyze_hir::{
     ArrayItem, AssignOp, AssignTarget, BinaryOp, Expr, ExprId, LogicalOp, ObjectProp, UnaryOp,
 };
 
+use crate::domain::{BigIntDomain, NumDomain, StrDomain};
 use crate::ty::{PropTy, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
@@ -33,18 +34,27 @@ impl<'a> InferCtx<'a> {
             Expr::Bool(b) => self.store.bool_lit(b),
             Expr::Number(bits) => self.store.number_lit(bits),
             Expr::Str(s) => self.store.string_lit(s),
-            Expr::BigInt => TypeStore::BIGINT,
-            Expr::RegExp => self
+            Expr::BigInt(opt) => match opt {
+                Some(v) => self.store.refined_bigint(BigIntDomain::singleton(v)),
+                None => TypeStore::BIGINT,
+            },
+            Expr::RegExp { .. } => self
                 .builtins
                 .ctor_instances
                 .get("RegExp")
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN),
-            Expr::Template(parts) => {
-                for p in parts {
-                    let _ = self.infer_expr(p, env, None);
+            Expr::Template { quasis, exprs } => {
+                let mut acc = StrDomain::from_literal(quasis.first().map_or("", |q| q.as_ref()));
+                for (i, &p) in exprs.iter().enumerate() {
+                    let pt = self.infer_expr(p, env, None);
+                    let part_sd = self.expr_to_str_domain(pt);
+                    acc = acc.concat(&part_sd);
+                    if let Some(q) = quasis.get(i + 1) {
+                        acc = acc.concat(&StrDomain::from_literal(q));
+                    }
                 }
-                TypeStore::STRING
+                self.store.refined_string(acc)
             }
             Expr::Ident { ref_id } => {
                 let r = &self.hir.references[ref_id.0 as usize];
@@ -149,11 +159,25 @@ impl<'a> InferCtx<'a> {
                 self.store.union([t_ty, e_ty])
             }
             Expr::Assign { target, op, value } => self.infer_assign(target, op, value, env),
-            Expr::Update { target } => {
+            Expr::Update { target, is_inc } => {
+                let delta = if is_inc { 1.0 } else { -1.0 };
                 if let Some(b) = target {
-                    self.assign_binding_both(env, b, TypeStore::NUMBER);
+                    let cur = env.get_binding(b);
+                    let next = if let Some(nd) = self.store.as_num_domain(cur) {
+                        self.store
+                            .refined_number(nd.add(&NumDomain::singleton(delta)))
+                    } else if let Some(bd) = self.store.as_bigint_domain(cur) {
+                        let d = if is_inc { 1 } else { -1 };
+                        self.store
+                            .refined_bigint(bd.add(&BigIntDomain::singleton(d)))
+                    } else {
+                        TypeStore::NUMBER
+                    };
+                    self.assign_binding_both(env, b, next);
+                    next
+                } else {
+                    TypeStore::NUMBER
                 }
-                TypeStore::NUMBER
             }
             Expr::Await(inner) => {
                 let t = self.infer_expr(inner, env, None);
@@ -257,25 +281,81 @@ impl<'a> InferCtx<'a> {
         match op {
             UnaryOp::Typeof => TypeStore::STRING,
             UnaryOp::Not | UnaryOp::Delete => TypeStore::BOOLEAN,
-            UnaryOp::Neg => match self.store.get(arg_ty) {
-                Ty::NumberLiteral(bits) => {
-                    let n = -f64::from_bits(*bits);
-                    self.store.number_lit(n.to_bits())
+            UnaryOp::Neg => {
+                if let Some(nd) = self.store.as_num_domain(arg_ty) {
+                    self.store.refined_number(nd.neg())
+                } else if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
+                    self.store.refined_bigint(bd.neg())
+                } else {
+                    TypeStore::NUMBER
                 }
-                _ => TypeStore::NUMBER,
-            },
+            }
             UnaryOp::Plus | UnaryOp::BitNot => TypeStore::NUMBER,
             UnaryOp::Void => TypeStore::UNDEFINED,
         }
     }
 
-    fn infer_add_type(&self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
+    fn expr_to_str_domain(&self, ty: TypeId) -> StrDomain {
+        if let Some(sd) = self.store.as_str_domain(ty) {
+            return sd;
+        }
+        if let Some(nd) = self.store.as_num_domain(ty) {
+            if let Some(bits) = nd.singleton_f64() {
+                let s = crate::domain::num::format_num(f64::from_bits(bits));
+                return StrDomain::from_literal(&s);
+            }
+            return StrDomain::non_empty();
+        }
+        if let Some(bd) = self.store.as_bigint_domain(ty) {
+            if let Some(v) = bd.singleton_value() {
+                return StrDomain::from_literal(&v.to_string());
+            }
+            return StrDomain::non_empty();
+        }
+        match self.store.get(ty) {
+            Ty::BoolLiteral(true) => StrDomain::from_literal("true"),
+            Ty::BoolLiteral(false) => StrDomain::from_literal("false"),
+            Ty::Null => StrDomain::from_literal("null"),
+            Ty::Undefined => StrDomain::from_literal("undefined"),
+            _ => StrDomain::top(),
+        }
+    }
+
+    fn infer_add_type(&mut self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
         if self.is_string_like(l_ty) || self.is_string_like(r_ty) {
+            if (self.is_string_like(l_ty) && self.is_string_like(r_ty))
+                || (matches!(
+                    self.store.get(l_ty),
+                    Ty::StringLiteral(_) | Ty::RefinedString(_)
+                ) && self.store.as_num_domain(r_ty).is_some())
+                || (matches!(
+                    self.store.get(r_ty),
+                    Ty::StringLiteral(_) | Ty::RefinedString(_)
+                ) && self.store.as_num_domain(l_ty).is_some())
+            {
+                let ls = self.expr_to_str_domain(l_ty);
+                let rs = self.expr_to_str_domain(r_ty);
+                return self.store.refined_string(ls.concat(&rs));
+            }
             TypeStore::STRING
         } else if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
-            TypeStore::BIGINT
+            if let (Some(lb), Some(rb)) = (
+                self.store.as_bigint_domain(l_ty),
+                self.store.as_bigint_domain(r_ty),
+            ) {
+                self.store.refined_bigint(lb.add(&rb))
+            } else {
+                TypeStore::BIGINT
+            }
         } else if self.is_number_or_bool_like(l_ty) && self.is_number_or_bool_like(r_ty) {
-            TypeStore::NUMBER
+            if let (Some(ln), Some(rn)) = (
+                self.store.as_num_domain(l_ty),
+                self.store.as_num_domain(r_ty),
+            ) {
+                self.store.refined_number(ln.add(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
         } else if self.store.is_gradual(l_ty) || self.store.is_gradual(r_ty) {
             TypeStore::ANY
         } else {
@@ -295,17 +375,91 @@ impl<'a> InferCtx<'a> {
         let r_ty = self.infer_expr(right, env, None);
         match op {
             BinaryOp::Add => self.infer_add_type(l_ty, r_ty),
-            BinaryOp::Sub
-            | BinaryOp::Mul
-            | BinaryOp::Div
-            | BinaryOp::Mod
-            | BinaryOp::Pow
-            | BinaryOp::BitAnd
-            | BinaryOp::BitOr
-            | BinaryOp::BitXor
-            | BinaryOp::Shl
-            | BinaryOp::Shr
-            | BinaryOp::Ushr => TypeStore::NUMBER,
+            BinaryOp::Sub => {
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.sub(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.sub(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Mul => {
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.mul(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.mul(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Div => {
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.div(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.div(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Mod => {
+                if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.rem(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Pow => {
+                if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.pow(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::BitOr => {
+                if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                    || matches!(self.store.get(l_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                {
+                    self.store.refined_number(NumDomain::int32())
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Ushr => {
+                if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                {
+                    self.store.refined_number(NumDomain::uint32())
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
+                TypeStore::NUMBER
+            }
             BinaryOp::StrictEq | BinaryOp::StrictNeq => {
                 self.check_typeof_typo(expr_id, left, right);
                 if self.store.is_disjoint(l_ty, r_ty) {
@@ -373,7 +527,7 @@ impl<'a> InferCtx<'a> {
 
     fn is_string_like(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
-            Ty::String | Ty::StringLiteral(_) => true,
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => true,
             Ty::Union(members) => {
                 !members.is_empty() && members.iter().all(|&m| self.is_string_like(m))
             }
@@ -383,7 +537,7 @@ impl<'a> InferCtx<'a> {
 
     fn is_bigint_like(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
-            Ty::BigInt => true,
+            Ty::BigInt | Ty::RefinedBigInt(_) => true,
             Ty::Union(members) => {
                 !members.is_empty() && members.iter().all(|&m| self.is_bigint_like(m))
             }
@@ -393,7 +547,11 @@ impl<'a> InferCtx<'a> {
 
     fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
-            Ty::Number | Ty::NumberLiteral(_) | Ty::Boolean | Ty::BoolLiteral(_) => true,
+            Ty::Number
+            | Ty::NumberLiteral(_)
+            | Ty::RefinedNumber(_)
+            | Ty::Boolean
+            | Ty::BoolLiteral(_) => true,
             Ty::Union(members) => {
                 !members.is_empty() && members.iter().all(|&m| self.is_number_or_bool_like(m))
             }

@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
+use crate::domain::{BigIntDomain, NanState, NumDomain, StrDomain, SymbolDomain};
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
 
@@ -61,6 +63,10 @@ pub enum Ty {
     NumberLiteral(u64),
     StringLiteral(Box<str>),
     BoolLiteral(bool),
+    RefinedNumber(NumDomain),
+    RefinedString(StrDomain),
+    RefinedBigInt(BigIntDomain),
+    RefinedSymbol(SymbolDomain),
     Union(Vec<TypeId>),
     Object(ObjectTy),
     Function(FnSig),
@@ -120,6 +126,10 @@ pub enum ExportedTy {
     NumberLiteral(u64),
     StringLiteral(Box<str>),
     BoolLiteral(bool),
+    RefinedNumber(NumDomain),
+    RefinedString(StrDomain),
+    RefinedBigInt(BigIntDomain),
+    RefinedSymbol(SymbolDomain),
     Union(Vec<ExportedTy>),
     Object(ExportedObjectTy),
     Function(ExportedFnSig),
@@ -316,6 +326,79 @@ impl TypeStore {
         self.intern(Ty::BoolLiteral(b))
     }
 
+    pub fn refined_number(&mut self, mut d: NumDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if let Some(bits) = d.singleton_f64() {
+            return self.number_lit(bits);
+        }
+        if d.is_top() {
+            return Self::NUMBER;
+        }
+        self.intern(Ty::RefinedNumber(d))
+    }
+
+    pub fn refined_string(&mut self, mut d: StrDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if let Some(s) = d.singleton_str() {
+            let owned: Box<str> = s.into();
+            return self.string_lit(owned);
+        }
+        if d.is_top() {
+            return Self::STRING;
+        }
+        self.intern(Ty::RefinedString(d))
+    }
+
+    pub fn refined_bigint(&mut self, mut d: BigIntDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if d.is_top() {
+            return Self::BIGINT;
+        }
+        self.intern(Ty::RefinedBigInt(d))
+    }
+
+    pub fn refined_symbol(&mut self, d: SymbolDomain) -> TypeId {
+        if d.is_top() {
+            return Self::SYMBOL;
+        }
+        self.intern(Ty::RefinedSymbol(d))
+    }
+
+    pub fn as_num_domain(&self, id: TypeId) -> Option<NumDomain> {
+        match self.get(id) {
+            Ty::Number => Some(NumDomain::top()),
+            Ty::NumberLiteral(bits) => Some(NumDomain::singleton(f64::from_bits(*bits))),
+            Ty::RefinedNumber(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn as_str_domain(&self, id: TypeId) -> Option<StrDomain> {
+        match self.get(id) {
+            Ty::String => Some(StrDomain::top()),
+            Ty::StringLiteral(s) => Some(StrDomain::from_literal(s)),
+            Ty::RefinedString(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn as_bigint_domain(&self, id: TypeId) -> Option<BigIntDomain> {
+        match self.get(id) {
+            Ty::BigInt => Some(BigIntDomain::top()),
+            Ty::RefinedBigInt(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
     pub fn union(&mut self, items: impl IntoIterator<Item = TypeId>) -> TypeId {
         let mut flat = Vec::new();
         for item in items {
@@ -337,7 +420,19 @@ impl TypeStore {
 
         let has_number = flat.contains(&Self::NUMBER);
         let has_string = flat.contains(&Self::STRING);
+        let has_bigint = flat.contains(&Self::BIGINT);
+        let has_symbol = flat.contains(&Self::SYMBOL);
         let has_boolean = flat.contains(&Self::BOOLEAN);
+        let has_refined_num = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::RefinedNumber(_)));
+        let has_refined_str = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::RefinedString(_)));
+        let bigint_refined_count = flat
+            .iter()
+            .filter(|&&t| matches!(self.get(t), Ty::RefinedBigInt(_)))
+            .count();
         let has_true = flat
             .iter()
             .any(|&t| matches!(self.get(t), Ty::BoolLiteral(true)));
@@ -346,18 +441,79 @@ impl TypeStore {
             .any(|&t| matches!(self.get(t), Ty::BoolLiteral(false)));
         let merge_bools = has_boolean || (has_true && has_false);
 
+        let mut merged_num: Option<NumDomain> = None;
+        let mut merged_str: Option<StrDomain> = None;
+        let mut merged_bigint: Option<BigIntDomain> = None;
+
         let mut reduced = Vec::with_capacity(flat.len());
         for id in flat {
-            match self.get(id) {
+            match self.get(id).clone() {
                 Ty::Never => continue,
-                Ty::NumberLiteral(_) if has_number => continue,
-                Ty::StringLiteral(_) if has_string => continue,
+                Ty::NumberLiteral(_) | Ty::RefinedNumber(_) if has_number => continue,
+                Ty::NumberLiteral(bits) if has_refined_num => {
+                    let nd = NumDomain::singleton(f64::from_bits(bits));
+                    merged_num = Some(match merged_num {
+                        Some(acc) => acc.union(&nd),
+                        None => nd,
+                    });
+                    continue;
+                }
+                Ty::RefinedNumber(nd) if has_refined_num => {
+                    merged_num = Some(match merged_num {
+                        Some(acc) => acc.union(&nd),
+                        None => nd,
+                    });
+                    continue;
+                }
+                Ty::StringLiteral(_) | Ty::RefinedString(_) if has_string => continue,
+                Ty::StringLiteral(s) if has_refined_str => {
+                    let sd = StrDomain::from_literal(&s);
+                    merged_str = Some(match merged_str {
+                        Some(acc) => acc.union(&sd),
+                        None => sd,
+                    });
+                    continue;
+                }
+                Ty::RefinedString(sd) if has_refined_str => {
+                    merged_str = Some(match merged_str {
+                        Some(acc) => acc.union(&sd),
+                        None => sd,
+                    });
+                    continue;
+                }
+                Ty::RefinedBigInt(_) if has_bigint => continue,
+                Ty::RefinedBigInt(bd) if bigint_refined_count >= 2 => {
+                    merged_bigint = Some(match merged_bigint {
+                        Some(acc) => acc.union(&bd),
+                        None => bd,
+                    });
+                    continue;
+                }
+                Ty::RefinedSymbol(_) if has_symbol => continue,
                 Ty::BoolLiteral(_) if merge_bools => continue,
                 _ => {
                     if !reduced.contains(&id) {
                         reduced.push(id);
                     }
                 }
+            }
+        }
+        if let Some(nd) = merged_num {
+            let id = self.refined_number(nd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
+            }
+        }
+        if let Some(sd) = merged_str {
+            let id = self.refined_string(sd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
+            }
+        }
+        if let Some(bd) = merged_bigint {
+            let id = self.refined_bigint(bd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
             }
         }
         if merge_bools && !has_boolean {
@@ -388,18 +544,24 @@ impl TypeStore {
 
     pub fn widen_literal(&self, id: TypeId) -> TypeId {
         match self.get(id) {
-            Ty::NumberLiteral(_) => Self::NUMBER,
-            Ty::StringLiteral(_) => Self::STRING,
+            Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => Self::NUMBER,
+            Ty::StringLiteral(_) | Ty::RefinedString(_) => Self::STRING,
             Ty::BoolLiteral(_) => Self::BOOLEAN,
+            Ty::RefinedBigInt(_) => Self::BIGINT,
+            Ty::RefinedSymbol(_) => Self::SYMBOL,
             _ => id,
         }
     }
 
     pub fn widen_union_literals(&mut self, id: TypeId) -> TypeId {
         match self.get(id).clone() {
-            Ty::NumberLiteral(_) | Ty::StringLiteral(_) | Ty::BoolLiteral(_) => {
-                self.widen_literal(id)
-            }
+            Ty::NumberLiteral(_)
+            | Ty::StringLiteral(_)
+            | Ty::BoolLiteral(_)
+            | Ty::RefinedNumber(_)
+            | Ty::RefinedString(_)
+            | Ty::RefinedBigInt(_)
+            | Ty::RefinedSymbol(_) => self.widen_literal(id),
             Ty::Union(members) => {
                 let widened: Vec<TypeId> =
                     members.into_iter().map(|m| self.widen_literal(m)).collect();
@@ -524,6 +686,18 @@ impl TypeStore {
             {
                 Self::NEVER
             }
+            Ty::RefinedNumber(nd) => {
+                let kept = nd.keep_truthy();
+                self.refined_number(kept)
+            }
+            Ty::RefinedString(sd) => {
+                let kept = sd.keep_truthy();
+                self.refined_string(kept)
+            }
+            Ty::RefinedBigInt(bd) => {
+                let kept = bd.exclude_singleton(0);
+                self.refined_bigint(kept)
+            }
             Ty::Boolean => self.bool_lit(true),
             Ty::Union(members) => {
                 let kept: Vec<TypeId> = members.into_iter().map(|m| self.keep_truthy(m)).collect();
@@ -546,10 +720,32 @@ impl TypeStore {
                 }
             }
             Ty::String => self.string_lit(""),
+            Ty::RefinedString(sd) => {
+                if sd.len.contains_finite(0.0) {
+                    self.string_lit("")
+                } else {
+                    Self::NEVER
+                }
+            }
             Ty::NumberLiteral(bits) => {
                 let n = f64::from_bits(bits);
                 if n == 0.0 || n.is_nan() {
                     id
+                } else {
+                    Self::NEVER
+                }
+            }
+            Ty::RefinedNumber(nd) => {
+                let kept = nd.keep_falsy();
+                if kept.is_bottom() {
+                    Self::NEVER
+                } else {
+                    self.refined_number(kept)
+                }
+            }
+            Ty::RefinedBigInt(bd) => {
+                if bd.contains(0) {
+                    self.refined_bigint(BigIntDomain::singleton(0))
                 } else {
                     Self::NEVER
                 }
@@ -601,7 +797,27 @@ impl TypeStore {
 
         match (s, d) {
             (Ty::NumberLiteral(_), Ty::Number) => true,
+            (Ty::RefinedNumber(_), Ty::Number) => true,
+            (Ty::Number, Ty::RefinedNumber(d)) => NumDomain::top().is_subset(d),
+            (Ty::NumberLiteral(bits), Ty::RefinedNumber(d)) => {
+                NumDomain::singleton(f64::from_bits(*bits)).is_subset(d)
+            }
+            (Ty::RefinedNumber(d), Ty::NumberLiteral(bits)) => {
+                d.nan == NanState::Absent && d.singleton_f64() == Some(*bits)
+            }
+            (Ty::RefinedNumber(a), Ty::RefinedNumber(b)) => a.is_subset(b),
             (Ty::StringLiteral(_), Ty::String) => true,
+            (Ty::RefinedString(_), Ty::String) => true,
+            (Ty::String, Ty::RefinedString(d)) => d.is_top(),
+            (Ty::StringLiteral(s), Ty::RefinedString(d)) => StrDomain::from_literal(s).is_subset(d),
+            (Ty::RefinedString(d), Ty::StringLiteral(s)) => d.singleton_str() == Some(s.as_ref()),
+            (Ty::RefinedString(a), Ty::RefinedString(b)) => a.is_subset(b),
+            (Ty::RefinedBigInt(_), Ty::BigInt) => true,
+            (Ty::BigInt, Ty::RefinedBigInt(d)) => d.is_top(),
+            (Ty::RefinedBigInt(a), Ty::RefinedBigInt(b)) => a.is_subset(b),
+            (Ty::RefinedSymbol(_), Ty::Symbol) => true,
+            (Ty::Symbol, Ty::RefinedSymbol(d)) => d.is_top(),
+            (Ty::RefinedSymbol(a), Ty::RefinedSymbol(b)) => a.is_subset(b),
             (Ty::BoolLiteral(_), Ty::Boolean) => true,
             (Ty::Undefined, Ty::Void) => true,
             (Ty::Array(se), Ty::Array(de)) => self.is_assignable_inner(*se, *de, depth + 1),
@@ -730,7 +946,23 @@ impl TypeStore {
 
         match (ta, tb) {
             (Ty::NumberLiteral(x), Ty::NumberLiteral(y)) => x != y,
+            (Ty::RefinedNumber(x), Ty::RefinedNumber(y)) => x.is_disjoint(y),
+            (Ty::RefinedNumber(x), Ty::NumberLiteral(y))
+            | (Ty::NumberLiteral(y), Ty::RefinedNumber(x)) => {
+                x.is_disjoint(&NumDomain::singleton(f64::from_bits(*y)))
+            }
+            (Ty::RefinedNumber(_), Ty::Number) | (Ty::Number, Ty::RefinedNumber(_)) => false,
             (Ty::StringLiteral(x), Ty::StringLiteral(y)) => x != y,
+            (Ty::RefinedString(x), Ty::RefinedString(y)) => x.is_disjoint(y),
+            (Ty::RefinedString(x), Ty::StringLiteral(y))
+            | (Ty::StringLiteral(y), Ty::RefinedString(x)) => {
+                x.is_disjoint(&StrDomain::from_literal(y))
+            }
+            (Ty::RefinedString(_), Ty::String) | (Ty::String, Ty::RefinedString(_)) => false,
+            (Ty::RefinedBigInt(x), Ty::RefinedBigInt(y)) => x.is_disjoint(y),
+            (Ty::RefinedBigInt(_), Ty::BigInt) | (Ty::BigInt, Ty::RefinedBigInt(_)) => false,
+            (Ty::RefinedSymbol(x), Ty::RefinedSymbol(y)) => x.is_disjoint(y),
+            (Ty::RefinedSymbol(_), Ty::Symbol) | (Ty::Symbol, Ty::RefinedSymbol(_)) => false,
             (Ty::BoolLiteral(x), Ty::BoolLiteral(y)) => x != y,
             (Ty::Number, Ty::NumberLiteral(_))
             | (Ty::NumberLiteral(_), Ty::Number)
@@ -808,6 +1040,10 @@ impl TypeStore {
                     "false".to_string()
                 }
             }
+            Ty::RefinedNumber(nd) => nd.display(false),
+            Ty::RefinedString(sd) => sd.display(),
+            Ty::RefinedBigInt(bd) => bd.display(),
+            Ty::RefinedSymbol(sd) => sd.display(),
             Ty::Union(members) => {
                 let mut ordered: Vec<TypeId> = members.clone();
                 ordered.sort_by_key(|&m| match self.get(m) {
@@ -973,6 +1209,10 @@ fn export_ty_inner(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
         Ty::NumberLiteral(bits) => ExportedTy::NumberLiteral(*bits),
         Ty::StringLiteral(s) => ExportedTy::StringLiteral(s.clone()),
         Ty::BoolLiteral(b) => ExportedTy::BoolLiteral(*b),
+        Ty::RefinedNumber(nd) => ExportedTy::RefinedNumber(nd.clone()),
+        Ty::RefinedString(sd) => ExportedTy::RefinedString(sd.clone()),
+        Ty::RefinedBigInt(bd) => ExportedTy::RefinedBigInt(bd.clone()),
+        Ty::RefinedSymbol(sd) => ExportedTy::RefinedSymbol(sd.clone()),
         Ty::Union(members) => ExportedTy::Union(
             members
                 .iter()
@@ -1061,6 +1301,10 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
         ExportedTy::NumberLiteral(bits) => store.number_lit(*bits),
         ExportedTy::StringLiteral(s) => store.string_lit(s.clone()),
         ExportedTy::BoolLiteral(b) => store.bool_lit(*b),
+        ExportedTy::RefinedNumber(nd) => store.refined_number(nd.clone()),
+        ExportedTy::RefinedString(sd) => store.refined_string(sd.clone()),
+        ExportedTy::RefinedBigInt(bd) => store.refined_bigint(bd.clone()),
+        ExportedTy::RefinedSymbol(sd) => store.refined_symbol(sd.clone()),
         ExportedTy::Union(members) => {
             let ids: Vec<TypeId> = members.iter().map(|m| import_ty(store, m)).collect();
             store.union(ids)

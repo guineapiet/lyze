@@ -400,13 +400,19 @@ impl<'a> InferCtx<'a> {
         let saved_suppress = self.suppress_diagnostics;
 
         self.suppress_diagnostics = true;
-        self.loop_break_envs.push(Vec::new());
-        let _ = self.infer_expr(test, &mut loop_env, None);
-        let mut body_env = loop_env.clone();
-        self.apply_condition_narrowing(test, true, &mut body_env);
-        self.infer_stmt(body, &mut body_env);
-        let _ = self.loop_break_envs.pop();
-        loop_env = self.join_loop_backedge(&loop_env, &body_env);
+        for _ in 0..3 {
+            self.loop_break_envs.push(Vec::new());
+            let _ = self.infer_expr(test, &mut loop_env, None);
+            let mut body_env = loop_env.clone();
+            self.apply_condition_narrowing(test, true, &mut body_env);
+            self.infer_stmt(body, &mut body_env);
+            let _ = self.loop_break_envs.pop();
+            let next_env = self.join_loop_backedge(&loop_env, &body_env);
+            if next_env.bindings == loop_env.bindings {
+                break;
+            }
+            loop_env = next_env;
+        }
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
@@ -473,20 +479,26 @@ impl<'a> InferCtx<'a> {
         let saved_suppress = self.suppress_diagnostics;
 
         self.suppress_diagnostics = true;
-        self.loop_break_envs.push(Vec::new());
-        if let Some(t) = test {
-            let _ = self.infer_expr(t, &mut loop_env, None);
+        for _ in 0..3 {
+            self.loop_break_envs.push(Vec::new());
+            if let Some(t) = test {
+                let _ = self.infer_expr(t, &mut loop_env, None);
+            }
+            let mut body_env = loop_env.clone();
+            if let Some(t) = test {
+                self.apply_condition_narrowing(t, true, &mut body_env);
+            }
+            self.infer_stmt(body, &mut body_env);
+            if let Some(u) = update {
+                let _ = self.infer_expr(u, &mut body_env, None);
+            }
+            let _ = self.loop_break_envs.pop();
+            let next_env = self.join_loop_backedge(&loop_env, &body_env);
+            if next_env.bindings == loop_env.bindings {
+                break;
+            }
+            loop_env = next_env;
         }
-        let mut body_env = loop_env.clone();
-        if let Some(t) = test {
-            self.apply_condition_narrowing(t, true, &mut body_env);
-        }
-        self.infer_stmt(body, &mut body_env);
-        if let Some(u) = update {
-            let _ = self.infer_expr(u, &mut body_env, None);
-        }
-        let _ = self.loop_break_envs.pop();
-        loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
