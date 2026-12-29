@@ -97,7 +97,7 @@ dependencies = [
  "addr2line",
  "cfg-if",
  "libc",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "object",
  "rustc-demangle",
  "windows-link 0.2.1",
@@ -799,6 +799,7 @@ dependencies = [
  "lyze_db",
  "lyze_hir",
  "lyze_resolve",
+ "lyze_stdlib",
  "lyze_types",
  "salsa",
 ]
@@ -849,6 +850,7 @@ dependencies = [
  "lyze_db",
  "lyze_hir",
  "lyze_resolve",
+ "lyze_stdlib",
  "lyze_types",
 ]
 
@@ -881,6 +883,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyze_stdlib"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+]
+
+[[package]]
 name = "lyze_syntax"
 version = "0.1.0"
 dependencies = [
@@ -910,6 +923,7 @@ version = "0.1.0"
 dependencies = [
  "lyze_db",
  "lyze_hir",
+ "lyze_stdlib",
 ]
 
 [[package]]
@@ -946,6 +960,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
 ]
 
 [[package]]

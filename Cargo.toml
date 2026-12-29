@@ -17,6 +17,7 @@ lyze_types = { path = "crates/lyze_types" }
 lyze_check = { path = "crates/lyze_check" }
 lyze_ide = { path = "crates/lyze_ide" }
 lyze_server = { path = "crates/lyze_server" }
+lyze_stdlib = { path = "crates/lyze_stdlib" }
 
 # Incremental engine & text positions
 salsa = "0.29.0"
@@ -37,6 +38,7 @@ oxc_span = "0.165.1"
 oxc_resolver = "11.25.1"
 url = "2.5.9"
 html5gum = "0.9.2"
+miniz_oxide = "0.8.9"
 
 # CLI & diagnostics
 clap = { version = "4.6.10", features = ["derive"] }

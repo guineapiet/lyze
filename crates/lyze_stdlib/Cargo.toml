@@ -1,0 +1,23 @@
+[package]
+name = "lyze_stdlib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+oxc_allocator = { workspace = true, optional = true }
+oxc_ast = { workspace = true, optional = true }
+oxc_parser = { workspace = true, optional = true }
+oxc_span = { workspace = true, optional = true }
+
+[features]
+default = []
+gen = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_parser", "dep:oxc_span"]
+
+[[bin]]
+name = "gen_stdlib"
+required-features = ["gen"]
+
+[lints]
+workspace = true
