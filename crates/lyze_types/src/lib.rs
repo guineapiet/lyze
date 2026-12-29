@@ -1,6 +1,7 @@
 mod builtins;
 mod domain;
 mod infer;
+mod summary;
 mod ty;
 mod type_expr;
 
@@ -12,6 +13,13 @@ pub use crate::domain::{
 };
 pub use crate::infer::{
     InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
+};
+pub use crate::summary::{
+    BddArena, BddNode, CallEvalResult, CallThrowInfo, CallbackTemporal, CompiledSummary, ErrShape,
+    EscapeKind, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, ParamContract, ParamMutation,
+    SymBinOp, SymId, SymNode, SymUnaryOp, ThrowKind, ThrowState, Truth3, compile_fn_summary,
+    eval_fn_summary, eval_guard, eval_inline_add_throw, eval_inline_bigint_op_throw,
+    eval_inline_template_throw,
 };
 pub use crate::ty::{
     DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy,
@@ -596,5 +604,106 @@ mod tests {
             InferOptions::default(),
         );
         assert_eq!(binding_display(&hir_sym, &res_sym, "done"), "\"ready\"");
+    }
+
+    #[test]
+    fn slice3_polymorphic_add_and_divide_and_throws() {
+        let (hir_add, res_add) = infer_js(
+            "const add = (a, b) => a + b;\nconst a1 = add(Math.random(), 5);\nconst a2 = add('id_', 42);\nconst a3 = add(10n, 1);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_add, &res_add, "a1"), "number ([5, 6))");
+        assert_eq!(binding_display(&hir_add, &res_add, "a2"), "\"id_42\"");
+        assert_eq!(diag_codes(&res_add), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (hir_div, res_div) = infer_js(
+            "function divide(a, b) {\n  console.debug('div', a, b);\n  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('nums');\n  if (b === 0) throw new RangeError('b cannot be 0');\n  return a / b;\n}\nconst ok = divide(10, 2);\nconst badZero = divide(10, 0);\nconst badType = divide('x', 2);\nfunction use(width) {\n  if (typeof width !== 'number') return 0;\n  return divide(10, width);\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_div, &res_div, "ok"), "5");
+        assert_eq!(
+            diag_codes(&res_div),
+            vec![TypeDiagCode::AlwaysThrows, TypeDiagCode::AlwaysThrows]
+        );
+        assert!(res_div.diagnostics[0].message.contains("RangeError"));
+        assert!(res_div.diagnostics[0].message.contains("b cannot be 0"));
+        assert!(res_div.diagnostics[1].message.contains("TypeError"));
+
+        let call_throws_vals: Vec<&CallThrowInfo> = res_div.call_throws.values().collect();
+        assert!(
+            call_throws_vals
+                .iter()
+                .any(|c| matches!(c, CallThrowInfo::Never))
+        );
+        assert!(call_throws_vals.iter().any(
+            |c| matches!(c, CallThrowInfo::May(errs) if errs.iter().any(|e| &**e == "RangeError"))
+        ));
+
+        let (hir_scale, res_scale) = infer_js(
+            "function scale(b) {\n  if (b > 10 || b < 0) throw new RangeError('range');\n  return b * 10;\n}\nconst s1 = scale(Math.random());\nconst s2 = scale(15);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            binding_display(&hir_scale, &res_scale, "s1"),
+            "number ([0, 10))"
+        );
+        assert_eq!(diag_codes(&res_scale), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (hir_clamp, res_clamp) = infer_js(
+            "function clamp(x, lo, hi) {\n  if (lo > hi) throw new RangeError('bad bounds');\n  if (x < lo) return lo;\n  if (x > hi) return hi;\n  return x;\n}\nconst c1 = clamp(10, 0, 100);\nconst c2 = clamp(10, 100, 0);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_clamp, &res_clamp, "c1"), "10");
+        assert_eq!(diag_codes(&res_clamp), vec![TypeDiagCode::AlwaysThrows]);
+    }
+
+    #[test]
+    fn slice3_inline_throws_assert_predicate_try_catch_and_fail() {
+        let (_, res_bi) = infer_js(
+            "const a = 10n + 1;\nconst b = 10n / 0n;\nconst c = 10n % 0n;\nconst d = 10n ** -1n;\nconst s = Symbol('k');\nconst t = `${s}`;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_bi).len(), 5);
+        assert!(
+            diag_codes(&res_bi)
+                .iter()
+                .all(|&c| c == TypeDiagCode::AlwaysThrows)
+        );
+
+        let (hir_pred, res_pred) = infer_js(
+            "function isStr(x) {\n  return typeof x === 'string';\n}\nfunction usePred(v) {\n  if (isStr(v)) {\n    const len = v.length;\n    return len;\n  }\n  return 0;\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            binding_display(&hir_pred, &res_pred, "len"),
+            "number (>= 0, int)"
+        );
+        assert!(res_pred.diagnostics.is_empty());
+
+        let (hir_fail, res_fail) = infer_js(
+            "function fail(msg) {\n  throw new Error(msg);\n}\nfunction requirePort(cfg) {\n  return cfg.port ?? fail('missing');\n}\nconst p1 = requirePort({ port: 8080 });\nconst p2 = requirePort({});\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_fail, &res_fail, "p1"), "number");
+        assert!(
+            res_fail
+                .call_throws
+                .values()
+                .any(|c| matches!(c, CallThrowInfo::Never))
+        );
+        assert!(
+            res_fail
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::AlwaysThrows)
+        );
+
+        let (hir_try, res_try) = infer_js(
+            "function safe(a, b) {\n  try {\n    if (b === 0) throw new RangeError('zero');\n    if (typeof a !== 'number') throw new TypeError('num');\n    return a / b;\n  } catch (e) {\n    const caught = e;\n    if (e instanceof RangeError) return 0;\n    throw e;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        let caught_disp = binding_display(&hir_try, &res_try, "caught");
+        assert!(caught_disp.contains("RangeError"), "got {caught_disp}");
+        assert!(caught_disp.contains("TypeError"), "got {caught_disp}");
     }
 }

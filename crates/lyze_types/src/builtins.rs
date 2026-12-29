@@ -49,19 +49,11 @@ fn opt_prop(name: &str, ty: TypeId) -> PropTy {
 }
 
 fn fn_ty(store: &mut TypeStore, params: Vec<ParamTy>, ret: TypeId) -> TypeId {
-    store.intern(Ty::Function(FnSig {
-        params,
-        rest_param: None,
-        ret,
-    }))
+    store.intern(Ty::Function(FnSig::simple(params, None, ret)))
 }
 
 fn fn_rest(store: &mut TypeStore, params: Vec<ParamTy>, rest: TypeId, ret: TypeId) -> TypeId {
-    store.intern(Ty::Function(FnSig {
-        params,
-        rest_param: Some(rest),
-        ret,
-    }))
+    store.intern(Ty::Function(FnSig::simple(params, Some(rest), ret)))
 }
 
 fn add_ctor(
@@ -119,6 +111,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let nom_range_error = store.new_nominal("RangeError", Some(nom_error));
     let nom_ref_error = store.new_nominal("ReferenceError", Some(nom_error));
     let nom_syntax_error = store.new_nominal("SyntaxError", Some(nom_error));
+    let nom_uri_error = store.new_nominal("URIError", Some(nom_error));
 
     let make_error = |store: &mut TypeStore, nom: NominalId| {
         let ty = store.object_full(
@@ -138,6 +131,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let range_error_ty = make_error(store, nom_range_error);
     let ref_error_ty = make_error(store, nom_ref_error);
     let syntax_error_ty = make_error(store, nom_syntax_error);
+    let uri_error_ty = make_error(store, nom_uri_error);
 
     let nom_date = store.new_nominal("Date", None);
     let date_ty = store.object_full(
@@ -261,49 +255,49 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let mut ael_sigs = Vec::new();
     for ev_name in ["click", "mousedown", "mousemove"] {
         let lit = store.string_lit(ev_name);
-        ael_sigs.push(FnSig {
-            params: vec![
+        ael_sigs.push(FnSig::simple(
+            vec![
                 param("type", lit),
                 param("listener", mouse_listener_cb),
                 opt_param("options", unknown),
             ],
-            rest_param: None,
-            ret: void,
-        });
+            None,
+            void,
+        ));
     }
     for ev_name in ["keydown", "keyup"] {
         let lit = store.string_lit(ev_name);
-        ael_sigs.push(FnSig {
-            params: vec![
+        ael_sigs.push(FnSig::simple(
+            vec![
                 param("type", lit),
                 param("listener", key_listener_cb),
                 opt_param("options", unknown),
             ],
-            rest_param: None,
-            ret: void,
-        });
+            None,
+            void,
+        ));
     }
     {
         let lit = store.string_lit("input");
-        ael_sigs.push(FnSig {
-            params: vec![
+        ael_sigs.push(FnSig::simple(
+            vec![
                 param("type", lit),
                 param("listener", input_listener_cb),
                 opt_param("options", unknown),
             ],
-            rest_param: None,
-            ret: void,
-        });
+            None,
+            void,
+        ));
     }
-    ael_sigs.push(FnSig {
-        params: vec![
+    ael_sigs.push(FnSig::simple(
+        vec![
             param("type", str_),
             param("listener", listener_cb),
             opt_param("options", unknown),
         ],
-        rest_param: None,
-        ret: void,
-    });
+        None,
+        void,
+    ));
     let add_event_listener = store.intern(Ty::Overloaded(ael_sigs));
     let dispatch_event = fn_ty(store, vec![param("event", event_ty)], bool_);
 
@@ -545,30 +539,22 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     for (tag, ty) in tag_map {
         let lit = store.string_lit(tag);
         let nullable = store.union([ty, null]);
-        qs_sigs.push(FnSig {
-            params: vec![param("selector", lit)],
-            rest_param: None,
-            ret: nullable,
-        });
-        ce_sigs.push(FnSig {
-            params: vec![param("tagName", lit)],
-            rest_param: None,
-            ret: ty,
-        });
+        qs_sigs.push(FnSig::simple(vec![param("selector", lit)], None, nullable));
+        ce_sigs.push(FnSig::simple(vec![param("tagName", lit)], None, ty));
     }
     let elem_or_null = store.union([element_ty, null]);
     let html_elem_or_null = store.union([html_element_ty, null]);
     let elem_arr = store.array(element_ty);
-    qs_sigs.push(FnSig {
-        params: vec![param("selector", str_)],
-        rest_param: None,
-        ret: html_elem_or_null,
-    });
-    ce_sigs.push(FnSig {
-        params: vec![param("tagName", str_)],
-        rest_param: None,
-        ret: html_element_ty,
-    });
+    qs_sigs.push(FnSig::simple(
+        vec![param("selector", str_)],
+        None,
+        html_elem_or_null,
+    ));
+    ce_sigs.push(FnSig::simple(
+        vec![param("tagName", str_)],
+        None,
+        html_element_ty,
+    ));
     let query_selector_ty = store.intern(Ty::Overloaded(qs_sigs));
     let create_element_ty = store.intern(Ty::Overloaded(ce_sigs));
     let query_selector_all_ty = fn_ty(store, vec![param("selector", str_)], elem_arr);
@@ -933,6 +919,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let range_err_ctor = fn_ty(store, vec![opt_param("message", str_)], range_error_ty);
     let ref_err_ctor = fn_ty(store, vec![opt_param("message", str_)], ref_error_ty);
     let syn_err_ctor = fn_ty(store, vec![opt_param("message", str_)], syntax_error_ty);
+    let uri_err_ctor = fn_ty(store, vec![opt_param("message", str_)], uri_error_ty);
     let date_ctor = fn_rest(store, vec![], unknown, date_ty);
     let regexp_ctor = fn_ty(
         store,
@@ -1010,6 +997,13 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         "SyntaxError",
         syn_err_ctor,
         syntax_error_ty,
+    );
+    add_ctor(
+        &mut globals,
+        &mut ctor_instances,
+        "URIError",
+        uri_err_ctor,
+        uri_error_ty,
     );
     add_ctor(
         &mut globals,

@@ -104,7 +104,7 @@ export const answer = double(21);
 
 ```js path=src/entry.js
 import { answer } from "./helper.js";
-export const result = answer; // revealed: number
+export const result = answer; // revealed: 42
 ```
 
 ```html path=transitive.html

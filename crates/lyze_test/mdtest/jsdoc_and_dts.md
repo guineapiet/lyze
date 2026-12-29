@@ -130,7 +130,7 @@ function add(a, b) {
   return a + b;
 }
 
-export const sum = add(1, 2); // revealed: number
+export const sum = add(1, 2); // revealed: 3
 
 /**
  * @param {number | string} a

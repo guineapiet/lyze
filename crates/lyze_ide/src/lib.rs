@@ -11,8 +11,8 @@ use lyze_hir::{
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
 use lyze_types::{
-    EnvKind, FnSig, InferOptions, Ty, TypeId, TypeStore, builtin_globals, infer_unit,
-    list_properties,
+    CallThrowInfo, EnvKind, FnSig, InferOptions, Ty, TypeId, TypeStore, builtin_globals,
+    infer_unit, list_properties,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -513,6 +513,28 @@ fn format_importmap_target(db: &dyn Db, html_file: SourceFile, raw_val: &str) ->
     }
 }
 
+fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
+    let Ty::Function(sig) = store.get(ty) else {
+        return None;
+    };
+    if sig.throws.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = sig
+        .throws
+        .iter()
+        .map(|&t| {
+            if let Ty::Object(obj) = store.get(t)
+                && let Some(nom) = obj.nominal
+            {
+                return store.nominal_name(nom).to_string();
+            }
+            store.display(t)
+        })
+        .collect();
+    Some(format!("// may throw: {}", names.join(" | ")))
+}
+
 fn format_binding_hover(
     store: &TypeStore,
     binding_kind: BindingKind,
@@ -523,20 +545,26 @@ fn format_binding_hover(
     let kind = binding_kind_label(binding_kind);
     let flow_display = store.display(flow_ty);
     let life_display = store.display(life_ty);
+    let throw_line = fn_throw_suffix(store, flow_ty)
+        .or_else(|| fn_throw_suffix(store, life_ty))
+        .map(|s| format!("\n{s}"))
+        .unwrap_or_default();
     if flow_display == life_display
         || matches!(
             binding_kind,
             BindingKind::Function | BindingKind::Class | BindingKind::Import
         )
     {
-        format!("```js\n({kind}) {name}: {flow_display}\n```")
+        format!("```js\n({kind}) {name}: {flow_display}{throw_line}\n```")
     } else if !flow_display.contains('(')
         && !life_display.contains('(')
         && life_display.matches(" | ").count() <= 1
     {
-        format!("```js\n({kind}) {name}: {flow_display} ({life_display})\n```")
+        format!("```js\n({kind}) {name}: {flow_display} ({life_display}){throw_line}\n```")
     } else {
-        format!("```js\n({kind}) {name}: {flow_display}\n// lifecycle: {life_display}\n```")
+        format!(
+            "```js\n({kind}) {name}: {flow_display}\n// lifecycle: {life_display}{throw_line}\n```"
+        )
     }
 }
 
@@ -631,10 +659,22 @@ fn hover_in_unit(
             && let Some(&ty) = unit.inference.expr_types.get(idx)
         {
             let display = unit.inference.store.display(ty);
+            let throw_line = unit
+                .inference
+                .call_throws
+                .get(&lyze_hir::ExprId(idx as u32))
+                .map(|info| match info {
+                    CallThrowInfo::Never => "\n// throws: never".to_string(),
+                    CallThrowInfo::May(errs) => format!("\n// may throw: {}", errs.join(" | ")),
+                    CallThrowInfo::Always(errs) => {
+                        format!("\n// always throws: {}", errs.join(" | "))
+                    }
+                })
+                .unwrap_or_default();
             best = Some((
                 len,
                 HoverResult {
-                    contents: format!("```js\n{display}\n```"),
+                    contents: format!("```js\n{display}{throw_line}\n```"),
                     span: span.offset_by(unit.base_offset),
                 },
                 None,
@@ -1070,9 +1110,32 @@ fn format_fn_sig_info(
     }
     let ret = store.display(sig.ret);
     let label = format!("({}) => {ret}", param_labels.join(", "));
+    let throw_doc = if !sig.throws.is_empty() {
+        let names: Vec<String> = sig
+            .throws
+            .iter()
+            .map(|&t| {
+                if let Ty::Object(obj) = store.get(t)
+                    && let Some(nom) = obj.nominal
+                {
+                    return store.nominal_name(nom).to_string();
+                }
+                store.display(t)
+            })
+            .collect();
+        Some(format!("may throw: {}", names.join(" | ")))
+    } else {
+        None
+    };
+    let doc = match (documentation.cloned(), throw_doc) {
+        (Some(d), Some(t)) => Some(format!("{d}\n\n{t}")),
+        (Some(d), None) => Some(d),
+        (None, Some(t)) => Some(t),
+        (None, None) => None,
+    };
     SignatureInfo {
         label,
-        documentation: documentation.cloned(),
+        documentation: doc,
         params,
     }
 }

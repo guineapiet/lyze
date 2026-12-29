@@ -16,10 +16,10 @@ export default function double(n = 0) {
 import double, { add, PI } from "./math.js";
 import * as math from "./math.js";
 
-export const sum = add(1, 2); // revealed: number
-export const doubled = double(4); // revealed: number
+export const sum = add(1, 2); // revealed: 3
+export const doubled = double(4); // revealed: 8
 export const pi = PI; // revealed: 3.14
-export const nsSum = math.add(3, 4); // revealed: number
+export const nsSum = math.add(3, 4); // revealed: 7
 ```
 
 ## Re-exports (named and star)
@@ -40,7 +40,7 @@ export * from "./base.js";
 import { life, label } from "./barrel.js";
 
 export const n = life; // revealed: 42
-export const s = label("hi"); // revealed: string
+export const s = label("hi"); // revealed: "hi"
 ```
 
 ## Cross-file type mismatch and wrong arity

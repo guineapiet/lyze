@@ -889,3 +889,40 @@ fn hover_flow_sensitive_guards_and_dual_view_lifecycle() {
     assert_eq!(hints.len(), 1);
     assert_eq!(hints[0].label, ": \"hello\" | null");
 }
+
+#[test]
+fn slice3_hover_and_signature_help_throw_display() {
+    let f_fn = fixture(concat!(
+        "/",
+        "/",
+        "- /div.js\n",
+        "function div$0ide(a, b) {\n",
+        "  if (b === 0) throw new RangeError('zero');\n",
+        "  return a / b;\n",
+        "}\n",
+        "divide(10, 2);\n",
+    ));
+    let h_fn = hover(&f_fn.db, f_fn.cursor_file, f_fn.cursor_offset).unwrap();
+    assert!(
+        h_fn.contents.contains("may throw: RangeError"),
+        "expected may throw in fn hover, got: {}",
+        h_fn.contents
+    );
+
+    let f_sig = fixture(concat!(
+        "/",
+        "/",
+        "- /div.js\n",
+        "function divide(a, b) {\n",
+        "  if (b === 0) throw new RangeError('zero');\n",
+        "  return a / b;\n",
+        "}\n",
+        "divide($0);\n",
+    ));
+    let sig = signature_help(&f_sig.db, f_sig.cursor_file, f_sig.cursor_offset).unwrap();
+    let doc = sig.signatures[0].documentation.as_deref().unwrap_or("");
+    assert!(
+        doc.contains("may throw: RangeError"),
+        "expected may throw in signatureHelp doc, got: {doc}"
+    );
+}

@@ -400,11 +400,7 @@ fn eval_fn_sig(
         depth,
         unsupported_count,
     );
-    FnSig {
-        params,
-        rest_param,
-        ret,
-    }
+    FnSig::simple(params, rest_param, ret)
 }
 
 fn eval_keyof(store: &mut TypeStore, target: TypeId) -> TypeId {

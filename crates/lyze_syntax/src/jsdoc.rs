@@ -82,6 +82,7 @@ pub struct JsDocInfo {
     pub type_ann: Option<TypeExpr>,
     pub params: Vec<JsDocParam>,
     pub returns: Option<TypeExpr>,
+    pub throws: Vec<TypeExpr>,
     pub deprecated: Option<Box<str>>,
 }
 
@@ -212,6 +213,11 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                         info.returns = Some(parse_type_expr(type_str));
                     }
                 }
+                "throws" | "exception" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.throws.push(parse_type_expr(type_str));
+                    }
+                }
                 "typedef" => {
                     flush_typedef(&mut active_typedef, &mut typedefs);
                     let (ty, rest) = if let Some((type_str, r)) = extract_braced(after_tag) {
@@ -261,6 +267,7 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
         && info.type_ann.is_none()
         && info.params.is_empty()
         && info.returns.is_none()
+        && info.throws.is_empty()
         && info.deprecated.is_none()
         && typedefs.is_empty()
     {

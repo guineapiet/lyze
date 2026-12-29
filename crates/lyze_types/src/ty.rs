@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::{BigIntDomain, NanState, NumDomain, StrDomain, SymbolDomain};
+use crate::summary::ExportedFnSummary;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TypeId(pub u32);
@@ -27,6 +28,20 @@ pub struct FnSig {
     pub params: Vec<ParamTy>,
     pub rest_param: Option<TypeId>,
     pub ret: TypeId,
+    pub throws: Vec<TypeId>,
+    pub summary: Option<Box<ExportedFnSummary>>,
+}
+
+impl FnSig {
+    pub fn simple(params: Vec<ParamTy>, rest_param: Option<TypeId>, ret: TypeId) -> Self {
+        Self {
+            params,
+            rest_param,
+            ret,
+            throws: Vec::new(),
+            summary: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +105,8 @@ pub struct ExportedFnSig {
     pub params: Vec<ExportedParamTy>,
     pub rest_param: Option<Box<ExportedTy>>,
     pub ret: Box<ExportedTy>,
+    pub throws: Vec<ExportedTy>,
+    pub summary: Option<Box<ExportedFnSummary>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1278,6 +1295,12 @@ fn export_fn_sig(store: &TypeStore, sig: &FnSig, depth: usize) -> ExportedFnSig 
             .rest_param
             .map(|r| Box::new(export_ty_inner(store, r, depth))),
         ret: Box::new(export_ty_inner(store, sig.ret, depth)),
+        throws: sig
+            .throws
+            .iter()
+            .map(|&t| export_ty_inner(store, t, depth))
+            .collect(),
+        summary: sig.summary.clone(),
     }
 }
 
@@ -1377,5 +1400,7 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
             .collect(),
         rest_param: sig.rest_param.as_deref().map(|r| import_ty(store, r)),
         ret: import_ty(store, &sig.ret),
+        throws: sig.throws.iter().map(|t| import_ty(store, t)).collect(),
+        summary: sig.summary.clone(),
     }
 }

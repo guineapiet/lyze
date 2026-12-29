@@ -12,6 +12,7 @@ use lyze_hir::{
 };
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
+use crate::summary::{CallThrowInfo, ExportedFnSummary};
 use crate::ty::{ExportedTy, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty};
 use crate::type_expr::eval_type_expr;
 
@@ -24,6 +25,7 @@ pub enum TypeDiagCode {
     NullableAccess,
     FloatingPromise,
     ImpossibleComparison,
+    AlwaysThrows,
 }
 
 impl TypeDiagCode {
@@ -36,6 +38,7 @@ impl TypeDiagCode {
             Self::NullableAccess => "nullable-access",
             Self::FloatingPromise => "floating-promise",
             Self::ImpossibleComparison => "impossible-comparison",
+            Self::AlwaysThrows => "always-throws",
         }
     }
 
@@ -83,6 +86,8 @@ pub struct UnitInferenceResult {
     pub total_expr_count: u32,
     pub dynamic_expr_count: u32,
     pub unsupported_dts_count: u32,
+    pub call_throws: HashMap<ExprId, CallThrowInfo>,
+    pub throw_messages: HashMap<Box<str>, Box<str>>,
 }
 
 const MAX_LIFECYCLE_LITERALS: usize = 4;
@@ -236,6 +241,11 @@ pub(super) struct InferCtx<'a> {
     pub(super) unsupported_dts_count: u32,
     pub(super) next_symbol_id: u32,
     pub(super) loop_thresholds: Vec<f64>,
+    pub(super) fn_summaries: HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    pub(super) call_throws: HashMap<ExprId, CallThrowInfo>,
+    pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
+    pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
+    pub(super) in_expected_throw: bool,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -292,6 +302,11 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         unsupported_dts_count: 0,
         next_symbol_id: 1,
         loop_thresholds,
+        fn_summaries: HashMap::new(),
+        call_throws: HashMap::new(),
+        throw_messages: HashMap::new(),
+        throws_stack: Vec::new(),
+        in_expected_throw: false,
     };
 
     let init_ty = if options.strict {
@@ -362,6 +377,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         total_expr_count,
         dynamic_expr_count,
         unsupported_dts_count: ctx.unsupported_dts_count + unsupported_dts_expr_count,
+        call_throws: ctx.call_throws,
+        throw_messages: ctx.throw_messages,
     }
 }
 
@@ -719,11 +736,9 @@ impl<'a> InferCtx<'a> {
                     let inst = self.store.object_full(vec![], None, Some(nom));
                     self.store.set_nominal_instance_ty(nom, inst);
                     self.class_instances.insert(b, inst);
-                    let ctor = self.store.intern(Ty::Function(FnSig {
-                        params: vec![],
-                        rest_param: None,
-                        ret: inst,
-                    }));
+                    let ctor = self
+                        .store
+                        .intern(Ty::Function(FnSig::simple(vec![], None, inst)));
                     self.class_ctors.insert(b, ctor);
                     self.define_binding_both(env, b, ctor);
                 }
@@ -782,10 +797,6 @@ impl<'a> InferCtx<'a> {
         } else {
             TypeStore::UNKNOWN
         };
-        FnSig {
-            params,
-            rest_param,
-            ret,
-        }
+        FnSig::simple(params, rest_param, ret)
     }
 }

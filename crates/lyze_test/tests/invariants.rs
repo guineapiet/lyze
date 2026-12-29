@@ -73,24 +73,24 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
     let ty_html = store.object_full(vec![], None, Some(nom_html));
     let ty_input = store.object_full(vec![], None, Some(nom_input));
 
-    let fn_n_to_s = store.intern(Ty::Function(FnSig {
-        params: vec![ParamTy {
+    let fn_n_to_s = store.intern(Ty::Function(FnSig::simple(
+        vec![ParamTy {
             name: "x".into(),
             ty: TypeStore::NUMBER,
             optional: false,
         }],
-        rest_param: None,
-        ret: TypeStore::STRING,
-    }));
-    let fn_u_to_s = store.intern(Ty::Function(FnSig {
-        params: vec![ParamTy {
+        None,
+        TypeStore::STRING,
+    )));
+    let fn_u_to_s = store.intern(Ty::Function(FnSig::simple(
+        vec![ParamTy {
             name: "x".into(),
             ty: TypeStore::UNKNOWN,
             optional: false,
         }],
-        rest_param: None,
-        ret: TypeStore::STRING,
-    }));
+        None,
+        TypeStore::STRING,
+    )));
 
     let num_0_10 = store.refined_number(NumDomain::closed(0.0, 10.0, false, NanState::Latent));
     let num_0_1_open = store.refined_number(NumDomain::unit_open_hi());

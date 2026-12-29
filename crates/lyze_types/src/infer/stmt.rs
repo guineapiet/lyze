@@ -154,7 +154,17 @@ impl<'a> InferCtx<'a> {
                 env.terminated = true;
             }
             Stmt::Throw(expr_id) => {
-                let _ = self.infer_expr(expr_id, env, None);
+                let err_ty = self.infer_expr(expr_id, env, None);
+                if let Some((frame, opaque)) = self.throws_stack.last_mut() {
+                    if matches!(
+                        self.store.get(err_ty),
+                        Ty::Unknown | Ty::Any | Ty::Dynamic(_)
+                    ) {
+                        *opaque = true;
+                    } else {
+                        frame.push(err_ty);
+                    }
+                }
                 env.terminated = true;
             }
             Stmt::Break => {
@@ -174,15 +184,26 @@ impl<'a> InferCtx<'a> {
             } => {
                 let pre_try = env.clone();
                 let mut try_env = env.clone();
+                self.throws_stack.push((Vec::new(), false));
                 self.infer_stmt_list(&block, &mut try_env);
+                let (caught_tys, has_opaque) = self.throws_stack.pop().unwrap_or_default();
                 if let Some(cb) = catch_body {
                     let mut catch_env = pre_try.join_ignoring_terminated(&try_env, &mut self.store);
+                    let catch_ty = if !has_opaque && !caught_tys.is_empty() {
+                        self.store.union(caught_tys)
+                    } else {
+                        TypeStore::UNKNOWN
+                    };
                     if let Some(cp) = catch_param {
-                        self.define_binding_both(&mut catch_env, cp, TypeStore::UNKNOWN);
+                        self.define_binding_both(&mut catch_env, cp, catch_ty);
                     }
                     self.infer_stmt_list(&cb, &mut catch_env);
                     *env = try_env.join(&catch_env, &mut self.store);
                 } else {
+                    if let Some((outer, outer_opaque)) = self.throws_stack.last_mut() {
+                        outer.extend(caught_tys);
+                        *outer_opaque |= has_opaque;
+                    }
                     *env = try_env;
                 }
                 if let Some(fb) = finally_body {
@@ -322,6 +343,11 @@ impl<'a> InferCtx<'a> {
 
             self.bind_pattern(&decl.pattern, final_ty, env);
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
+                if let Ty::Function(sig) = self.store.get(final_ty)
+                    && sig.summary.is_some()
+                {
+                    self.fn_summaries.insert(*b, sig.summary.clone());
+                }
                 self.capture_predicate_alias(*b, init_expr, env);
             }
         }

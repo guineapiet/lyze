@@ -1,0 +1,224 @@
+use crate::domain::{BigIntDomain, NanState, NumDomain, StrDomain};
+use crate::ty::{Ty, TypeId, TypeStore};
+
+use super::super::ir::{ErrShape, SymBinOp, ThrowState};
+
+pub fn eval_inline_add_throw(store: &TypeStore, lhs: TypeId, rhs: TypeId) -> Option<ErrShape> {
+    if (is_bigint_like(store, lhs) && is_number_like(store, rhs))
+        || (is_number_like(store, lhs) && is_bigint_like(store, rhs))
+    {
+        return Some(ErrShape::Nominal("TypeError".into()));
+    }
+    if is_symbol_like(store, lhs) || is_symbol_like(store, rhs) {
+        return Some(ErrShape::Nominal("TypeError".into()));
+    }
+    None
+}
+
+pub fn eval_inline_bigint_op_throw(
+    store: &TypeStore,
+    op: SymBinOp,
+    lhs: TypeId,
+    rhs: TypeId,
+) -> Option<ThrowState> {
+    if !is_bigint_like(store, lhs) || !is_bigint_like(store, rhs) {
+        return None;
+    }
+    let rb = store.as_bigint_domain(rhs)?;
+    match op {
+        SymBinOp::Div | SymBinOp::Mod => {
+            if rb.singleton_value() == Some(0) {
+                Some(ThrowState::Always(vec![ErrShape::Nominal(
+                    "RangeError".into(),
+                )]))
+            } else if rb.contains(0) {
+                Some(ThrowState::May(vec![ErrShape::Nominal(
+                    "RangeError".into(),
+                )]))
+            } else {
+                None
+            }
+        }
+        SymBinOp::Pow => {
+            let neg = BigIntDomain::range(None, Some(-1));
+            if rb.is_subset(&neg) {
+                Some(ThrowState::Always(vec![ErrShape::Nominal(
+                    "RangeError".into(),
+                )]))
+            } else if !rb.is_disjoint(&neg) {
+                Some(ThrowState::May(vec![ErrShape::Nominal(
+                    "RangeError".into(),
+                )]))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn eval_inline_template_throw(store: &TypeStore, arg: TypeId) -> Option<ErrShape> {
+    if is_symbol_like(store, arg) {
+        Some(ErrShape::Nominal("TypeError".into()))
+    } else {
+        None
+    }
+}
+
+pub(super) fn eval_binary(
+    store: &mut TypeStore,
+    op: SymBinOp,
+    l: TypeId,
+    r: TypeId,
+    implicit_throws: &mut Vec<ErrShape>,
+    implicit_always: &mut bool,
+) -> TypeId {
+    match op {
+        SymBinOp::JsAdd => {
+            if let Some(err) = eval_inline_add_throw(store, l, r) {
+                implicit_throws.push(err);
+                *implicit_always = true;
+                return TypeStore::NEVER;
+            }
+            if is_str_like(store, l) || is_str_like(store, r) {
+                let ls = to_str_domain(store, l);
+                let rs = to_str_domain(store, r);
+                return store.refined_string(ls.concat(&rs));
+            }
+            if let (Some(lb), Some(rb)) = (store.as_bigint_domain(l), store.as_bigint_domain(r)) {
+                return store.refined_bigint(lb.add(&rb));
+            }
+            if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                return store.refined_number(ln.add(&rn));
+            }
+            TypeStore::UNKNOWN
+        }
+        SymBinOp::Sub => {
+            if let (Some(lb), Some(rb)) = (store.as_bigint_domain(l), store.as_bigint_domain(r)) {
+                store.refined_bigint(lb.sub(&rb))
+            } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                store.refined_number(ln.sub(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        }
+        SymBinOp::Mul => {
+            if let (Some(lb), Some(rb)) = (store.as_bigint_domain(l), store.as_bigint_domain(r)) {
+                store.refined_bigint(lb.mul(&rb))
+            } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                store.refined_number(ln.mul(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        }
+        SymBinOp::Div => {
+            if let Some(ts) = eval_inline_bigint_op_throw(store, op, l, r) {
+                match ts {
+                    ThrowState::Always(errs) => {
+                        implicit_throws.extend(errs);
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
+                    ThrowState::May(errs) => implicit_throws.extend(errs),
+                    ThrowState::Never => {}
+                }
+            }
+            if let (Some(lb), Some(rb)) = (store.as_bigint_domain(l), store.as_bigint_domain(r)) {
+                store.refined_bigint(lb.div(&rb))
+            } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                store.refined_number(ln.div(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        }
+        SymBinOp::Mod => {
+            if let Some(ts) = eval_inline_bigint_op_throw(store, op, l, r) {
+                match ts {
+                    ThrowState::Always(errs) => {
+                        implicit_throws.extend(errs);
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
+                    ThrowState::May(errs) => implicit_throws.extend(errs),
+                    ThrowState::Never => {}
+                }
+            }
+            if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                store.refined_number(ln.rem(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        }
+        SymBinOp::Pow => {
+            if let Some(ts) = eval_inline_bigint_op_throw(store, op, l, r) {
+                match ts {
+                    ThrowState::Always(errs) => {
+                        implicit_throws.extend(errs);
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
+                    ThrowState::May(errs) => implicit_throws.extend(errs),
+                    ThrowState::Never => {}
+                }
+            }
+            if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
+                store.refined_number(ln.pow(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        }
+        SymBinOp::BitOr => store.refined_number(NumDomain::int32()),
+        SymBinOp::Ushr => store.refined_number(NumDomain::uint32()),
+        SymBinOp::StrictEq
+        | SymBinOp::StrictNeq
+        | SymBinOp::Eq
+        | SymBinOp::Neq
+        | SymBinOp::Lt
+        | SymBinOp::Lte
+        | SymBinOp::Gt
+        | SymBinOp::Gte
+        | SymBinOp::Instanceof => TypeStore::BOOLEAN,
+    }
+}
+
+fn is_number_like(store: &TypeStore, id: TypeId) -> bool {
+    matches!(
+        store.get(id),
+        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_)
+    )
+}
+
+fn is_bigint_like(store: &TypeStore, id: TypeId) -> bool {
+    matches!(store.get(id), Ty::BigInt | Ty::RefinedBigInt(_))
+}
+
+fn is_str_like(store: &TypeStore, id: TypeId) -> bool {
+    matches!(
+        store.get(id),
+        Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_)
+    )
+}
+
+fn is_symbol_like(store: &TypeStore, id: TypeId) -> bool {
+    matches!(store.get(id), Ty::Symbol | Ty::RefinedSymbol(_))
+}
+
+fn to_str_domain(store: &TypeStore, id: TypeId) -> StrDomain {
+    if let Some(sd) = store.as_str_domain(id) {
+        return sd;
+    }
+    if let Some(nd) = store.as_num_domain(id) {
+        if let Some(bits) = nd.singleton_f64() {
+            return StrDomain::from_literal(&crate::domain::num::format_num(f64::from_bits(bits)));
+        }
+        return StrDomain::non_empty();
+    }
+    if let Some(bd) = store.as_bigint_domain(id) {
+        if let Some(v) = bd.singleton_value() {
+            return StrDomain::from_literal(&v.to_string());
+        }
+        return StrDomain::non_empty();
+    }
+    let _ = NanState::Absent;
+    StrDomain::top()
+}

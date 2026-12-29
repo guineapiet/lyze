@@ -2,6 +2,7 @@ use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::builtins::lookup_member_on_type;
 use crate::domain::{CmpMask, SymbolDomain};
+use crate::summary::{GuardAtom, SymNode};
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, StoredPredicate};
@@ -290,6 +291,23 @@ impl<'a> InferCtx<'a> {
                             let next = self.store.refined_string(next_sd);
                             self.set_target_type(&target, next, env);
                         }
+                        return;
+                    }
+                }
+                let callee_ty = self.expr_types[callee.0 as usize];
+                if let Ty::Function(sig) = self.store.get(callee_ty).clone()
+                    && let Some(summary) = sig.summary
+                    && let Some((wt, wf)) = summary.pred_corr
+                {
+                    let guard = if truthy { wt } else { wf };
+                    for atom in summary.bdd.extract_conjuncts(guard) {
+                        if let Some(SymNode::Param(pidx)) =
+                            summary.nodes.get(atom.primary_sym().0 as usize)
+                            && let Some(&arg_expr) = args.get(*pidx as usize)
+                            && let Some(target) = self.extract_binding_or_member(arg_expr)
+                        {
+                            self.apply_guard_atom_narrowing(&target, &atom, env);
+                        }
                     }
                 }
             }
@@ -576,11 +594,11 @@ impl<'a> InferCtx<'a> {
             "bigint" => TypeStore::BIGINT,
             "symbol" => TypeStore::SYMBOL,
             "undefined" => TypeStore::UNDEFINED,
-            "function" => self.store.intern(Ty::Function(FnSig {
-                params: vec![],
-                rest_param: Some(TypeStore::UNKNOWN),
-                ret: TypeStore::UNKNOWN,
-            })),
+            "function" => self.store.intern(Ty::Function(FnSig::simple(
+                vec![],
+                Some(TypeStore::UNKNOWN),
+                TypeStore::UNKNOWN,
+            ))),
             "object" => TypeStore::UNKNOWN,
             _ => return cur,
         };
@@ -832,5 +850,68 @@ impl<'a> InferCtx<'a> {
             NarrowTarget::Binding(b) => env.narrow_binding(*b, ty),
             NarrowTarget::Member(b, prop) => env.narrow_member(*b, prop.clone(), ty),
         }
+    }
+
+    pub(super) fn apply_guard_atom_narrowing(
+        &mut self,
+        target: &NarrowTarget,
+        atom: &GuardAtom,
+        env: &mut FlowEnv,
+    ) {
+        let cur = self.get_target_type(target, env);
+        let next = match atom {
+            GuardAtom::TypeOf { tag, .. } => self.narrow_by_typeof(cur, tag, true),
+            GuardAtom::Nullish(_) => self.keep_nullish(cur),
+            GuardAtom::Truthy(_) => self.store.keep_truthy(cur),
+            GuardAtom::InstanceOf { nominal_name, .. } => {
+                if let Some(nom) = self.store.nominal_by_name(nominal_name)
+                    && let Some(inst) = self.store.nominal_instance_ty(nom)
+                {
+                    inst
+                } else {
+                    cur
+                }
+            }
+            GuardAtom::InNumDomain { domain, .. } => {
+                if let Some(actual) = self.store.as_num_domain(cur) {
+                    self.store.refined_number(actual.intersect(domain))
+                } else {
+                    self.store.refined_number(domain.clone())
+                }
+            }
+            GuardAtom::InStrDomain { domain, .. } => {
+                if let Some(actual) = self.store.as_str_domain(cur) {
+                    let merged = crate::domain::StrDomain {
+                        len: actual.len.intersect(&domain.len),
+                        prefix: if domain.prefix.len() >= actual.prefix.len() {
+                            domain.prefix.clone()
+                        } else {
+                            actual.prefix
+                        },
+                        suffix: if domain.suffix.len() >= actual.suffix.len() {
+                            domain.suffix.clone()
+                        } else {
+                            actual.suffix
+                        },
+                        contains: actual.contains,
+                        excludes_lit: actual.excludes_lit,
+                        excludes_sub: actual.excludes_sub,
+                        charset: actual.charset & domain.charset,
+                    };
+                    self.store.refined_string(merged)
+                } else {
+                    self.store.refined_string(domain.clone())
+                }
+            }
+            GuardAtom::InBigIntDomain { domain, .. } => {
+                if let Some(actual) = self.store.as_bigint_domain(cur) {
+                    self.store.refined_bigint(actual.intersect(domain))
+                } else {
+                    self.store.refined_bigint(domain.clone())
+                }
+            }
+            GuardAtom::RelCmp { .. } => cur,
+        };
+        self.set_target_type(target, next, env);
     }
 }

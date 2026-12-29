@@ -2,6 +2,7 @@ use lyze_hir::{Expr, ExprId};
 
 use crate::builtins::lookup_member_on_type;
 use crate::domain::{NumDomain, SymbolDomain};
+use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
 use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::narrow::NarrowTarget;
@@ -388,11 +389,9 @@ impl<'a> InferCtx<'a> {
                 TypeStore::VOID
             };
             let ret = self.store.promise(inner);
-            let fn_sig_ty = self.store.intern(Ty::Function(FnSig {
-                params: vec![],
-                rest_param: None,
-                ret,
-            }));
+            let fn_sig_ty = self
+                .store
+                .intern(Ty::Function(FnSig::simple(vec![], None, ret)));
             self.record_expr(callee, fn_sig_ty);
             return Some(ret);
         }
@@ -407,15 +406,15 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(callee, mty);
             }
             let _ = self.infer_expr(search_expr, env, None);
-            let ctx_sig = FnSig {
-                params: vec![ParamTy {
+            let ctx_sig = FnSig::simple(
+                vec![ParamTy {
                     name: "match".into(),
                     ty: TypeStore::STRING,
                     optional: false,
                 }],
-                rest_param: Some(TypeStore::ANY),
-                ret: TypeStore::STRING,
-            };
+                Some(TypeStore::ANY),
+                TypeStore::STRING,
+            );
             let cb_ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
             self.record_expr(cb_expr, cb_ty);
             return Some(TypeStore::STRING);
@@ -455,15 +454,15 @@ impl<'a> InferCtx<'a> {
             } else {
                 TypeStore::UNKNOWN
             };
-            let ctx_cb = self.store.intern(Ty::Function(FnSig {
-                params: vec![ParamTy {
+            let ctx_cb = self.store.intern(Ty::Function(FnSig::simple(
+                vec![ParamTy {
                     name: "value".into(),
                     ty: cb_param_ty,
                     optional: false,
                 }],
-                rest_param: None,
-                ret: TypeStore::ANY,
-            }));
+                None,
+                TypeStore::ANY,
+            )));
             let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
             let cb_ret = match self.store.get(cb_ty) {
                 Ty::Function(sig) => sig.ret,
@@ -493,8 +492,8 @@ impl<'a> InferCtx<'a> {
                     self.store.widen_union_literals(t)
                 })
                 .unwrap_or(elem_ty);
-            let ctx_sig = FnSig {
-                params: vec![
+            let ctx_sig = FnSig::simple(
+                vec![
                     ParamTy {
                         name: "acc".into(),
                         ty: init_ty,
@@ -516,9 +515,9 @@ impl<'a> InferCtx<'a> {
                         optional: true,
                     },
                 ],
-                rest_param: None,
-                ret: TypeStore::ANY,
-            };
+                None,
+                TypeStore::ANY,
+            );
             let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
                 let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
                 self.record_expr(cb_expr, ty)
@@ -532,8 +531,8 @@ impl<'a> InferCtx<'a> {
             };
         }
 
-        let ctx_sig = FnSig {
-            params: vec![
+        let ctx_sig = FnSig::simple(
+            vec![
                 ParamTy {
                     name: "value".into(),
                     ty: elem_ty,
@@ -550,9 +549,9 @@ impl<'a> InferCtx<'a> {
                     optional: true,
                 },
             ],
-            rest_param: None,
-            ret: TypeStore::ANY,
-        };
+            None,
+            TypeStore::ANY,
+        );
         let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
             self.record_expr(cb_expr, ty)
@@ -601,6 +600,11 @@ impl<'a> InferCtx<'a> {
 
         match self.store.get(callee_ty).clone() {
             Ty::Function(sig) => {
+                let is_expected_throw = self.is_expected_throw_call(expr_id);
+                let prev_exp = self.in_expected_throw;
+                if is_expected_throw {
+                    self.in_expected_throw = true;
+                }
                 let arg_tys: Vec<TypeId> = args
                     .iter()
                     .enumerate()
@@ -609,7 +613,59 @@ impl<'a> InferCtx<'a> {
                         self.infer_expr(a, env, ctx)
                     })
                     .collect();
+                self.in_expected_throw = prev_exp;
                 self.check_call_sig(expr_id, &sig, args, &arg_tys, allow_fewer_args);
+                if let Some(summary) = &sig.summary {
+                    let eval_res = eval_fn_summary(&mut self.store, summary, &arg_tys, 0);
+                    let info = CallThrowInfo::from_state(&eval_res.throw_state);
+                    self.call_throws.insert(expr_id, info);
+                    match &eval_res.throw_state {
+                        ThrowState::Always(errs) => {
+                            let err_names: Vec<&str> =
+                                errs.iter().map(|e| e.display_name()).collect();
+                            let msg_hint =
+                                self.lookup_throw_message(expr_id, err_names.first().copied());
+                            if !self.in_expected_throw {
+                                let label = if let Some(m) = msg_hint {
+                                    format!(
+                                        "Call always throws {} (\"{}\")",
+                                        err_names.join(" | "),
+                                        m
+                                    )
+                                } else {
+                                    format!("Call always throws {}", err_names.join(" | "))
+                                };
+                                self.emit(TypeDiagCode::AlwaysThrows, expr_id, label, None);
+                            }
+                            return TypeStore::NEVER;
+                        }
+                        ThrowState::May(errs) => {
+                            if let Some((frame, _)) = self.throws_stack.last_mut() {
+                                for e in errs {
+                                    if let Some(nom) = self.store.nominal_by_name(e.display_name())
+                                        && let Some(inst) = self.store.nominal_instance_ty(nom)
+                                    {
+                                        frame.push(inst);
+                                    }
+                                }
+                            }
+                        }
+                        ThrowState::Never => {}
+                    }
+                    for (pidx, atom) in eval_res.post_narrowings {
+                        if let Some(&arg_expr) = args.get(pidx)
+                            && let Some(target) = self.extract_binding_or_member(arg_expr)
+                        {
+                            self.apply_guard_atom_narrowing(&target, &atom, env);
+                        }
+                    }
+                    if !matches!(self.store.get(eval_res.ret), Ty::Unknown)
+                        && (!matches!(self.store.get(eval_res.ret), Ty::Void)
+                            || matches!(self.store.get(sig.ret), Ty::Void | Ty::Unknown))
+                    {
+                        return eval_res.ret;
+                    }
+                }
                 sig.ret
             }
             Ty::Overloaded(sigs) => {
@@ -855,5 +911,37 @@ impl<'a> InferCtx<'a> {
                 TypeStore::UNKNOWN
             }
         }
+    }
+
+    fn is_expected_throw_call(&self, call_expr: ExprId) -> bool {
+        if let Expr::Call { callee, .. } = &self.hir.exprs[call_expr.0 as usize] {
+            if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
+                && &**prop == "throws"
+                && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                && &*self.hir.references[ref_id.0 as usize].name == "assert"
+            {
+                return true;
+            }
+            if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize]
+                && &*self.hir.references[ref_id.0 as usize].name == "expect"
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lookup_throw_message(&self, call_expr: ExprId, err_name: Option<&str>) -> Option<&str> {
+        let err = err_name?;
+        if let Expr::Call { callee, .. } = &self.hir.exprs[call_expr.0 as usize]
+            && let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize]
+        {
+            let fn_name = &self.hir.references[ref_id.0 as usize].name;
+            let key = format!("{fn_name}::{err}");
+            if let Some(msg) = self.throw_messages.get(key.as_str()) {
+                return Some(msg.as_ref());
+            }
+        }
+        self.throw_messages.get(err).map(|s| s.as_ref())
     }
 }

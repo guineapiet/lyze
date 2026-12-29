@@ -941,4 +941,51 @@ mod tests {
         assert!(diags_a.is_empty(), "{diags_a:?}");
         assert!(diags_b.is_empty(), "{diags_b:?}");
     }
+
+    #[test]
+    fn slice3_early_cutoff_on_console_and_throw_message_edit() {
+        let mut db = EventDb::new();
+        let math = SourceFile::new(
+            &db,
+            "/math.js".into(),
+            FileKind::Js,
+            Arc::from(
+                "export function divide(a, b) { console.debug('div', a, b); if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('nums'); if (b === 0) throw new RangeError('div by zero'); return a / b; }",
+            ),
+        );
+        let app = SourceFile::new(
+            &db,
+            "/app.js".into(),
+            FileKind::Js,
+            Arc::from("import { divide } from './math.js'; export const x = divide(10, 2);"),
+        );
+        db.register(math);
+        db.register(app);
+
+        let host_ctx = host_context_for_file(&db, app);
+        assert!(check_file(&db, app).is_empty());
+        let s1 = (*module_summary(&db, math, host_ctx)).clone();
+        let _ = module_summary(&db, app, host_ctx);
+        let _ = db.take_executed();
+
+        math.set_text(&mut db).to(Arc::from(
+            "export function divide(a, b) { console.log('updated debug'); if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('must be numbers'); if (b === 0) throw new RangeError('cannot divide by 0'); return a / b; }",
+        ));
+
+        assert!(check_file(&db, app).is_empty());
+        let host_ctx = host_context_for_file(&db, app);
+        let s2 = (*module_summary(&db, math, host_ctx)).clone();
+        let _ = module_summary(&db, app, host_ctx);
+        assert_eq!(s1, s2);
+        let after = db.take_executed();
+        let summary_runs: Vec<&String> = after
+            .iter()
+            .filter(|e| e.contains("module_summary"))
+            .collect();
+        assert_eq!(
+            summary_runs.len(),
+            1,
+            "editing console/throw message must preserve early cutoff; got {after:?}"
+        );
+    }
 }

@@ -4,6 +4,7 @@ use lyze_hir::{
     AssignTarget, BindingKind, ClassData, ClassMethodKind, Expr, FunctionData, JsDocInfo, Stmt,
 };
 
+use crate::summary::compile_fn_summary;
 use crate::ty::{FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
@@ -65,6 +66,10 @@ impl<'a> InferCtx<'a> {
         jsdoc: Option<&JsDocInfo>,
         is_sync: bool,
     ) -> TypeId {
+        let fn_name = func
+            .name
+            .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+            .unwrap_or_default();
         let mut fn_env = if is_sync {
             self.sync_closure_env(env)
         } else {
@@ -139,6 +144,7 @@ impl<'a> InferCtx<'a> {
 
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
+        self.throws_stack.push((Vec::new(), false));
         if let Some(expr_body) = func.expr_body {
             let ty = self.infer_expr(expr_body, &mut fn_env, None);
             if let Some(exp) = body_expected_ret
@@ -161,8 +167,37 @@ impl<'a> InferCtx<'a> {
         } else {
             self.infer_stmt_list(&func.body, &mut fn_env);
         }
+        let _ = self.throws_stack.pop();
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
+
+        let jsdoc_throws: Vec<TypeId> = jsdoc
+            .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
+            .unwrap_or_default();
+        let compiled = compile_fn_summary(
+            self.hir,
+            &self.store,
+            &self.fn_summaries,
+            &fn_name,
+            func,
+            &jsdoc_throws,
+        );
+        for (k, v) in compiled.throw_messages {
+            self.throw_messages.insert(k, v);
+        }
+        let mut throws: Vec<TypeId> = jsdoc_throws;
+        for name in &compiled.declared_throws {
+            if let Some(nom) = self.store.nominal_by_name(name)
+                && let Some(inst) = self.store.nominal_instance_ty(nom)
+                && !throws.contains(&inst)
+            {
+                throws.push(inst);
+            }
+        }
+        let summary_box = Some(Box::new(compiled.summary));
+        if let Some(b) = func.name {
+            self.fn_summaries.insert(b, summary_box.clone());
+        }
 
         let raw_ret = if let Some(exp) = body_expected_ret {
             exp
@@ -186,6 +221,8 @@ impl<'a> InferCtx<'a> {
             params,
             rest_param,
             ret,
+            throws,
+            summary: summary_box,
         }))
     }
 
@@ -332,11 +369,7 @@ impl<'a> InferCtx<'a> {
         let mut method_env = env.clone();
         if let Some(b) = class.name {
             self.class_instances.insert(b, current_inst);
-            let prelim_ctor_sig = FnSig {
-                params: ctor_params.clone(),
-                rest_param: ctor_rest,
-                ret: current_inst,
-            };
+            let prelim_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
             let prelim_ctor_ty = if static_props.is_empty() {
                 self.store.intern(Ty::Function(prelim_ctor_sig))
             } else {
@@ -385,11 +418,7 @@ impl<'a> InferCtx<'a> {
 
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);
-            let updated_ctor_sig = FnSig {
-                params: ctor_params.clone(),
-                rest_param: ctor_rest,
-                ret: final_inst,
-            };
+            let updated_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, final_inst);
             let updated_ctor_ty = if static_props.is_empty() {
                 self.store.intern(Ty::Function(updated_ctor_sig))
             } else {
@@ -425,11 +454,7 @@ impl<'a> InferCtx<'a> {
             static_props.insert(method.name.clone(), prop_ty);
         }
 
-        let ctor_sig = FnSig {
-            params: ctor_params,
-            rest_param: ctor_rest,
-            ret: final_inst,
-        };
+        let ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
         let ctor_ty = if static_props.is_empty() {
             self.store.intern(Ty::Function(ctor_sig))
         } else {

@@ -5,6 +5,10 @@ use lyze_hir::{
 };
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain};
+use crate::summary::{
+    SymBinOp, ThrowState, eval_inline_add_throw, eval_inline_bigint_op_throw,
+    eval_inline_template_throw,
+};
 use crate::ty::{PropTy, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
@@ -48,6 +52,18 @@ impl<'a> InferCtx<'a> {
                 let mut acc = StrDomain::from_literal(quasis.first().map_or("", |q| q.as_ref()));
                 for (i, &p) in exprs.iter().enumerate() {
                     let pt = self.infer_expr(p, env, None);
+                    if let Some(err) = eval_inline_template_throw(&self.store, pt) {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            p,
+                            format!(
+                                "Template interpolation of `{}` always throws {}",
+                                self.store.display(pt),
+                                err.display_name()
+                            ),
+                            None,
+                        );
+                    }
                     let part_sd = self.expr_to_str_domain(pt);
                     acc = acc.concat(&part_sd);
                     if let Some(q) = quasis.get(i + 1) {
@@ -374,7 +390,25 @@ impl<'a> InferCtx<'a> {
         let l_ty = self.infer_expr(left, env, None);
         let r_ty = self.infer_expr(right, env, None);
         match op {
-            BinaryOp::Add => self.infer_add_type(l_ty, r_ty),
+            BinaryOp::Add => {
+                if let Some(err) = eval_inline_add_throw(&self.store, l_ty, r_ty) {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "Operation `+` between `{}` and `{}` always throws {}",
+                                self.store.display(l_ty),
+                                self.store.display(r_ty),
+                                err.display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
+                self.infer_add_type(l_ty, r_ty)
+            }
             BinaryOp::Sub => {
                 if let (Some(lb), Some(rb)) = (
                     self.store.as_bigint_domain(l_ty),
@@ -406,6 +440,22 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Div => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Div, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt division by zero always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
                 if let (Some(lb), Some(rb)) = (
                     self.store.as_bigint_domain(l_ty),
                     self.store.as_bigint_domain(r_ty),
@@ -421,6 +471,22 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Mod => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Mod, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt remainder by zero always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
                 if let (Some(ln), Some(rn)) = (
                     self.store.as_num_domain(l_ty),
                     self.store.as_num_domain(r_ty),
@@ -431,6 +497,22 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Pow => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Pow, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt negative exponent always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
                 if let (Some(ln), Some(rn)) = (
                     self.store.as_num_domain(l_ty),
                     self.store.as_num_domain(r_ty),
