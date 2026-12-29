@@ -91,13 +91,18 @@ export function narrowArray() {
 ```js
 const a = localStorage.getItem("a");
 let b = localStorage.getItem("b");
-if (a && b) {
+let c = localStorage.getItem("c");
+if (a && b && c) {
   const f = () => {
     const va = a.length; // revealed: number
-    const vb = b.length; // error[nullable-access]: null
-    return va + vb;
+    const vb = b.length; // revealed: number
+    const vc = c.length; // error[nullable-access]: null
+    return va + vb + vc;
   };
   f();
+}
+if (Math.random() > 0.5) {
+  c = null;
 }
 ```
 
@@ -159,11 +164,30 @@ x(); // error[not-callable]: not callable
 
 ## Wrong arity
 
-```js
+```js path=default.js
+function f(a, b) {
+  return a + b;
+}
+f(1);
+f(1, 2, 3); // error[wrong-arity]: argument
+
+/**
+ * @param {number} a
+ * @param {number} b
+ */
+function typed(a, b) {
+  return a + b;
+}
+typed(1); // error[wrong-arity]: argument
+typed(1, 2);
+```
+
+```js strict path=strict.js
 function f(a, b) {
   return a + b;
 }
 f(1); // error[wrong-arity]: argument
+f(1, 2);
 ```
 
 ## Type mismatch

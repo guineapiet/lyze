@@ -9,5 +9,10 @@ lyze_check.workspace = true
 lyze_db.workspace = true
 lyze_hir.workspace = true
 
+[dev-dependencies]
+lyze_ide.workspace = true
+lyze_syntax.workspace = true
+lyze_types.workspace = true
+
 [lints]
 workspace = true
