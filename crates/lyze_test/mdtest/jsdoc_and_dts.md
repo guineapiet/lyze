@@ -114,3 +114,32 @@ export declare const val: Magic;
 import { val } from "./magic.js";
 export const result = val; // revealed: any /* unmodeled .d.ts */
 ```
+
+## Non-unit equality narrowing does not subtract non-unit types
+
+```js
+/**
+ * @param {number} a
+ * @param {number} b
+ * @returns {number}
+ */
+function add(a, b) {
+  if (a === b) {
+    throw new Error("a is equal to b");
+  }
+  return a + b;
+}
+
+export const sum = add(1, 2); // revealed: number
+
+/**
+ * @param {number | string} a
+ * @param {number} b
+ */
+export function checkUnion(a, b) {
+  if (a !== b) {
+    const stillUnion = a; // revealed: number | string
+    void stillUnion;
+  }
+}
+```

@@ -2545,6 +2545,17 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn is_unit_type(&self, id: TypeId) -> bool {
+        matches!(
+            self.store.get(id),
+            Ty::Null
+                | Ty::Undefined
+                | Ty::StringLiteral(_)
+                | Ty::NumberLiteral(_)
+                | Ty::BoolLiteral(_)
+        )
+    }
+
     fn apply_equality_narrowing(
         &mut self,
         target: &NarrowTarget,
@@ -2552,6 +2563,7 @@ impl<'a> InferCtx<'a> {
         eq: bool,
         env: &mut FlowEnv,
     ) {
+        let rhs_is_unit = self.is_unit_type(rhs);
         if let NarrowTarget::Member(b, prop) = target {
             let base_ty = env.get_binding(*b);
             if let Ty::Union(members) = self.store.get(base_ty).clone() {
@@ -2563,8 +2575,10 @@ impl<'a> InferCtx<'a> {
                         };
                         if eq {
                             !self.store.is_disjoint(pt, rhs)
-                        } else {
+                        } else if rhs_is_unit {
                             pt != rhs
+                        } else {
+                            true
                         }
                     })
                     .collect();
@@ -2581,10 +2595,7 @@ impl<'a> InferCtx<'a> {
                 TypeStore::NULL
             } else if matches!(self.store.get(rhs), Ty::Undefined) {
                 TypeStore::UNDEFINED
-            } else if matches!(
-                self.store.get(rhs),
-                Ty::StringLiteral(_) | Ty::NumberLiteral(_) | Ty::BoolLiteral(_)
-            ) {
+            } else if rhs_is_unit {
                 rhs
             } else {
                 cur
@@ -2593,8 +2604,10 @@ impl<'a> InferCtx<'a> {
             self.store.remove_null(cur)
         } else if matches!(self.store.get(rhs), Ty::Undefined) {
             self.store.remove_undefined(cur)
-        } else {
+        } else if rhs_is_unit {
             self.exclude_assignable(cur, rhs)
+        } else {
+            cur
         };
         self.set_target_type(target, next, env);
     }
