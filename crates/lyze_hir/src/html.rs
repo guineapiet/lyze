@@ -3,7 +3,7 @@ use std::sync::Arc;
 use lyze_db::{Db, ScriptId, SourceFile};
 use lyze_syntax::{
     HtmlParseResult, HtmlSourceMap, HtmlStructure, ImportMapData, ImportMapDiagnostic,
-    ImportMapParseResult, SyntaxDiagnostic, parse_html, parse_importmap,
+    ImportMapParseResult, ImportMapSourceMap, SyntaxDiagnostic, parse_html, parse_importmap,
 };
 
 #[salsa::tracked]
@@ -52,6 +52,15 @@ fn parse_importmap_raw(
 #[salsa::tracked]
 pub fn html_importmap_data(db: &dyn Db, file: SourceFile, script: ScriptId) -> Arc<ImportMapData> {
     Arc::new(parse_importmap_raw(db, file, script).data.clone())
+}
+
+#[salsa::tracked]
+pub fn html_importmap_source_map(
+    db: &dyn Db,
+    file: SourceFile,
+    script: ScriptId,
+) -> Arc<ImportMapSourceMap> {
+    Arc::new(parse_importmap_raw(db, file, script).source_map.clone())
 }
 
 #[salsa::tracked]

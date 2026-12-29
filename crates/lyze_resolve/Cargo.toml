@@ -1,0 +1,15 @@
+[package]
+name = "lyze_resolve"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lyze_db.workspace = true
+lyze_hir.workspace = true
+oxc_resolver.workspace = true
+salsa.workspace = true
+url.workspace = true
