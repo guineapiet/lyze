@@ -170,8 +170,12 @@ console.log(color);
     <button class="status">Run</button>
     <script type="module">
       import { loadTasks } from "@/app.js";
-      const task = await loadTasks();
-      console.log(task.summary);
+      try {
+        const task = await loadTasks();
+        console.log(task.summary);
+      } catch (e) {
+        console.error(e);
+      }
     </script>
   </body>
 </html>

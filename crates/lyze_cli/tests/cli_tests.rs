@@ -66,7 +66,7 @@ fn check_valid_js_and_html_exits_zero() {
     );
     dir.write(
         "index.html",
-        "<!doctype html>\n<html>\n<body>\n<script type=\"module\">\nconst x = await fetch('/api');\nconsole.log(x);\n</script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html>\n<body>\n<script type=\"module\">\ntry {\n  const x = await fetch('/api');\n  console.log(x);\n} catch (e) {\n  console.error(e);\n}\n</script>\n</body>\n</html>\n",
     );
 
     let output = run_lyze(&["check", dir.path().to_str().unwrap()]);

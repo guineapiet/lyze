@@ -152,6 +152,16 @@ impl<'a> InferCtx<'a> {
                 if let Some(frame) = self.return_stack.last_mut() {
                     frame.push(ty);
                 }
+                if self.in_async_fn
+                    && let Some(expr_id) = expr_opt
+                {
+                    let rejects = self.lookup_expr_rejects(expr_id);
+                    if !rejects.is_empty()
+                        && let Some((frame, _)) = self.throws_stack.last_mut()
+                    {
+                        frame.extend(rejects);
+                    }
+                }
                 env.terminated = true;
             }
             Stmt::Throw(expr_id) => {
@@ -377,6 +387,10 @@ impl<'a> InferCtx<'a> {
                     && sig.summary.is_some()
                 {
                     self.fn_summaries.insert(*b, sig.summary.clone());
+                }
+                let rejects = self.lookup_expr_rejects(init_expr);
+                if !rejects.is_empty() {
+                    self.binding_rejects.insert(*b, rejects);
                 }
                 self.capture_predicate_alias(*b, init_expr, env);
             } else if let (Pattern::Array { elements, rest }, Some(init_expr)) =

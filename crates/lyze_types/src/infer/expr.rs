@@ -273,6 +273,25 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Await(inner) => {
                 let t = self.infer_expr(inner, env, None);
+                let rejects = self.lookup_expr_rejects(inner);
+                if !rejects.is_empty() {
+                    if let Some((frame, _)) = self.throws_stack.last_mut() {
+                        frame.extend(rejects.iter().copied());
+                    }
+                    let names = self.type_display_names(&rejects);
+                    let err_boxes: Vec<Box<str>> =
+                        names.iter().map(|s| Box::from(s.as_str())).collect();
+                    self.call_throws
+                        .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
+                    if self.should_emit_may_throw() {
+                        self.emit(
+                            TypeDiagCode::MayThrow,
+                            expr_id,
+                            format!("Await may throw `{}`", names.join(" | ")),
+                            Some("Wrap in `try { ... } catch` or attach `.catch(...)`".to_string()),
+                        );
+                    }
+                }
                 self.store.awaited(t)
             }
             Expr::Function(func) => {
@@ -830,6 +849,12 @@ impl<'a> InferCtx<'a> {
                             env.heap.set_binding_alloc(b, None);
                         }
                         self.capture_predicate_alias(b, value, env);
+                        let rejects = self.lookup_expr_rejects(value);
+                        if rejects.is_empty() {
+                            self.binding_rejects.remove(&b);
+                        } else {
+                            self.binding_rejects.insert(b, rejects);
+                        }
                     }
                     return result_ty;
                 }

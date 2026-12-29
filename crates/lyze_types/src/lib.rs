@@ -1320,4 +1320,166 @@ mod tests {
         );
         assert_eq!(diag_codes(&res_bad), vec![TypeDiagCode::PropertyNotFound]);
     }
+
+    #[test]
+    fn dom_exception_nominal_hierarchy() {
+        let mut store = TypeStore::new();
+        let _ = builtins::builtin_globals(&mut store, EnvKind::Browser);
+        let err = store.nominal_by_name("Error").expect("Error nominal");
+        let dom = store
+            .nominal_by_name("DOMException")
+            .expect("DOMException nominal");
+        for name in [
+            "AbortError",
+            "NotAllowedError",
+            "InvalidCharacterError",
+            "DataCloneError",
+            "QuotaExceededError",
+        ] {
+            let sub = store.nominal_by_name(name).expect(name);
+            assert!(
+                store.is_nominal_subtype(sub, dom),
+                "{name} must be subtype of DOMException"
+            );
+            assert!(
+                store.is_nominal_subtype(sub, err),
+                "{name} must be subtype of Error"
+            );
+        }
+        assert!(store.is_nominal_subtype(dom, err));
+    }
+
+    #[test]
+    fn promise_rejections_and_builtin_sync_throws() {
+        let (_, res_uncaught) = infer_js(
+            "const res = await fetch('/api');\nconsole.log(res.status);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_uncaught), vec![TypeDiagCode::MayThrow]);
+        assert!(
+            res_uncaught.diagnostics[0]
+                .message
+                .contains("AbortError | NotAllowedError | TypeError"),
+            "unexpected message: {}",
+            res_uncaught.diagnostics[0].message
+        );
+
+        let (hir_bound, res_bound) = infer_js(
+            "const p = fetch('/api');\nconst res = await p;\nconsole.log(res.status);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_bound), vec![TypeDiagCode::MayThrow]);
+        assert_eq!(binding_display(&hir_bound, &res_bound, "res"), "Response");
+
+        let (hir_try, res_try) = infer_js(
+            "try {\n  const res = await fetch('/api');\n  console.log(res.status);\n} catch (e) {\n  const caught = e;\n  if (e instanceof DOMException) {\n    const msg = e.message;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_try.diagnostics.is_empty(),
+            "try/catch around await fetch must emit 0 diagnostics: {:?}",
+            res_try.diagnostics
+        );
+        assert_eq!(
+            binding_display(&hir_try, &res_try, "caught"),
+            "TypeError | AbortError | NotAllowedError"
+        );
+        assert_eq!(binding_display(&hir_try, &res_try, "msg"), "string");
+
+        let (_, res_catch) = infer_js(
+            "const res = await fetch('/api').catch(() => null);\nconsole.log(res);\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_catch.diagnostics.is_empty(),
+            ".catch() must absorb fetch rejections: {:?}",
+            res_catch.diagnostics
+        );
+
+        let (_, res_then_two) = infer_js(
+            "const res = await fetch('/api').then((r) => r.status, () => 0);\nconsole.log(res);\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_then_two.diagnostics.is_empty(),
+            ".then(onFulfilled, onRejected) must absorb fetch rejections: {:?}",
+            res_then_two.diagnostics
+        );
+
+        let (_, res_then_one) = infer_js(
+            "const status = await fetch('/api').then((r) => r.status);\nconsole.log(status);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_then_one), vec![TypeDiagCode::MayThrow]);
+
+        let (hir_async, res_async) = infer_js(
+            "async function getData() {\n  const res = await fetch('/api');\n  return res.json();\n}\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_async.diagnostics.is_empty(),
+            "async helper should bubble rejections, not warn inside: {:?}",
+            res_async.diagnostics
+        );
+        let get_data_idx = hir_async
+            .bindings
+            .iter()
+            .position(|b| &*b.name == "getData")
+            .unwrap();
+        let get_data_ty = res_async.binding_types[get_data_idx];
+        let Ty::Function(sig) = res_async.store.get(get_data_ty) else {
+            panic!("expected function type for getData");
+        };
+        assert!(sig.throws.is_empty(), "async fn must not have sync throws");
+        let mut rej_names: Vec<String> = sig
+            .rejects
+            .iter()
+            .map(|&t| res_async.store.display(t))
+            .collect();
+        rej_names.sort();
+        assert_eq!(
+            rej_names,
+            vec!["AbortError", "NotAllowedError", "SyntaxError", "TypeError"]
+        );
+
+        let (_, res_sync_bad) = infer_js(
+            "const data = JSON.parse('{}');\nconst dec = atob('YQ==');\nconst u = new URL('https://example.com');\nconst c = structuredClone({ a: 1 });\nconst d = decodeURI('%20');\nlocalStorage.setItem('k', 'v');\nconsole.log(data, dec, u, c, d);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(res_sync_bad.diagnostics.len(), 6);
+        assert!(
+            res_sync_bad
+                .diagnostics
+                .iter()
+                .all(|d| d.code == TypeDiagCode::MayThrow)
+        );
+        assert!(res_sync_bad.diagnostics[0].message.contains("SyntaxError"));
+        assert!(
+            res_sync_bad.diagnostics[1]
+                .message
+                .contains("InvalidCharacterError")
+        );
+        assert!(res_sync_bad.diagnostics[2].message.contains("TypeError"));
+        assert!(
+            res_sync_bad.diagnostics[3]
+                .message
+                .contains("DataCloneError")
+        );
+        assert!(res_sync_bad.diagnostics[4].message.contains("URIError"));
+        assert!(
+            res_sync_bad.diagnostics[5]
+                .message
+                .contains("QuotaExceededError")
+        );
+
+        let (hir_json_try, res_json_try) = infer_js(
+            "try {\n  JSON.parse('{}');\n} catch (e) {\n  const err = e;\n}\n",
+            InferOptions::default(),
+        );
+        assert!(res_json_try.diagnostics.is_empty());
+        assert_eq!(
+            binding_display(&hir_json_try, &res_json_try, "err"),
+            "SyntaxError"
+        );
+    }
 }

@@ -433,7 +433,7 @@ mod tests {
             classic_diags[0].span
         );
 
-        let module = r#"<script type="module">export const x = await fetch('/api');</script>"#;
+        let module = r#"<script type="module">export const x = await fetch('/api').catch(() => null);</script>"#;
         let module_file = db
             .set_file_from_path("module.html", module, Durability::LOW)
             .unwrap();

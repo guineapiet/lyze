@@ -256,11 +256,14 @@ pub(super) struct InferCtx<'a> {
     pub(super) loop_thresholds: Vec<f64>,
     pub(super) fn_summaries: HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     pub(super) call_throws: HashMap<ExprId, CallThrowInfo>,
+    pub(super) expr_rejects: HashMap<ExprId, Vec<TypeId>>,
+    pub(super) binding_rejects: HashMap<BindingId, Vec<TypeId>>,
     pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
     pub(super) in_expected_throw: bool,
     pub(super) in_try_catch_depth: u32,
     pub(super) in_entrypoint_callback: bool,
+    pub(super) in_async_fn: bool,
     pub(super) write_log: Vec<WriteLogEntry>,
     pub(super) heap_mut_log: Vec<HeapMutLogEntry>,
     pub(super) temporal_stack: Vec<TemporalFrame>,
@@ -328,11 +331,14 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         loop_thresholds,
         fn_summaries: HashMap::new(),
         call_throws: HashMap::new(),
+        expr_rejects: HashMap::new(),
+        binding_rejects: HashMap::new(),
         throw_messages: HashMap::new(),
         throws_stack: Vec::new(),
         in_expected_throw: false,
         in_try_catch_depth: 0,
         in_entrypoint_callback: false,
+        in_async_fn: false,
         write_log: Vec::new(),
         heap_mut_log: Vec::new(),
         temporal_stack: vec![TemporalFrame::default()],
@@ -840,5 +846,50 @@ impl<'a> InferCtx<'a> {
             TypeStore::UNKNOWN
         };
         FnSig::simple(params, rest_param, ret)
+    }
+
+    pub(super) fn lookup_expr_rejects(&self, expr_id: ExprId) -> Vec<TypeId> {
+        if let Some(rejs) = self.expr_rejects.get(&expr_id)
+            && !rejs.is_empty()
+        {
+            return rejs.clone();
+        }
+        if let Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && let Some(rejs) = self.binding_rejects.get(&b)
+        {
+            return rejs.clone();
+        }
+        Vec::new()
+    }
+
+    pub(super) fn type_display_names(&self, tys: &[TypeId]) -> Vec<String> {
+        let mut names: Vec<String> = tys
+            .iter()
+            .map(|&t| {
+                if let Ty::Object(obj) = self.store.get(t)
+                    && let Some(nom) = obj.nominal
+                {
+                    return self.store.nominal_name(nom).to_string();
+                }
+                self.store.display(t)
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    pub(super) fn dedup_types_by_name(&self, mut tys: Vec<TypeId>) -> Vec<TypeId> {
+        tys.sort_by_key(|&t| {
+            if let Ty::Object(obj) = self.store.get(t)
+                && let Some(nom) = obj.nominal
+            {
+                return self.store.nominal_name(nom).to_string();
+            }
+            self.store.display(t)
+        });
+        tys.dedup();
+        tys
     }
 }

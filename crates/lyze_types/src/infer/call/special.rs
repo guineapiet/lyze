@@ -239,32 +239,78 @@ impl<'a> InferCtx<'a> {
         }
 
         if let Ty::Promise(inner_ty) = self.store.get(recv_ty).clone()
-            && matches!(prop, "then" | "catch")
-            && let Some(&cb_expr) = args.first()
+            && matches!(prop, "then" | "catch" | "finally")
         {
             if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
                 self.record_expr(callee, mty);
             }
-            let cb_param_ty = if prop == "then" {
+            let recv_rejects = self.lookup_expr_rejects(receiver);
+            let mut out_rejects: Vec<TypeId> = Vec::new();
+            let cb_ret = if let Some(&cb_expr) = args.first() {
+                let cb_param_ty = if prop == "then" {
+                    inner_ty
+                } else {
+                    TypeStore::UNKNOWN
+                };
+                let ctx_cb = self.store.intern(Ty::Function(FnSig::simple(
+                    vec![ParamTy {
+                        name: "value".into(),
+                        ty: cb_param_ty,
+                        optional: false,
+                    }],
+                    None,
+                    TypeStore::ANY,
+                )));
+                let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+                if let Ty::Function(sig) = self.store.get(cb_ty) {
+                    out_rejects.extend(sig.throws.iter().copied());
+                    out_rejects.extend(sig.rejects.iter().copied());
+                    sig.ret
+                } else {
+                    TypeStore::UNKNOWN
+                }
+            } else {
+                inner_ty
+            };
+            let has_on_rejected = if prop == "then"
+                && let Some(&rej_expr) = args.get(1)
+            {
+                let reason_ty = if recv_rejects.is_empty() {
+                    TypeStore::UNKNOWN
+                } else {
+                    self.store.union(recv_rejects.clone())
+                };
+                let ctx_rej = self.store.intern(Ty::Function(FnSig::simple(
+                    vec![ParamTy {
+                        name: "reason".into(),
+                        ty: reason_ty,
+                        optional: false,
+                    }],
+                    None,
+                    TypeStore::ANY,
+                )));
+                let rej_ty = self.infer_expr(rej_expr, env, Some(ctx_rej));
+                if let Ty::Function(sig) = self.store.get(rej_ty) {
+                    out_rejects.extend(sig.throws.iter().copied());
+                    out_rejects.extend(sig.rejects.iter().copied());
+                }
+                true
+            } else {
+                false
+            };
+            let propagates = prop == "finally" || (prop == "then" && !has_on_rejected);
+            if propagates && !recv_rejects.is_empty() {
+                out_rejects.extend(recv_rejects);
+            }
+            if !out_rejects.is_empty() {
+                let deduped = self.dedup_types_by_name(out_rejects);
+                self.expr_rejects.insert(expr_id, deduped);
+            }
+            let awaited_ret = if prop == "finally" {
                 inner_ty
             } else {
-                TypeStore::UNKNOWN
+                self.store.awaited(cb_ret)
             };
-            let ctx_cb = self.store.intern(Ty::Function(FnSig::simple(
-                vec![ParamTy {
-                    name: "value".into(),
-                    ty: cb_param_ty,
-                    optional: false,
-                }],
-                None,
-                TypeStore::ANY,
-            )));
-            let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
-            let cb_ret = match self.store.get(cb_ty) {
-                Ty::Function(sig) => sig.ret,
-                _ => TypeStore::UNKNOWN,
-            };
-            let awaited_ret = self.store.awaited(cb_ret);
             return Some(self.store.promise(awaited_ret));
         }
 
@@ -421,6 +467,12 @@ impl<'a> InferCtx<'a> {
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
                 let _ = self.infer_expr(callee, env, None);
+                if let Some(&gty) = self.globals.get(&name)
+                    && let Ty::Function(sig) = self.store.get(gty).clone()
+                    && !sig.throws.is_empty()
+                {
+                    self.record_declared_sync_throws(expr_id, &sig.throws);
+                }
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
                     self.pending_expr_fact = Some((expr_id, fact));
                 }

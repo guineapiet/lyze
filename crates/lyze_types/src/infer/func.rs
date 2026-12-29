@@ -174,6 +174,8 @@ impl<'a> InferCtx<'a> {
 
         let prev_entrypoint = self.in_entrypoint_callback;
         self.in_entrypoint_callback = is_entrypoint;
+        let prev_async = self.in_async_fn;
+        self.in_async_fn = func.is_async;
         let prev_try_depth = self.in_try_catch_depth;
         if !is_sync {
             self.in_try_catch_depth = 0;
@@ -202,6 +204,14 @@ impl<'a> InferCtx<'a> {
             if let Some(frame) = self.return_stack.last_mut() {
                 frame.push(ty);
             }
+            if func.is_async {
+                let expr_rejects = self.lookup_expr_rejects(expr_body);
+                if !expr_rejects.is_empty()
+                    && let Some((frame, _)) = self.throws_stack.last_mut()
+                {
+                    frame.extend(expr_rejects);
+                }
+            }
         } else {
             self.infer_stmt_list(&func.body, &mut fn_env);
         }
@@ -210,10 +220,11 @@ impl<'a> InferCtx<'a> {
         } else {
             self.drain_temporal_frame();
         }
-        let _ = self.throws_stack.pop();
+        let (collected_throws, _) = self.throws_stack.pop().unwrap_or_default();
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
         self.in_try_catch_depth = prev_try_depth;
+        self.in_async_fn = prev_async;
         self.in_entrypoint_callback = prev_entrypoint;
 
         let jsdoc_throws: Vec<TypeId> = jsdoc
@@ -230,15 +241,21 @@ impl<'a> InferCtx<'a> {
         for (k, v) in compiled.throw_messages {
             self.throw_messages.insert(k, v);
         }
-        let mut throws: Vec<TypeId> = jsdoc_throws;
+        let mut all_throws: Vec<TypeId> = jsdoc_throws;
         for name in &compiled.declared_throws {
             if let Some(nom) = self.store.nominal_by_name(name)
                 && let Some(inst) = self.store.nominal_instance_ty(nom)
-                && !throws.contains(&inst)
+                && !all_throws.contains(&inst)
             {
-                throws.push(inst);
+                all_throws.push(inst);
             }
         }
+        let (throws, rejects) = if func.is_async {
+            all_throws.extend(collected_throws);
+            (Vec::new(), self.dedup_types_by_name(all_throws))
+        } else {
+            (all_throws, Vec::new())
+        };
         let summary_box = Some(Box::new(compiled.summary));
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
@@ -286,6 +303,7 @@ impl<'a> InferCtx<'a> {
             rest_param,
             ret,
             throws,
+            rejects,
             summary: summary_box,
         }))
     }

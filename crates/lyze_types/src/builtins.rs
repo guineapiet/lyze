@@ -52,6 +52,28 @@ fn fn_ty(store: &mut TypeStore, params: Vec<ParamTy>, ret: TypeId) -> TypeId {
     store.intern(Ty::Function(FnSig::simple(params, None, ret)))
 }
 
+fn fn_ty_throws(
+    store: &mut TypeStore,
+    params: Vec<ParamTy>,
+    ret: TypeId,
+    throws: Vec<TypeId>,
+) -> TypeId {
+    let mut sig = FnSig::simple(params, None, ret);
+    sig.throws = throws;
+    store.intern(Ty::Function(sig))
+}
+
+fn fn_ty_rejects(
+    store: &mut TypeStore,
+    params: Vec<ParamTy>,
+    ret: TypeId,
+    rejects: Vec<TypeId>,
+) -> TypeId {
+    let mut sig = FnSig::simple(params, None, ret);
+    sig.rejects = rejects;
+    store.intern(Ty::Function(sig))
+}
+
 fn fn_rest(store: &mut TypeStore, params: Vec<ParamTy>, rest: TypeId, ret: TypeId) -> TypeId {
     store.intern(Ty::Function(FnSig::simple(params, Some(rest), ret)))
 }
@@ -95,7 +117,6 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let bool_fn_0 = fn_ty(store, vec![], bool_);
     let num_fn_1 = fn_ty(store, vec![param("x", num)], num);
     let num_variadic = fn_rest(store, vec![], num, num);
-    let str_fn_1 = fn_ty(store, vec![param("s", str_)], str_);
     let str_to_bool = fn_ty(store, vec![param("s", str_)], bool_);
     let str_to_void = fn_ty(store, vec![param("s", str_)], void);
     let str_to_str_or_null = fn_ty(store, vec![param("name", str_)], str_or_null);
@@ -132,6 +153,35 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let ref_error_ty = make_error(store, nom_ref_error);
     let syntax_error_ty = make_error(store, nom_syntax_error);
     let uri_error_ty = make_error(store, nom_uri_error);
+
+    let nom_dom_exception = store.new_nominal("DOMException", Some(nom_error));
+    let nom_abort_error = store.new_nominal("AbortError", Some(nom_dom_exception));
+    let nom_not_allowed_error = store.new_nominal("NotAllowedError", Some(nom_dom_exception));
+    let nom_invalid_char_error =
+        store.new_nominal("InvalidCharacterError", Some(nom_dom_exception));
+    let nom_data_clone_error = store.new_nominal("DataCloneError", Some(nom_dom_exception));
+    let nom_quota_exceeded_error = store.new_nominal("QuotaExceededError", Some(nom_dom_exception));
+
+    let make_dom_exception = |store: &mut TypeStore, nom: NominalId| {
+        let ty = store.object_full(
+            vec![
+                prop("name", str_),
+                prop("message", str_),
+                prop("code", num),
+                opt_prop("stack", str_),
+            ],
+            None,
+            Some(nom),
+        );
+        store.set_nominal_instance_ty(nom, ty);
+        ty
+    };
+    let dom_exception_ty = make_dom_exception(store, nom_dom_exception);
+    let abort_error_ty = make_dom_exception(store, nom_abort_error);
+    let not_allowed_error_ty = make_dom_exception(store, nom_not_allowed_error);
+    let invalid_char_error_ty = make_dom_exception(store, nom_invalid_char_error);
+    let data_clone_error_ty = make_dom_exception(store, nom_data_clone_error);
+    let quota_exceeded_error_ty = make_dom_exception(store, nom_quota_exceeded_error);
 
     let nom_date = store.new_nominal("Date", None);
     let date_ty = store.object_full(
@@ -608,7 +658,18 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let promise_any_arr = store.promise(any_arr);
     let fn_promise_any = fn_ty(store, vec![], promise_any);
     let fn_promise_str = fn_ty(store, vec![], promise_str);
-    let fn_promise_unknown = fn_ty(store, vec![], promise_unknown);
+    let res_json_fn = fn_ty_rejects(
+        store,
+        vec![],
+        promise_any,
+        vec![abort_error_ty, syntax_error_ty, type_error_ty],
+    );
+    let res_body_rejects = vec![abort_error_ty, type_error_ty];
+    let res_text_fn = fn_ty_rejects(store, vec![], promise_str, res_body_rejects.clone());
+    let res_blob_fn = fn_ty_rejects(store, vec![], promise_unknown, res_body_rejects.clone());
+    let res_array_buffer_fn =
+        fn_ty_rejects(store, vec![], promise_unknown, res_body_rejects.clone());
+    let res_form_data_fn = fn_ty_rejects(store, vec![], promise_unknown, res_body_rejects);
 
     let nom_response = store.new_nominal("Response", None);
     let response_ty = store.object_full(
@@ -620,10 +681,11 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("redirected", bool_),
             prop("headers", headers_ty),
             prop("bodyUsed", bool_),
-            prop("json", fn_promise_any),
-            prop("text", fn_promise_str),
-            prop("blob", fn_promise_unknown),
-            prop("arrayBuffer", fn_promise_unknown),
+            prop("json", res_json_fn),
+            prop("text", res_text_fn),
+            prop("blob", res_blob_fn),
+            prop("arrayBuffer", res_array_buffer_fn),
+            prop("formData", res_form_data_fn),
         ],
         None,
         Some(nom_response),
@@ -677,10 +739,11 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
 
     let promise_response = store.promise(response_ty);
     let fetch_input = store.union([str_, url_ty, request_ty]);
-    let fetch_ty = fn_ty(
+    let fetch_ty = fn_ty_rejects(
         store,
         vec![param("input", fetch_input), opt_param("init", unknown)],
         promise_response,
+        vec![abort_error_ty, not_allowed_error_ty, type_error_ty],
     );
 
     let abort_signal_ty = store.object(vec![
@@ -696,10 +759,16 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     ]);
 
     let storage_key_fn = fn_ty(store, vec![param("index", num)], str_or_null);
+    let storage_set_item = fn_ty_throws(
+        store,
+        vec![param("key", str_), param("value", str_)],
+        void,
+        vec![quota_exceeded_error_ty],
+    );
     let storage_ty = store.object(vec![
         prop("length", num),
         prop("getItem", str_to_str_or_null),
-        prop("setItem", str_str_to_void),
+        prop("setItem", storage_set_item),
         prop("removeItem", str_to_void),
         prop("clear", void_fn_0),
         prop("key", storage_key_fn),
@@ -765,12 +834,13 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         prop("random", math_random_fn),
     ]);
 
-    let json_parse = fn_ty(
+    let json_parse = fn_ty_throws(
         store,
         vec![param("text", str_), opt_param("reviver", unknown)],
         any,
+        vec![syntax_error_ty],
     );
-    let json_stringify = fn_ty(
+    let json_stringify = fn_ty_throws(
         store,
         vec![
             param("value", unknown),
@@ -778,6 +848,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             opt_param("space", num_or_str),
         ],
         str_,
+        vec![type_error_ty],
     );
     let json_ty = store.object(vec![
         prop("parse", json_parse),
@@ -902,13 +973,26 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     globals.insert("parseFloat".into(), parse_float_fn);
     globals.insert("isNaN".into(), unknown_to_bool);
     globals.insert("isFinite".into(), unknown_to_bool);
-    globals.insert("encodeURI".into(), str_fn_1);
-    globals.insert("decodeURI".into(), str_fn_1);
-    globals.insert("encodeURIComponent".into(), str_fn_1);
-    globals.insert("decodeURIComponent".into(), str_fn_1);
-    globals.insert("structuredClone".into(), unknown_to_any);
-    globals.insert("atob".into(), str_fn_1);
-    globals.insert("btoa".into(), str_fn_1);
+    let uri_codec_fn = fn_ty_throws(store, vec![param("s", str_)], str_, vec![uri_error_ty]);
+    let base64_codec_fn = fn_ty_throws(
+        store,
+        vec![param("s", str_)],
+        str_,
+        vec![invalid_char_error_ty],
+    );
+    let structured_clone_fn = fn_ty_throws(
+        store,
+        vec![param("value", unknown)],
+        any,
+        vec![data_clone_error_ty],
+    );
+    globals.insert("encodeURI".into(), uri_codec_fn);
+    globals.insert("decodeURI".into(), uri_codec_fn);
+    globals.insert("encodeURIComponent".into(), uri_codec_fn);
+    globals.insert("decodeURIComponent".into(), uri_codec_fn);
+    globals.insert("structuredClone".into(), structured_clone_fn);
+    globals.insert("atob".into(), base64_codec_fn);
+    globals.insert("btoa".into(), base64_codec_fn);
     globals.insert("undefined".into(), undef);
     let nan_ty = store.refined_number(crate::domain::NumDomain::explicit_nan());
     let inf_ty = store.refined_number(crate::domain::NumDomain::pos_inf());
@@ -922,18 +1006,25 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let ref_err_ctor = fn_ty(store, vec![opt_param("message", str_)], ref_error_ty);
     let syn_err_ctor = fn_ty(store, vec![opt_param("message", str_)], syntax_error_ty);
     let uri_err_ctor = fn_ty(store, vec![opt_param("message", str_)], uri_error_ty);
+    let dom_exc_ctor = fn_ty(
+        store,
+        vec![opt_param("message", str_), opt_param("name", str_)],
+        dom_exception_ty,
+    );
     let date_ctor = fn_rest(store, vec![], unknown, date_ty);
-    let regexp_ctor = fn_ty(
+    let regexp_ctor = fn_ty_throws(
         store,
         vec![param("pattern", unknown), opt_param("flags", str_)],
         regexp_ty,
+        vec![syntax_error_ty],
     );
     let wm_ctor = fn_ty(store, vec![], weak_map_ty);
     let ws_ctor = fn_ty(store, vec![], weak_set_ty);
-    let url_ctor = fn_ty(
+    let url_ctor = fn_ty_throws(
         store,
         vec![param("url", str_), opt_param("base", str_)],
         url_ty,
+        vec![type_error_ty],
     );
     let usp_ctor = fn_ty(
         store,
@@ -1006,6 +1097,13 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         "URIError",
         uri_err_ctor,
         uri_error_ty,
+    );
+    add_ctor(
+        &mut globals,
+        &mut ctor_instances,
+        "DOMException",
+        dom_exc_ctor,
+        dom_exception_ty,
     );
     add_ctor(
         &mut globals,

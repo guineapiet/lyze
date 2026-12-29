@@ -199,3 +199,34 @@ setTimeout(() => {
   div(1, y); // warning[may-throw]: RangeError
 }, 0);
 ```
+
+## Builtin sync throws and 2-channel Promise rejections
+
+```js
+await fetch("/api"); // warning[may-throw]: AbortError | NotAllowedError | TypeError
+await fetch("/api").catch(() => null);
+
+try {
+  const res = await fetch("/api");
+  console.log(res.status);
+} catch (e) {
+  const caught = e; // revealed: TypeError | AbortError | NotAllowedError
+  if (e instanceof DOMException) {
+    console.log(e.message, caught);
+  }
+}
+
+async function getData() {
+  const res = await fetch("/api");
+  return res.json();
+}
+await getData(); // warning[may-throw]: AbortError | NotAllowedError | SyntaxError | TypeError
+
+JSON.parse("{}"); // warning[may-throw]: SyntaxError
+try {
+  JSON.parse("{}");
+} catch (e) {
+  const err = e; // revealed: SyntaxError
+  console.log(err.message);
+}
+```

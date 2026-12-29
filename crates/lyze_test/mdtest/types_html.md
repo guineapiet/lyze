@@ -42,8 +42,9 @@ console.log(p);
 
 ```html
 <script type="module">
-const res = await fetch("/api"); // revealed: Response
-const status = res.status; // revealed: number
+const res = await fetch("/api"); // warning[may-throw]: AbortError | NotAllowedError | TypeError
+const resType = res; // revealed: Response
+const status = resType.status; // revealed: number
 const saved = localStorage.getItem("k"); // revealed: string | null
 console.log(status, saved);
 </script>

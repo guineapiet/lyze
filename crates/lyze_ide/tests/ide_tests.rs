@@ -1250,3 +1250,71 @@ fn completions_canvas_members_include_mdn_documentation() {
         );
     }
 }
+
+#[test]
+fn hover_and_signature_help_display_may_reject_and_may_throw() {
+    let f_fetch = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "const p = fet$0ch('/api');\n",
+    ));
+    let h_fetch = hover(&f_fetch.db, f_fetch.cursor_file, f_fetch.cursor_offset)
+        .expect("expected hover for fetch");
+    assert!(
+        h_fetch
+            .contents
+            .contains("// may reject: AbortError | NotAllowedError | TypeError"),
+        "expected may reject line in fetch hover, got:\n{}",
+        h_fetch.contents
+    );
+    assert!(
+        h_fetch.contents.contains("developer.mozilla.org"),
+        "expected MDN reference in fetch hover, got:\n{}",
+        h_fetch.contents
+    );
+
+    let f_sig = fixture(concat!("/", "/", "- /app.js\n", "fetch($0);\n",));
+    let sig_fetch = signature_help(&f_sig.db, f_sig.cursor_file, f_sig.cursor_offset)
+        .expect("expected signature help for fetch(");
+    let doc_fetch = sig_fetch.signatures[0]
+        .documentation
+        .as_deref()
+        .unwrap_or("");
+    assert!(
+        doc_fetch.contains("may reject: AbortError | NotAllowedError | TypeError"),
+        "expected may reject in fetch signature help, got:\n{doc_fetch}"
+    );
+    assert!(
+        doc_fetch.contains("developer.mozilla.org"),
+        "expected MDN ref in fetch signature help, got:\n{doc_fetch}"
+    );
+
+    let f_async = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "async function get$0Data() {\n",
+        "  const res = await fetch('/api');\n",
+        "  return res.json();\n",
+        "}\n",
+    ));
+    let h_async = hover(&f_async.db, f_async.cursor_file, f_async.cursor_offset)
+        .expect("expected hover for getData");
+    assert!(
+        h_async
+            .contents
+            .contains("// may reject: AbortError | NotAllowedError | SyntaxError | TypeError"),
+        "expected propagated may reject on getData hover, got:\n{}",
+        h_async.contents
+    );
+
+    let f_json = fixture(concat!("/", "/", "- /app.js\n", "JSON.par$0se('{}');\n",));
+    let h_json = hover(&f_json.db, f_json.cursor_file, f_json.cursor_offset)
+        .expect("expected hover for JSON.parse");
+    assert!(
+        h_json.contents.contains("// may throw: SyntaxError"),
+        "expected may throw on JSON.parse hover, got:\n{}",
+        h_json.contents
+    );
+}

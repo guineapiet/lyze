@@ -12,8 +12,8 @@ const data = await fetch("/api"); // error[js-syntax]: await
 
 ```html path=module.html
 <script type="module">
-const data = await fetch("/api");
-export const status = data.status;
+const data = await fetch("/api").catch(() => null);
+export const status = data?.status;
 </script>
 ```
 

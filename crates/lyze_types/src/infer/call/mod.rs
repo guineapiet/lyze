@@ -368,13 +368,20 @@ impl<'a> InferCtx<'a> {
                 self.in_expected_throw = prev_exp;
                 self.check_call_sig(expr_id, &sig, args, &arg_tys, allow_fewer_args);
                 self.apply_reentrancy_widening_on_call(callee, args, Some(&sig), env);
+                if !sig.rejects.is_empty() {
+                    self.expr_rejects.insert(expr_id, sig.rejects.clone());
+                } else if !sig.throws.is_empty() && sig.summary.is_none() {
+                    self.record_declared_sync_throws(expr_id, &sig.throws);
+                }
                 if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
                     && let Some(ret) =
                         self.apply_method_call_with_typestate(expr_id, recv, &sig, &arg_tys, env)
                 {
                     return ret;
                 }
-                if let Some(ret) = self.eval_fn_summary_call(expr_id, &sig, args, &arg_tys, env) {
+                if sig.rejects.is_empty()
+                    && let Some(ret) = self.eval_fn_summary_call(expr_id, &sig, args, &arg_tys, env)
+                {
                     return ret;
                 }
                 sig.ret
@@ -606,6 +613,29 @@ impl<'a> InferCtx<'a> {
             }
         }
         false
+    }
+
+    pub(super) fn record_declared_sync_throws(&mut self, expr_id: ExprId, throws: &[TypeId]) {
+        if throws.is_empty() {
+            return;
+        }
+        if let Some((frame, _)) = self.throws_stack.last_mut() {
+            frame.extend(throws.iter().copied());
+        }
+        let names = self.type_display_names(throws);
+        let err_boxes: Vec<Box<str>> = names.iter().map(|s| Box::from(s.as_str())).collect();
+        self.call_throws
+            .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
+        if self.should_emit_may_throw() {
+            self.emit(
+                TypeDiagCode::MayThrow,
+                expr_id,
+                format!("Call may throw `{}`", names.join(" | ")),
+                Some(
+                    "Guard the arguments before calling or wrap in `try { ... } catch`".to_string(),
+                ),
+            );
+        }
     }
 
     pub(super) fn lookup_throw_message(

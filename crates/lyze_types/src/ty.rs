@@ -29,6 +29,7 @@ pub struct FnSig {
     pub rest_param: Option<TypeId>,
     pub ret: TypeId,
     pub throws: Vec<TypeId>,
+    pub rejects: Vec<TypeId>,
     pub summary: Option<Box<ExportedFnSummary>>,
 }
 
@@ -39,6 +40,7 @@ impl FnSig {
             rest_param,
             ret,
             throws: Vec::new(),
+            rejects: Vec::new(),
             summary: None,
         }
     }
@@ -107,6 +109,7 @@ pub struct ExportedFnSig {
     pub rest_param: Option<Box<ExportedTy>>,
     pub ret: Box<ExportedTy>,
     pub throws: Vec<ExportedTy>,
+    pub rejects: Vec<ExportedTy>,
     pub summary: Option<Box<ExportedFnSummary>>,
 }
 
@@ -1332,6 +1335,11 @@ fn export_fn_sig(store: &TypeStore, sig: &FnSig, depth: usize) -> ExportedFnSig 
             .iter()
             .map(|&t| export_ty_inner(store, t, depth))
             .collect(),
+        rejects: sig
+            .rejects
+            .iter()
+            .map(|&t| export_ty_inner(store, t, depth))
+            .collect(),
         summary: sig.summary.clone(),
     }
 }
@@ -1444,6 +1452,7 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
         rest_param: sig.rest_param.as_deref().map(|r| import_ty(store, r)),
         ret: import_ty(store, &sig.ret),
         throws: sig.throws.iter().map(|t| import_ty(store, t)).collect(),
+        rejects: sig.rejects.iter().map(|t| import_ty(store, t)).collect(),
         summary: sig.summary.clone(),
     }
 }

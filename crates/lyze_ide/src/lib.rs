@@ -588,15 +588,42 @@ fn fn_domain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {
         .collect()
 }
 
+fn fn_reject_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {
+    let mut names: Vec<String> = sig
+        .rejects
+        .iter()
+        .map(|&t| {
+            if let Ty::Object(obj) = store.get(t)
+                && let Some(nom) = obj.nominal
+            {
+                return store.nominal_name(nom).to_string();
+            }
+            store.display(t)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
     let Ty::Function(sig) = store.get(ty) else {
         return None;
     };
-    let names = fn_domain_throw_names(store, sig);
-    if names.is_empty() {
-        return None;
+    let mut lines = Vec::new();
+    let throw_names = fn_domain_throw_names(store, sig);
+    if !throw_names.is_empty() {
+        lines.push(format!("// may throw: {}", throw_names.join(" | ")));
     }
-    Some(format!("// may throw: {}", names.join(" | ")))
+    let reject_names = fn_reject_names(store, sig);
+    if !reject_names.is_empty() {
+        lines.push(format!("// may reject: {}", reject_names.join(" | ")));
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
 }
 
 fn display_ty_for_hover(store: &TypeStore, ty: TypeId) -> String {
@@ -763,7 +790,14 @@ fn hover_in_unit(
                     let display = ty
                         .map(|t| display_ty_for_hover(&unit.inference.store, t))
                         .unwrap_or_else(|| "unknown".to_string());
-                    let mut contents = format!("```js\n(global) {}: {display}\n```", ref_data.name);
+                    let throw_line = ty
+                        .and_then(|t| fn_throw_suffix(&unit.inference.store, t))
+                        .map(|s| format!("\n{s}"))
+                        .unwrap_or_default();
+                    let mut contents = format!(
+                        "```js\n(global) {}: {display}{throw_line}\n```",
+                        ref_data.name
+                    );
                     if let Some(d) = doc {
                         contents.push_str("\n\n");
                         contents.push_str(d);
@@ -808,6 +842,7 @@ fn hover_in_unit(
                     let declared_has_throws = fn_throw_suffix(&unit.inference.store, ty).is_some();
                     call_site_throw_line(unit, idx, declared_has_throws)
                         .flatten()
+                        .or_else(|| fn_throw_suffix(&unit.inference.store, ty))
                         .map(|s| format!("\n{s}"))
                 })
                 .unwrap_or_default();
@@ -1306,11 +1341,15 @@ fn format_fn_sig_info(
     let ret = store.display(sig.ret);
     let label = format!("({}) => {ret}", param_labels.join(", "));
     let throw_names = fn_domain_throw_names(store, sig);
-    let throw_doc = if !throw_names.is_empty() {
-        Some(format!("may throw: {}", throw_names.join(" | ")))
-    } else {
-        None
-    };
+    let reject_names = fn_reject_names(store, sig);
+    let mut effect_lines = Vec::new();
+    if !throw_names.is_empty() {
+        effect_lines.push(format!("may throw: {}", throw_names.join(" | ")));
+    }
+    if !reject_names.is_empty() {
+        effect_lines.push(format!("may reject: {}", reject_names.join(" | ")));
+    }
+    let throw_doc = (!effect_lines.is_empty()).then(|| effect_lines.join("\n"));
     let doc = match (documentation.cloned(), throw_doc) {
         (Some(d), Some(t)) => Some(format!("{d}\n\n{t}")),
         (Some(d), None) => Some(d),
