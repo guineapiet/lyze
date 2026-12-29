@@ -232,6 +232,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -346,6 +355,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "gen-lsp-types"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b64887ac3a8083427ae935a7296db876871582cd57eac077564f8bc18fa49116"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -721,6 +740,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lsp-server"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ee25a31f2e571e426eef2896179450cafc7e2f5be00d8a93b1c2d21c0ff7656"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+
+[[package]]
 name = "lyze_check"
 version = "0.1.0"
 dependencies = [
@@ -740,6 +772,7 @@ dependencies = [
  "insta",
  "lyze_check",
  "lyze_db",
+ "lyze_server",
  "miette",
  "rayon",
  "serde",
@@ -767,6 +800,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyze_ide"
+version = "0.1.0"
+dependencies = [
+ "lyze_check",
+ "lyze_db",
+ "lyze_hir",
+ "lyze_resolve",
+ "lyze_types",
+]
+
+[[package]]
 name = "lyze_resolve"
 version = "0.1.0"
 dependencies = [
@@ -774,6 +818,23 @@ dependencies = [
  "lyze_hir",
  "oxc_resolver",
  "salsa",
+ "url",
+]
+
+[[package]]
+name = "lyze_server"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "gen-lsp-types",
+ "ignore",
+ "lsp-server",
+ "lyze_check",
+ "lyze_db",
+ "lyze_hir",
+ "lyze_ide",
+ "salsa",
+ "serde_json",
  "url",
 ]
 

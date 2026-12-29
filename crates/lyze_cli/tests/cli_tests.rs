@@ -301,12 +301,103 @@ fn check_strict_flags_unannotated_param_member_access() {
 }
 
 #[test]
-fn lsp_stub_exits_two() {
-    let output = run_lyze(&["lsp"]);
-    assert_eq!(output.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("lyze lsp is not implemented yet (planned for Milestone 4)"),
-        "{stderr}"
+fn lsp_stdio_smoke_initialize_shutdown_exit() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    fn send_msg(stdin: &mut impl Write, payload: &serde_json::Value) {
+        let body = serde_json::to_string(payload).unwrap();
+        write!(stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn read_msg(reader: &mut impl BufRead) -> serde_json::Value {
+        let mut content_length: usize = 0;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).unwrap();
+            assert!(n > 0, "unexpected EOF from lyze lsp");
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                content_length = rest.trim().parse().unwrap();
+            }
+        }
+        let mut buf = vec![0u8; content_length];
+        reader.read_exact(&mut buf).unwrap();
+        serde_json::from_slice(&buf).unwrap()
+    }
+
+    let mut child = lyze_cmd()
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn lyze lsp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_msg(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "processId": null,
+                "rootUri": null,
+                "capabilities": {}
+            }
+        }),
     );
+
+    let init_resp = read_msg(&mut stdout);
+    assert_eq!(init_resp["id"], 1);
+    let caps = &init_resp["result"]["capabilities"];
+    assert_eq!(caps["positionEncoding"], "utf-16");
+    assert_eq!(caps["hoverProvider"], true);
+    assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(caps["inlayHintProvider"], true);
+    assert!(caps.get("documentFormattingProvider").is_none());
+    assert!(caps.get("documentRangeFormattingProvider").is_none());
+
+    send_msg(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        }),
+    );
+
+    send_msg(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "shutdown",
+            "params": null
+        }),
+    );
+
+    let shutdown_resp = read_msg(&mut stdout);
+    assert_eq!(shutdown_resp["id"], 2);
+    assert!(shutdown_resp["error"].is_null());
+
+    send_msg(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "exit",
+            "params": null
+        }),
+    );
+    drop(stdin);
+
+    let status = child.wait().expect("failed to wait on lyze lsp");
+    assert_eq!(status.code(), Some(0));
 }

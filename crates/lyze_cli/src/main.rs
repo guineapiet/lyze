@@ -150,10 +150,13 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Check(args) => run_check(&args),
-        Command::Lsp => {
-            eprintln!("lyze lsp is not implemented yet (planned for Milestone 4)");
-            EXIT_FATAL
-        }
+        Command::Lsp => match lyze_server::run_stdio() {
+            Ok(()) => EXIT_CLEAN,
+            Err(err) => {
+                eprintln!("error: {err}");
+                EXIT_FATAL
+            }
+        },
     };
     ExitCode::from(code)
 }

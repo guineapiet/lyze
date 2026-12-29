@@ -13,6 +13,7 @@ clap.workspace = true
 ignore.workspace = true
 lyze_check.workspace = true
 lyze_db.workspace = true
+lyze_server.workspace = true
 miette.workspace = true
 rayon.workspace = true
 serde.workspace = true

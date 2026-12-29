@@ -15,11 +15,18 @@ lyze_hir = { path = "crates/lyze_hir" }
 lyze_resolve = { path = "crates/lyze_resolve" }
 lyze_types = { path = "crates/lyze_types" }
 lyze_check = { path = "crates/lyze_check" }
+lyze_ide = { path = "crates/lyze_ide" }
+lyze_server = { path = "crates/lyze_server" }
 
 # Incremental engine & text positions
 salsa = "0.29.0"
 line-index = "0.1.2"
 text-size = "1.1.1"
+
+# LSP
+lsp-server = "0.10.0"
+gen-lsp-types = "0.11.0"
+crossbeam-channel = "0.5.17"
 
 # Parsing (isolated in lyze_syntax)
 oxc_allocator = "0.165.1"
