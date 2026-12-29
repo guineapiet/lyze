@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use gen_lsp_types::{
-    Code, CompletionItem, CompletionItemKind, Diagnostic, DiagnosticRelatedInformation,
-    DiagnosticSeverity, DocumentSymbol, InlayHint, InlayHintKind, Label, Location, Message,
-    Position, Range, SymbolKind, Uri,
+    ActiveParameter, Code, CompletionItem, CompletionItemKind, Diagnostic,
+    DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol, Documentation, InlayHint,
+    InlayHintKind, Label, Location, MarkupContent, MarkupKind, Message, ParameterInformation,
+    ParameterInformationLabel, Position, Range, SignatureHelp, SignatureInformation, SymbolKind,
+    Uri,
 };
 use lyze_db::{LineCol, PositionEncoding, SourceLineIndex};
 use lyze_hir::TextSpan;
@@ -11,7 +13,7 @@ use lyze_ide::{
     CompletionItem as IdeCompletionItem, CompletionKind as IdeCompletionKind,
     Diagnostic as IdeDiagnostic, DocumentSymbol as IdeDocumentSymbol, InlayHint as IdeInlayHint,
     InlayHintKind as IdeInlayHintKind, Location as IdeLocation, Severity,
-    SymbolKind as IdeSymbolKind,
+    SignatureHelpResult as IdeSignatureHelp, SymbolKind as IdeSymbolKind,
 };
 use url::Url;
 
@@ -213,5 +215,37 @@ pub(crate) fn to_lsp_document_symbol(
         range,
         selection_range: range,
         children: None,
+    }
+}
+
+pub(crate) fn to_lsp_signature_help(sig_help: &IdeSignatureHelp) -> SignatureHelp {
+    let signatures = sig_help
+        .signatures
+        .iter()
+        .map(|s| SignatureInformation {
+            label: s.label.clone(),
+            documentation: s.documentation.as_ref().map(|d| {
+                Documentation::MarkupContent(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: d.clone(),
+                })
+            }),
+            parameters: Some(
+                s.params
+                    .iter()
+                    .map(|p| ParameterInformation {
+                        label: ParameterInformationLabel::String(p.label.clone()),
+                        documentation: None,
+                    })
+                    .collect(),
+            ),
+            active_parameter: None,
+        })
+        .collect();
+
+    SignatureHelp {
+        signatures,
+        active_signature: Some(sig_help.active_signature),
+        active_parameter: Some(ActiveParameter::Int(sig_help.active_parameter)),
     }
 }

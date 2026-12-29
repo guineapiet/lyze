@@ -205,6 +205,78 @@ fn initialize_negotiates_encoding_and_omits_formatting() {
 }
 
 #[test]
+fn signature_help_capability_response_and_jsdoc_hover() {
+    let dir = TempDir::new("sighelp_jsdoc");
+    let js_text = concat!(
+        "/",
+        "**\n",
+        " * Adds two numbers.\n",
+        " * @param {number} a\n",
+        " * @param {number} b\n",
+        " * @returns {number}\n",
+        " * @deprecated Use sum\n",
+        " *",
+        "/\n",
+        "function add(a, b) { return a + b; }\n",
+        "add(1, );\n",
+    );
+    let js_path = dir.write("sig.js", js_text);
+
+    let (mut h, init) = LspHarness::start(dir.path(), pull_caps());
+    let triggers = init["capabilities"]["signatureHelpProvider"]["triggerCharacters"]
+        .as_array()
+        .expect("missing signatureHelpProvider.triggerCharacters");
+    assert!(triggers.iter().any(|v| v == "("), "{triggers:?}");
+    assert!(triggers.iter().any(|v| v == ","), "{triggers:?}");
+
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": uri(&js_path),
+                "languageId": "javascript",
+                "version": 1,
+                "text": js_text
+            }
+        }),
+    );
+
+    let sig_pos = find_pos(js_text, ");", PositionEncoding::Utf16);
+    let sig_help = h.request(
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": { "uri": uri(&js_path) },
+            "position": sig_pos
+        }),
+    );
+    assert_eq!(sig_help["activeParameter"], 1, "{sig_help}");
+    assert_eq!(
+        sig_help["signatures"][0]["label"], "(a: number, b: number) => number",
+        "{sig_help}"
+    );
+    assert!(
+        sig_help["signatures"][0]["documentation"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("Adds two numbers.")),
+        "{sig_help}"
+    );
+
+    let hover_pos = find_pos(js_text, "add(a", PositionEncoding::Utf16);
+    let hover = h.request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": uri(&js_path) },
+            "position": hover_pos
+        }),
+    );
+    let hover_val = hover["contents"]["value"].as_str().unwrap_or("");
+    assert!(hover_val.contains("Adds two numbers."), "{hover}");
+    assert!(hover_val.contains("**Deprecated:** Use sum"), "{hover}");
+
+    h.shutdown();
+}
+
+#[test]
 fn e2e_js_and_html_features() {
     let dir = TempDir::new("e2e");
     let helper_js = "export function greet(name) {\n  return name.toUpperCase();\n}\n";

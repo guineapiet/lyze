@@ -16,9 +16,10 @@ use gen_lsp_types::{
     FullDocumentDiagnosticReport, Hover, HoverParams, Id, InitializeParams, InlayHintParams,
     MarkupContent, MarkupKind, PositionEncodingKind, PublishDiagnosticsParams, ReferenceParams,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport, Save,
-    SaveOptions, ServerCapabilities, TextDocumentContentChangeEvent, TextDocumentSync,
-    TextDocumentSyncKind, TextDocumentSyncOptions, UnchangedDocumentDiagnosticReport, Uri,
-    WorkDoneProgressOptions, WorkspaceFolders,
+    SaveOptions, ServerCapabilities, SignatureHelpOptions, SignatureHelpParams,
+    TextDocumentContentChangeEvent, TextDocumentSync, TextDocumentSyncKind,
+    TextDocumentSyncOptions, UnchangedDocumentDiagnosticReport, Uri, WorkDoneProgressOptions,
+    WorkspaceFolders,
 };
 use ignore::WalkBuilder;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -32,7 +33,8 @@ use serde_json::Value;
 
 use crate::convert::{
     diagnostics_result_id, path_to_uri, pos_to_byte_offset, to_lsp_completion_item,
-    to_lsp_diagnostic, to_lsp_document_symbol, to_lsp_inlay_hint, to_lsp_location, uri_to_path,
+    to_lsp_diagnostic, to_lsp_document_symbol, to_lsp_inlay_hint, to_lsp_location,
+    to_lsp_signature_help, uri_to_path,
 };
 
 struct WorkItem {
@@ -173,6 +175,10 @@ fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
             ]),
             ..Default::default()
         }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".to_string(), ",".to_string()]),
+            ..Default::default()
+        }),
         document_symbol_provider: Some(true.into()),
         diagnostic_provider: Some(DiagnosticProvider::DiagnosticOptions(DiagnosticOptions {
             identifier: Some("lyze".to_string()),
@@ -295,6 +301,7 @@ fn is_supported_request(method: &str) -> bool {
             | "textDocument/references"
             | "textDocument/inlayHint"
             | "textDocument/completion"
+            | "textDocument/signatureHelp"
             | "textDocument/documentSymbol"
     )
 }
@@ -533,6 +540,7 @@ fn dispatch_request(db: &RootDatabase, encoding: PositionEncoding, req: Request)
         "textDocument/references" => handle_references(db, encoding, req.params),
         "textDocument/inlayHint" => handle_inlay_hint(db, encoding, req.params),
         "textDocument/completion" => handle_completion(db, encoding, req.params),
+        "textDocument/signatureHelp" => handle_signature_help(db, encoding, req.params),
         "textDocument/documentSymbol" => handle_document_symbol(db, encoding, req.params),
         method => {
             return Response::new_err(
@@ -718,6 +726,27 @@ fn handle_completion(
         .collect();
     let resp = CompletionResponse::from(items);
     serde_json::to_value(resp).map_err(|e| (ErrorCode::InternalError, e.to_string()))
+}
+
+fn handle_signature_help(
+    db: &RootDatabase,
+    encoding: PositionEncoding,
+    params: Value,
+) -> Result<Value, (ErrorCode, String)> {
+    let params: SignatureHelpParams =
+        serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))?;
+    let td_pos = params.text_document_position_params;
+    let Some(file) = file_from_uri(db, &td_pos.text_document.uri) else {
+        return Ok(Value::Null);
+    };
+    let text = file.text(db);
+    let idx = line_index(db, file);
+    let offset = pos_to_byte_offset(idx, td_pos.position, encoding, text);
+    let Some(res) = lyze_ide::signature_help(db, file, offset) else {
+        return Ok(Value::Null);
+    };
+    serde_json::to_value(to_lsp_signature_help(&res))
+        .map_err(|e| (ErrorCode::InternalError, e.to_string()))
 }
 
 fn handle_document_symbol(

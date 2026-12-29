@@ -4,7 +4,7 @@ use lyze_db::{Durability, RootDatabase, SourceFile};
 use lyze_hir::TextSpan;
 use lyze_ide::{
     CheckOptions, CompletionKind, InlayHintKind, SymbolKind, completions, diagnostics,
-    document_symbols, find_references, goto_definition, hover, inlay_hints,
+    document_symbols, find_references, goto_definition, hover, inlay_hints, signature_help,
 };
 
 struct Fixture {
@@ -506,4 +506,138 @@ fn document_symbols_js_and_html() {
         html_summary,
         vec![("a", SymbolKind::Variable), ("run", SymbolKind::Function)]
     );
+}
+
+#[test]
+fn hover_jsdoc_summary_and_deprecated_local_imported_and_html() {
+    let f_local = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "/",
+        "**\n",
+        " * Adds two numbers.\n",
+        " * @param {number} a\n",
+        " * @param {number} b\n",
+        " * @returns {number}\n",
+        " * @deprecated Use sum instead\n",
+        " *",
+        "/\n",
+        "function add$0(a, b) { return a + b; }\n",
+    ));
+    let h_local = hover(&f_local.db, f_local.cursor_file, f_local.cursor_offset).unwrap();
+    assert!(
+        h_local.contents.contains("Adds two numbers."),
+        "{h_local:?}"
+    );
+    assert!(
+        h_local.contents.contains("**Deprecated:** Use sum instead"),
+        "{h_local:?}"
+    );
+
+    let f_import = fixture(concat!(
+        "/",
+        "/",
+        "- /math.js\n",
+        "/",
+        "**\n",
+        " * Multiplies values.\n",
+        " * @param {number} a\n",
+        " * @param {number} b\n",
+        " * @returns {number}\n",
+        " * @deprecated\n",
+        " *",
+        "/\n",
+        "export function mul(a, b) { return a * b; }\n",
+        "/",
+        "/",
+        "- /main.js\n",
+        "import { mul } from './math.js';\n",
+        "mul$0(2, 3);\n",
+    ));
+    let h_import = hover(&f_import.db, f_import.cursor_file, f_import.cursor_offset).unwrap();
+    assert!(
+        h_import.contents.contains("Multiplies values."),
+        "{h_import:?}"
+    );
+    assert!(h_import.contents.contains("**Deprecated**"), "{h_import:?}");
+
+    let f_html = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>\n",
+        "/",
+        "**\n",
+        " * Greets a user.\n",
+        " * @deprecated Use hello\n",
+        " *",
+        "/\n",
+        "function greet() { return 'hi'; }\n",
+        "gre$0et();\n",
+        "</script>\n",
+    ));
+    let h_html = hover(&f_html.db, f_html.cursor_file, f_html.cursor_offset).unwrap();
+    assert!(h_html.contents.contains("Greets a user."), "{h_html:?}");
+    assert!(
+        h_html.contents.contains("**Deprecated:** Use hello"),
+        "{h_html:?}"
+    );
+}
+
+#[test]
+fn signature_help_local_jsdoc_and_html_overloaded_dom() {
+    let f_local = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "/",
+        "**\n",
+        " * Adds two numbers.\n",
+        " * @param {number} a\n",
+        " * @param {number} b\n",
+        " * @returns {number}\n",
+        " *",
+        "/\n",
+        "function add(a, b) { return a + b; }\n",
+        "add(1, $0\n",
+    ));
+    let sh = signature_help(&f_local.db, f_local.cursor_file, f_local.cursor_offset).unwrap();
+    assert_eq!(sh.active_parameter, 1);
+    assert_eq!(sh.signatures.len(), 1);
+    assert_eq!(sh.signatures[0].label, "(a: number, b: number) => number");
+    assert_eq!(
+        sh.signatures[0].documentation.as_deref(),
+        Some("Adds two numbers.")
+    );
+    assert_eq!(sh.signatures[0].params.len(), 2);
+    assert_eq!(sh.signatures[0].params[0].label, "a: number");
+    assert_eq!(sh.signatures[0].params[1].label, "b: number");
+
+    let f_nested = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "function add(a, b) { return a + b; }\n",
+        "add('a, b', $0\n",
+    ));
+    let sh_nested =
+        signature_help(&f_nested.db, f_nested.cursor_file, f_nested.cursor_offset).unwrap();
+    assert_eq!(sh_nested.active_parameter, 1);
+
+    let f_html = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>document.querySelector($0</script>\n",
+    ));
+    let sh_html = signature_help(&f_html.db, f_html.cursor_file, f_html.cursor_offset).unwrap();
+    assert!(
+        sh_html.signatures.len() > 1,
+        "expected overloaded querySelector signatures, got: {sh_html:?}"
+    );
+    assert_eq!(sh_html.active_parameter, 0);
+
+    let f_markup = fixture(concat!("/", "/", "- /index.html\n", "<div>($0</div>\n",));
+    assert!(signature_help(&f_markup.db, f_markup.cursor_file, f_markup.cursor_offset).is_none());
 }
