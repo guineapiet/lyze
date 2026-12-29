@@ -66,11 +66,11 @@ mod tests {
             InferOptions::default(),
         );
         assert_eq!(binding_display(&hir, &res, "c"), "42");
-        assert_eq!(binding_display(&hir, &res, "l"), "number");
+        assert_eq!(binding_display(&hir, &res, "l"), "42");
         assert_eq!(binding_display(&hir, &res, "s"), "\"hello\"");
-        assert_eq!(binding_display(&hir, &res, "ls"), "string");
+        assert_eq!(binding_display(&hir, &res, "ls"), "\"hello\"");
         assert_eq!(binding_display(&hir, &res, "b"), "true");
-        assert_eq!(binding_display(&hir, &res, "lb"), "boolean");
+        assert_eq!(binding_display(&hir, &res, "lb"), "true");
         assert_eq!(binding_display(&hir, &res, "obj"), "{ k: number }");
         assert_eq!(binding_display(&hir, &res, "arr"), "number[]");
         assert!(res.diagnostics.is_empty());
@@ -393,7 +393,7 @@ mod tests {
             "function f() {\n  let x = 1;\n  try { x = 'boom'; throw new Error(); } catch (e) { x; }\n}\n",
             InferOptions::default(),
         );
-        assert_eq!(last_ref_display(&hir_try, &res_try, "x"), "number | string");
+        assert_eq!(last_ref_display(&hir_try, &res_try, "x"), "1 | \"boom\"");
 
         let (hir_fin, res_fin) = infer_js(
             "function g() {\n  try { return 1; } finally { const z = document.querySelector('input'); z.value; }\n}\n",
@@ -412,7 +412,7 @@ mod tests {
             "let v = 1;\nwhile (true) { v = 'hi'; break; }\nv;\n",
             InferOptions::default(),
         );
-        assert_eq!(last_ref_display(&hir_brk, &res_brk, "v"), "string");
+        assert_eq!(last_ref_display(&hir_brk, &res_brk, "v"), "\"hi\"");
 
         let (hir_cls, res_cls) = infer_js(
             "class Box {\n  static tag = 'box';\n  static make() { return new Box(); }\n  get label() { return 'ok'; }\n}\nconst b = new Box();\nconst lbl = b.label;\nconst t = Box.tag;\nconst b2 = Box.make();\n",
@@ -446,5 +446,74 @@ mod tests {
         assert_eq!(binding_display(&hir_m, &res_m, "f"), "number | undefined");
         assert!(res_m.diagnostics.is_empty());
         let _ = hir_m;
+    }
+
+    #[test]
+    fn slice1_dual_view_predicate_alias_and_sync_callbacks() {
+        let (hir_dv, res_dv) = infer_js(
+            "let x = null;\nx = 'hello';\nx.length;\n",
+            InferOptions::default(),
+        );
+        let x_idx = hir_dv
+            .bindings
+            .iter()
+            .position(|b| &*b.name == "x")
+            .unwrap();
+        assert_eq!(
+            res_dv.store.display(res_dv.binding_init_types[x_idx]),
+            "null"
+        );
+        assert_eq!(
+            res_dv.store.display(res_dv.binding_types[x_idx]),
+            "\"hello\" | null"
+        );
+        assert_eq!(last_ref_display(&hir_dv, &res_dv, "x"), "\"hello\"");
+        assert!(res_dv.diagnostics.is_empty());
+
+        let (_, res_neg) = infer_js(
+            "let x = null;\nif (Math.random() > 0.5) { x = 'hello'; }\nx.length;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_neg), vec![TypeDiagCode::NullableAccess]);
+
+        let (hir_coal, res_coal) = infer_js(
+            "let s = 'a';\ns = 'b';\ns = 'c';\ns = 'd';\ns = 'e';\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_coal, &res_coal, "s"), "string");
+        assert_eq!(
+            res_coal.store.display(res_coal.binding_init_types[0]),
+            "\"a\""
+        );
+
+        let (hir_pred, res_pred) = infer_js(
+            "function f(x, y) {\n  const ok = typeof x === 'string' && y !== null;\n  if (ok) {\n    const xl = x.length;\n    const ys = y;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_pred, &res_pred, "xl"), "number");
+        assert!(res_pred.diagnostics.is_empty());
+
+        let (hir_stale, res_stale) = infer_js(
+            "function g(x) {\n  let y = localStorage.getItem('k');\n  const ok = typeof x === 'string' && y !== null;\n  y = null;\n  if (ok) {\n    const a = x.length;\n    const b = y.length;\n  }\n}\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir_stale, &res_stale, "a"), "number");
+        assert_eq!(diag_codes(&res_stale), vec![TypeDiagCode::NullableAccess]);
+
+        let (_, res_sync) = infer_js(
+            "const items = ['a', 'b'];\nlet prefix = 'id_';\nconst ids = items.map(s => prefix.toUpperCase() + s);\nprefix = null;\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_sync.diagnostics.is_empty(),
+            "sync callback should preserve flow type: {:?}",
+            res_sync.diagnostics
+        );
+
+        let (_, res_esc) = infer_js(
+            "let prefix = localStorage.getItem('p');\nif (prefix) {\n  setTimeout(() => prefix.toUpperCase(), 0);\n}\nprefix = null;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_esc), vec![TypeDiagCode::NullableAccess]);
     }
 }

@@ -3,7 +3,9 @@ use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
 use crate::builtins::lookup_member_on_type;
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
-use super::{FlowEnv, InferCtx};
+use super::{FlowEnv, InferCtx, StoredPredicate};
+
+const MAX_PREDICATE_DEPTH: u8 = 4;
 
 pub(super) enum NarrowTarget {
     Binding(BindingId),
@@ -28,19 +30,158 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    pub(super) fn capture_predicate_alias(
+        &self,
+        binding: BindingId,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+    ) {
+        if !self.is_predicate_expr(expr_id, 0) {
+            return;
+        }
+        let mut refs = Vec::new();
+        self.collect_predicate_bindings(expr_id, 0, &mut refs);
+        refs.sort_by_key(|b| b.0);
+        refs.dedup();
+        if refs.is_empty() {
+            return;
+        }
+        let rev_stamps = refs.into_iter().map(|b| (b, env.get_rev(b))).collect();
+        env.predicate_aliases.insert(
+            binding,
+            StoredPredicate {
+                expr_id,
+                rev_stamps,
+            },
+        );
+    }
+
+    fn is_predicate_expr(&self, expr_id: ExprId, depth: u8) -> bool {
+        if depth > MAX_PREDICATE_DEPTH {
+            return false;
+        }
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Binary { op, .. } => matches!(
+                op,
+                BinaryOp::StrictEq
+                    | BinaryOp::StrictNeq
+                    | BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::Instanceof
+                    | BinaryOp::In
+            ),
+            Expr::Call { callee, .. } => {
+                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
+                    && &**prop == "isArray"
+                    && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                    && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                {
+                    return true;
+                }
+                false
+            }
+            Expr::Unary {
+                op: UnaryOp::Not,
+                arg,
+            } => self.is_predicate_expr(*arg, depth + 1),
+            Expr::Logical {
+                op: LogicalOp::And | LogicalOp::Or,
+                left,
+                right,
+            } => {
+                self.is_predicate_expr(*left, depth + 1)
+                    || self.is_predicate_expr(*right, depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    fn collect_predicate_bindings(&self, expr_id: ExprId, depth: u8, out: &mut Vec<BindingId>) {
+        if depth > MAX_PREDICATE_DEPTH {
+            return;
+        }
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Ident { ref_id } => {
+                if let Some(b) = self.hir.references[ref_id.0 as usize].resolved {
+                    out.push(b);
+                }
+            }
+            Expr::Member { object, .. } => {
+                self.collect_predicate_bindings(*object, depth + 1, out);
+            }
+            Expr::Unary { arg, .. } => {
+                self.collect_predicate_bindings(*arg, depth + 1, out);
+            }
+            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                self.collect_predicate_bindings(*left, depth + 1, out);
+                self.collect_predicate_bindings(*right, depth + 1, out);
+            }
+            Expr::Call { args, .. } => {
+                for &arg in args {
+                    self.collect_predicate_bindings(arg, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_and_conjuncts(&self, expr_id: ExprId, depth: u8, out: &mut Vec<ExprId>) {
+        if depth < MAX_PREDICATE_DEPTH
+            && let Expr::Logical {
+                op: LogicalOp::And,
+                left,
+                right,
+            } = self.hir.exprs[expr_id.0 as usize]
+        {
+            self.collect_and_conjuncts(left, depth + 1, out);
+            self.collect_and_conjuncts(right, depth + 1, out);
+            return;
+        }
+        out.push(expr_id);
+    }
+
+    fn predicate_stamps_fresh(
+        &self,
+        expr_id: ExprId,
+        stamps: &[(BindingId, u32)],
+        env: &FlowEnv,
+    ) -> bool {
+        let mut refs = Vec::new();
+        self.collect_predicate_bindings(expr_id, 0, &mut refs);
+        refs.into_iter().all(|b| {
+            stamps
+                .iter()
+                .find(|(sb, _)| *sb == b)
+                .is_some_and(|(_, rev)| env.get_rev(b) == *rev)
+        })
+    }
+
     pub(super) fn apply_condition_narrowing(
         &mut self,
         expr_id: ExprId,
         truthy: bool,
         env: &mut FlowEnv,
     ) {
+        self.apply_condition_narrowing_depth(expr_id, truthy, env, 0);
+    }
+
+    fn apply_condition_narrowing_depth(
+        &mut self,
+        expr_id: ExprId,
+        truthy: bool,
+        env: &mut FlowEnv,
+        depth: u8,
+    ) {
+        if depth > MAX_PREDICATE_DEPTH {
+            return;
+        }
         let expr = self.hir.exprs[expr_id.0 as usize].clone();
         match expr {
             Expr::Unary {
                 op: UnaryOp::Not,
                 arg,
             } => {
-                self.apply_condition_narrowing(arg, !truthy, env);
+                self.apply_condition_narrowing_depth(arg, !truthy, env, depth + 1);
             }
             Expr::Logical {
                 op: LogicalOp::And,
@@ -48,8 +189,8 @@ impl<'a> InferCtx<'a> {
                 right,
             } => {
                 if truthy {
-                    self.apply_condition_narrowing(left, true, env);
-                    self.apply_condition_narrowing(right, true, env);
+                    self.apply_condition_narrowing_depth(left, true, env, depth + 1);
+                    self.apply_condition_narrowing_depth(right, true, env, depth + 1);
                 }
             }
             Expr::Logical {
@@ -58,8 +199,8 @@ impl<'a> InferCtx<'a> {
                 right,
             } => {
                 if !truthy {
-                    self.apply_condition_narrowing(left, false, env);
-                    self.apply_condition_narrowing(right, false, env);
+                    self.apply_condition_narrowing_depth(left, false, env, depth + 1);
+                    self.apply_condition_narrowing_depth(right, false, env, depth + 1);
                 }
             }
             Expr::Binary { op, left, right } => {
@@ -80,6 +221,39 @@ impl<'a> InferCtx<'a> {
                         self.exclude_array_type(cur)
                     };
                     self.set_target_type(&target, next, env);
+                }
+            }
+            Expr::Ident { ref_id } => {
+                if let Some(b) = self.hir.references[ref_id.0 as usize].resolved {
+                    if let Some(pred) = env.predicate_aliases.get(&b).cloned() {
+                        if truthy {
+                            let mut conjuncts = Vec::new();
+                            self.collect_and_conjuncts(pred.expr_id, 0, &mut conjuncts);
+                            for c in conjuncts {
+                                if self.predicate_stamps_fresh(c, &pred.rev_stamps, env) {
+                                    self.apply_condition_narrowing_depth(c, true, env, depth + 1);
+                                }
+                            }
+                        } else if pred
+                            .rev_stamps
+                            .iter()
+                            .all(|(rb, rev)| env.get_rev(*rb) == *rev)
+                        {
+                            self.apply_condition_narrowing_depth(
+                                pred.expr_id,
+                                false,
+                                env,
+                                depth + 1,
+                            );
+                        }
+                    }
+                    let cur = env.get_binding(b);
+                    let next = if truthy {
+                        self.store.keep_truthy(cur)
+                    } else {
+                        self.store.keep_falsy(cur)
+                    };
+                    env.narrow_binding(b, next);
                 }
             }
             _ => {

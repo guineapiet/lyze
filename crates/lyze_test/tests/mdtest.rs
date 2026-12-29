@@ -88,7 +88,7 @@ fn revealed_expectation_matches_and_reports_mismatches() {
 
 ```js
 const x = 1; // revealed: 1
-let y = 1; // revealed: number
+let y = 1; // revealed: 1
 ```
 ";
     run_mdtest_str("unit.md", md_ok).expect("revealed types should match");

@@ -5,8 +5,8 @@ use lyze_check::InferredUnit;
 pub use lyze_check::{CheckOptions, Diagnostic, Severity};
 use lyze_db::{Db, FileKind, JsUnit, RootDatabase, ScriptId, SourceFile};
 use lyze_hir::{
-    BindingId, BindingKind, HirSourceMap, HirUnit, JsDocInfo, Pattern, ScriptKind, Stmt, TextSpan,
-    html_importmap_data, html_importmap_source_map, html_script_body, html_source_map,
+    BindingId, BindingKind, Expr, HirSourceMap, HirUnit, JsDocInfo, Pattern, ScriptKind, Stmt,
+    TextSpan, html_importmap_data, html_importmap_source_map, html_script_body, html_source_map,
     html_structure, unit_hir, unit_source_map,
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
@@ -175,10 +175,20 @@ pub fn inlay_hints(db: &dyn Db, file: SourceFile, range: Option<TextSpan>) -> Ve
                     collect_pattern_bindings(&decl.pattern, &mut bindings);
                     for binding_id in bindings {
                         let idx = binding_id.0 as usize;
-                        let Some(&ty) = unit.inference.binding_types.get(idx) else {
+                        let Some(&life_ty) = unit.inference.binding_types.get(idx) else {
                             continue;
                         };
-                        if !is_concrete_type(&unit.inference.store, ty) {
+                        let init_ty = unit
+                            .inference
+                            .binding_init_types
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(life_ty);
+                        if !is_concrete_type(&unit.inference.store, life_ty) {
+                            continue;
+                        }
+                        let life_display = unit.inference.store.display(life_ty);
+                        if init_ty != life_ty && life_display.len() > 25 {
                             continue;
                         }
                         let Some(&span) = unit.source_map.binding_spans.get(idx) else {
@@ -192,7 +202,7 @@ pub fn inlay_hints(db: &dyn Db, file: SourceFile, range: Option<TextSpan>) -> Ve
                         }
                         hints.push(InlayHint {
                             offset,
-                            label: format!(": {}", unit.inference.store.display(ty)),
+                            label: format!(": {life_display}"),
                             kind: InlayHintKind::Type,
                         });
                     }
@@ -503,6 +513,33 @@ fn format_importmap_target(db: &dyn Db, html_file: SourceFile, raw_val: &str) ->
     }
 }
 
+fn format_binding_hover(
+    store: &TypeStore,
+    binding_kind: BindingKind,
+    name: &str,
+    flow_ty: TypeId,
+    life_ty: TypeId,
+) -> String {
+    let kind = binding_kind_label(binding_kind);
+    let flow_display = store.display(flow_ty);
+    let life_display = store.display(life_ty);
+    if flow_display == life_display
+        || matches!(
+            binding_kind,
+            BindingKind::Function | BindingKind::Class | BindingKind::Import
+        )
+    {
+        format!("```js\n({kind}) {name}: {flow_display}\n```")
+    } else if !flow_display.contains('(')
+        && !life_display.contains('(')
+        && life_display.matches(" | ").count() <= 1
+    {
+        format!("```js\n({kind}) {name}: {flow_display} ({life_display})\n```")
+    } else {
+        format!("```js\n({kind}) {name}: {flow_display}\n// lifecycle: {life_display}\n```")
+    }
+}
+
 fn hover_in_unit(
     db: &dyn Db,
     file: SourceFile,
@@ -518,17 +555,28 @@ fn hover_in_unit(
         }
         let len = span_len(span);
         if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
-            && let (Some(binding), Some(&ty)) = (
+            && let (Some(binding), Some(&life_ty)) = (
                 unit.hir.bindings.get(idx),
                 unit.inference.binding_types.get(idx),
             )
         {
-            let kind = binding_kind_label(binding.kind);
-            let display = unit.inference.store.display(ty);
+            let flow_ty = unit
+                .inference
+                .binding_init_types
+                .get(idx)
+                .copied()
+                .unwrap_or(life_ty);
+            let contents = format_binding_hover(
+                &unit.inference.store,
+                binding.kind,
+                &binding.name,
+                flow_ty,
+                life_ty,
+            );
             best = Some((
                 len,
                 HoverResult {
-                    contents: format!("```js\n({kind}) {}: {display}\n```", binding.name),
+                    contents,
                     span: span.offset_by(unit.base_offset),
                 },
                 Some(BindingId(idx as u32)),
@@ -544,17 +592,29 @@ fn hover_in_unit(
         if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
             && let Some(ref_data) = unit.hir.references.get(idx)
             && let Some(bid) = ref_data.resolved
-            && let (Some(binding), Some(&ty)) = (
+            && let (Some(binding), Some(&life_ty)) = (
                 unit.hir.bindings.get(bid.0 as usize),
                 unit.inference.binding_types.get(bid.0 as usize),
             )
         {
-            let kind = binding_kind_label(binding.kind);
-            let display = unit.inference.store.display(ty);
+            let flow_ty = unit
+                .hir
+                .exprs
+                .iter()
+                .position(|e| matches!(e, Expr::Ident { ref_id } if ref_id.0 as usize == idx))
+                .and_then(|e_idx| unit.inference.expr_types.get(e_idx).copied())
+                .unwrap_or(life_ty);
+            let contents = format_binding_hover(
+                &unit.inference.store,
+                binding.kind,
+                &binding.name,
+                flow_ty,
+                life_ty,
+            );
             best = Some((
                 len,
                 HoverResult {
-                    contents: format!("```js\n({kind}) {}: {display}\n```", binding.name),
+                    contents,
                     span: span.offset_by(unit.base_offset),
                 },
                 Some(bid),

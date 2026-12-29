@@ -53,7 +53,7 @@ export function f() {
     x = "boom";
     throw new Error("fail");
   } catch {
-    x; // revealed: number | string
+    x; // revealed: 1 | "boom"
   }
 }
 ```
@@ -66,7 +66,7 @@ while (true) {
   v = "hello";
   break;
 }
-v; // revealed: string
+v; // revealed: "hello"
 
 export function loopBreak(flag) {
   let s = "init";

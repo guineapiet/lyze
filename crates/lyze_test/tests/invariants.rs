@@ -234,8 +234,8 @@ fn narrowing_non_degeneracy_preserves_wide_types() {
         ),
         (
             "union_vs_member_neq",
-            "export function f() { let x = Math.random() > 0.5 ? 1 : 'hi'; let y = 2; if (x !== y) { return x; } return y; }",
-            "number | string",
+            "export function f() { let x = Math.random() > 0.5 ? 1 : 'hi'; /** @type {number} */ let y = 2; if (x !== y) { return x; } return y; }",
+            "1 | \"hi\"",
         ),
     ];
 

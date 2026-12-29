@@ -32,6 +32,12 @@ impl<'a> InferCtx<'a> {
         captured
     }
 
+    pub(super) fn sync_closure_env(&self, env: &FlowEnv) -> FlowEnv {
+        let mut captured = env.clone();
+        captured.terminated = false;
+        captured
+    }
+
     pub(super) fn infer_function(
         &mut self,
         func: &FunctionData,
@@ -39,7 +45,31 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         jsdoc: Option<&JsDocInfo>,
     ) -> TypeId {
-        let mut fn_env = self.closure_env(env);
+        self.infer_function_inner(func, env, contextual_sig, jsdoc, false)
+    }
+
+    pub(super) fn infer_sync_callback(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+    ) -> TypeId {
+        self.infer_function_inner(func, env, contextual_sig, None, true)
+    }
+
+    fn infer_function_inner(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+        jsdoc: Option<&JsDocInfo>,
+        is_sync: bool,
+    ) -> TypeId {
+        let mut fn_env = if is_sync {
+            self.sync_closure_env(env)
+        } else {
+            self.closure_env(env)
+        };
         let mut params = Vec::new();
         let mut rest_param = None;
 

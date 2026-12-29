@@ -409,6 +409,35 @@ impl TypeStore {
         }
     }
 
+    pub fn coalesce_literals(&mut self, id: TypeId, max_per_sort: usize) -> TypeId {
+        let Ty::Union(members) = self.get(id).clone() else {
+            return id;
+        };
+        let mut str_count = 0usize;
+        let mut num_count = 0usize;
+        for &m in &members {
+            match self.get(m) {
+                Ty::StringLiteral(_) => str_count += 1,
+                Ty::NumberLiteral(_) => num_count += 1,
+                _ => {}
+            }
+        }
+        let widen_str = str_count > max_per_sort;
+        let widen_num = num_count > max_per_sort;
+        if !widen_str && !widen_num {
+            return id;
+        }
+        let next: Vec<TypeId> = members
+            .into_iter()
+            .map(|m| match self.get(m) {
+                Ty::StringLiteral(_) if widen_str => Self::STRING,
+                Ty::NumberLiteral(_) if widen_num => Self::NUMBER,
+                _ => m,
+            })
+            .collect();
+        self.union(next)
+    }
+
     pub fn is_gradual(&self, id: TypeId) -> bool {
         matches!(self.get(id), Ty::Any | Ty::Dynamic(_) | Ty::Error)
     }

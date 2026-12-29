@@ -4,11 +4,11 @@
 
 ```js
 export const c = 42; // revealed: 42
-export let l = 42; // revealed: number
+export let l = 42; // revealed: 42
 export const s = "hello"; // revealed: "hello"
-export let ls = "hello"; // revealed: string
+export let ls = "hello"; // revealed: "hello"
 export const b = true; // revealed: true
-export let lb = true; // revealed: boolean
+export let lb = true; // revealed: true
 export const obj = { k: 1 }; // revealed: { k: number }
 export const arr = [1, 2]; // revealed: number[]
 ```

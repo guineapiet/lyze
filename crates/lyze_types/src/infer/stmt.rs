@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use lyze_hir::{BindingKind, Expr, ExprId, Pattern, Stmt, StmtId, UnaryOp};
+use lyze_hir::{Expr, ExprId, Pattern, Stmt, StmtId, UnaryOp};
 
 use crate::builtins::lookup_member_on_type;
 use crate::ty::{Ty, TypeId, TypeStore};
@@ -51,7 +51,7 @@ impl<'a> InferCtx<'a> {
                     );
                 }
             }
-            Stmt::VarDecl { declarators, kind } => self.infer_var_decl(declarators, kind, env),
+            Stmt::VarDecl { declarators, .. } => self.infer_var_decl(declarators, env),
             Stmt::Block(stmts) => self.infer_stmt_list(&stmts, env),
             Stmt::If {
                 test,
@@ -253,13 +253,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn infer_var_decl(
-        &mut self,
-        declarators: Vec<lyze_hir::VarDeclarator>,
-        kind: BindingKind,
-        env: &mut FlowEnv,
-    ) {
-        let is_const = kind == BindingKind::Const;
+    fn infer_var_decl(&mut self, declarators: Vec<lyze_hir::VarDeclarator>, env: &mut FlowEnv) {
         for decl in declarators {
             let jsdoc = match &decl.pattern {
                 Pattern::Ident(b) => self.jsdoc_map.get(b).copied(),
@@ -279,12 +273,8 @@ impl<'a> InferCtx<'a> {
                     fn_ty
                 } else {
                     let raw = self.infer_expr(init_expr, env, None);
-                    if is_const {
-                        if matches!(decl.pattern, Pattern::Ident(_)) {
-                            raw
-                        } else {
-                            self.store.widen_union_literals(raw)
-                        }
+                    if matches!(decl.pattern, Pattern::Ident(_)) {
+                        raw
                     } else {
                         self.store.widen_union_literals(raw)
                     }
@@ -330,7 +320,10 @@ impl<'a> InferCtx<'a> {
                 }
             }
 
-            self.bind_pattern(&decl.pattern, final_ty, env, is_const);
+            self.bind_pattern(&decl.pattern, final_ty, env);
+            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
+                self.capture_predicate_alias(*b, init_expr, env);
+            }
         }
     }
 
@@ -413,7 +406,7 @@ impl<'a> InferCtx<'a> {
         self.apply_condition_narrowing(test, true, &mut body_env);
         self.infer_stmt(body, &mut body_env);
         let _ = self.loop_break_envs.pop();
-        loop_env = loop_env.join(&body_env, &mut self.store);
+        loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
@@ -422,7 +415,7 @@ impl<'a> InferCtx<'a> {
         self.apply_condition_narrowing(test, true, &mut body_env);
         self.infer_stmt(body, &mut body_env);
         let break_envs = self.loop_break_envs.pop().unwrap_or_default();
-        loop_env = loop_env.join(&body_env, &mut self.store);
+        loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         let is_infinite = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(true));
         if is_infinite {
@@ -445,7 +438,7 @@ impl<'a> InferCtx<'a> {
         self.infer_stmt(body, &mut loop_env);
         let _ = self.infer_expr(test, &mut loop_env, None);
         let _ = self.loop_break_envs.pop();
-        loop_env = env.join(&loop_env, &mut self.store);
+        loop_env = self.join_loop_backedge(env, &loop_env);
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
@@ -493,7 +486,7 @@ impl<'a> InferCtx<'a> {
             let _ = self.infer_expr(u, &mut body_env, None);
         }
         let _ = self.loop_break_envs.pop();
-        loop_env = loop_env.join(&body_env, &mut self.store);
+        loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
@@ -509,7 +502,7 @@ impl<'a> InferCtx<'a> {
             let _ = self.infer_expr(u, &mut body_env, None);
         }
         let break_envs = self.loop_break_envs.pop().unwrap_or_default();
-        loop_env = loop_env.join(&body_env, &mut self.store);
+        loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         let is_infinite =
             test.is_none_or(|t| matches!(self.hir.exprs[t.0 as usize], Expr::Bool(true)));
@@ -538,21 +531,10 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn bind_pattern(
-        &mut self,
-        pattern: &Pattern,
-        ty: TypeId,
-        env: &mut FlowEnv,
-        is_const: bool,
-    ) {
+    pub(super) fn bind_pattern(&mut self, pattern: &Pattern, ty: TypeId, env: &mut FlowEnv) {
         match pattern {
             Pattern::Ident(b) => {
-                let final_ty = if is_const {
-                    ty
-                } else {
-                    self.store.widen_union_literals(ty)
-                };
-                self.define_binding_both(env, *b, final_ty);
+                self.define_binding_both(env, *b, ty);
             }
             Pattern::Object { props, rest } => {
                 let mut excluded: HashSet<&str> = HashSet::new();
@@ -566,7 +548,7 @@ impl<'a> InferCtx<'a> {
                         let widened_def = self.store.widen_union_literals(def_ty);
                         prop_ty = self.store.union([stripped, widened_def]);
                     }
-                    self.bind_pattern(sub_pat, prop_ty, env, is_const);
+                    self.bind_pattern(sub_pat, prop_ty, env);
                 }
                 if let Some(rest_pat) = rest {
                     let rest_ty = match self.store.get(ty).clone() {
@@ -583,7 +565,7 @@ impl<'a> InferCtx<'a> {
                             .store
                             .object_full(vec![], Some(TypeStore::UNKNOWN), None),
                     };
-                    self.bind_pattern(rest_pat, rest_ty, env, is_const);
+                    self.bind_pattern(rest_pat, rest_ty, env);
                 }
             }
             Pattern::Array { elements, rest } => {
@@ -601,7 +583,7 @@ impl<'a> InferCtx<'a> {
                         elem_ty = self.store.union([stripped, widened_def]);
                     }
                     if let Some(sub_pat) = sub_pat_opt {
-                        self.bind_pattern(sub_pat, elem_ty, env, is_const);
+                        self.bind_pattern(sub_pat, elem_ty, env);
                     }
                 }
                 if let Some(rest_pat) = rest {
@@ -621,7 +603,7 @@ impl<'a> InferCtx<'a> {
                         _ => TypeStore::UNKNOWN,
                     };
                     let rest_arr = self.store.array(rest_elem);
-                    self.bind_pattern(rest_pat, rest_arr, env, is_const);
+                    self.bind_pattern(rest_pat, rest_arr, env);
                 }
             }
             Pattern::Other => {}

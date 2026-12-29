@@ -310,7 +310,7 @@ fn inlay_hints_js_and_html_and_range_filter() {
     );
     let hints = inlay_hints(&db_js, js_file, None);
     let labels: Vec<&str> = hints.iter().map(|h| h.label.as_str()).collect();
-    assert_eq!(labels, vec![": 42", ": string"]);
+    assert_eq!(labels, vec![": 42", ": \"hi\""]);
     assert!(hints.iter().all(|h| h.kind == InlayHintKind::Type));
 
     let first_only = inlay_hints(&db_js, js_file, Some(TextSpan::new(0, 10)));
@@ -823,4 +823,69 @@ fn hover_arr_map_and_importmap_key() {
     ));
     let h_im = hover(&f_im.db, f_im.cursor_file, f_im.cursor_offset).unwrap();
     assert!(h_im.contents.contains("/vendor/lib.js"), "{h_im:?}");
+}
+
+#[test]
+fn hover_flow_sensitive_guards_and_dual_view_lifecycle() {
+    let f_a = fixture(concat!(
+        "/",
+        "/",
+        "- /add.js\n",
+        "function add(a, b) {\n",
+        "  if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError();\n",
+        "  return a$0 + b;\n",
+        "}\n",
+    ));
+    let h_a = hover(&f_a.db, f_a.cursor_file, f_a.cursor_offset).unwrap();
+    assert!(
+        h_a.contents.contains("(param) a: string"),
+        "expected narrowed flow hover for a, got: {h_a:?}"
+    );
+
+    let f_b = fixture(concat!(
+        "/",
+        "/",
+        "- /add.js\n",
+        "function add(a, b) {\n",
+        "  if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError();\n",
+        "  return a + b$0;\n",
+        "}\n",
+    ));
+    let h_b = hover(&f_b.db, f_b.cursor_file, f_b.cursor_offset).unwrap();
+    assert!(
+        h_b.contents.contains("(param) b: string"),
+        "expected narrowed flow hover for b, got: {h_b:?}"
+    );
+
+    let f_decl = fixture(concat!(
+        "/",
+        "/",
+        "- /life.js\n",
+        "let x$0 = null;\n",
+        "x = 'hello';\n",
+        "console.log(x.length);\n",
+    ));
+    let h_decl = hover(&f_decl.db, f_decl.cursor_file, f_decl.cursor_offset).unwrap();
+    assert_eq!(
+        h_decl.contents,
+        "```js\n(let) x: null (\"hello\" | null)\n```"
+    );
+
+    let f_use = fixture(concat!(
+        "/",
+        "/",
+        "- /life.js\n",
+        "let x = null;\n",
+        "x = 'hello';\n",
+        "console.log(x$0.length);\n",
+    ));
+    let h_use = hover(&f_use.db, f_use.cursor_file, f_use.cursor_offset).unwrap();
+    assert_eq!(
+        h_use.contents,
+        "```js\n(let) x: \"hello\" (\"hello\" | null)\n```"
+    );
+
+    let hints = inlay_hints(&f_use.db, f_use.cursor_file, None);
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].label, ": \"hello\" | null");
 }

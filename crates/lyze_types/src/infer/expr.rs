@@ -444,7 +444,7 @@ impl<'a> InferCtx<'a> {
             AssignTarget::Binding { binding, .. } => {
                 if let Some(b) = binding {
                     let result_ty = match op {
-                        AssignOp::Assign => widened,
+                        AssignOp::Assign => val_ty,
                         AssignOp::AddAssign => {
                             let cur = env.get_binding(b);
                             self.infer_add_type(cur, widened)
@@ -452,9 +452,12 @@ impl<'a> InferCtx<'a> {
                         AssignOp::OtherAssign => TypeStore::NUMBER,
                     };
                     self.assign_binding_both(env, b, result_ty);
+                    if matches!(op, AssignOp::Assign) {
+                        self.capture_predicate_alias(b, value, env);
+                    }
                     return result_ty;
                 }
-                widened
+                val_ty
             }
             AssignTarget::Member { object, prop } => {
                 if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]

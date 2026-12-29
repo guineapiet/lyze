@@ -184,7 +184,12 @@ impl<'a> InferCtx<'a> {
         }
 
         let allow_fewer_args = !self.options.strict && self.is_unannotated_user_callee(callee);
-        let callee_ty = self.infer_expr(callee, env, None);
+        let callee_ty = if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
+            let ty = self.infer_sync_callback(&func, env, None);
+            self.record_expr(callee, ty)
+        } else {
+            self.infer_expr(callee, env, None)
+        };
         if optional && self.store.is_nullable(callee_ty) {
             let non_null = self.store.remove_nullish(callee_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
@@ -274,6 +279,30 @@ impl<'a> InferCtx<'a> {
             return Some(ret);
         }
 
+        if matches!(self.store.get(recv_ty), Ty::String | Ty::StringLiteral(_))
+            && prop == "replace"
+            && let Some(&search_expr) = args.first()
+            && let Some(&cb_expr) = args.get(1)
+            && let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone()
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let _ = self.infer_expr(search_expr, env, None);
+            let ctx_sig = FnSig {
+                params: vec![ParamTy {
+                    name: "match".into(),
+                    ty: TypeStore::STRING,
+                    optional: false,
+                }],
+                rest_param: Some(TypeStore::ANY),
+                ret: TypeStore::STRING,
+            };
+            let cb_ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+            self.record_expr(cb_expr, cb_ty);
+            return Some(TypeStore::STRING);
+        }
+
         if let Ty::Array(elem_ty) = self.store.get(recv_ty).clone()
             && matches!(
                 prop,
@@ -346,7 +375,7 @@ impl<'a> InferCtx<'a> {
                     self.store.widen_union_literals(t)
                 })
                 .unwrap_or(elem_ty);
-            let ctx_cb = self.store.intern(Ty::Function(FnSig {
+            let ctx_sig = FnSig {
                 params: vec![
                     ParamTy {
                         name: "acc".into(),
@@ -371,15 +400,21 @@ impl<'a> InferCtx<'a> {
                 ],
                 rest_param: None,
                 ret: TypeStore::ANY,
-            }));
-            let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+            };
+            let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
+                let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+                self.record_expr(cb_expr, ty)
+            } else {
+                let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+                self.infer_expr(cb_expr, env, Some(ctx_cb))
+            };
             return match self.store.get(cb_ty) {
                 Ty::Function(sig) => sig.ret,
                 _ => init_ty,
             };
         }
 
-        let ctx_cb = self.store.intern(Ty::Function(FnSig {
+        let ctx_sig = FnSig {
             params: vec![
                 ParamTy {
                     name: "value".into(),
@@ -399,8 +434,14 @@ impl<'a> InferCtx<'a> {
             ],
             rest_param: None,
             ret: TypeStore::ANY,
-        }));
-        let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+        };
+        let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
+            let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+            self.record_expr(cb_expr, ty)
+        } else {
+            let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+            self.infer_expr(cb_expr, env, Some(ctx_cb))
+        };
         let cb_ret = match self.store.get(cb_ty) {
             Ty::Function(sig) => sig.ret,
             _ => TypeStore::UNKNOWN,
