@@ -82,17 +82,29 @@ const x = ; // error[html-syntax]: Unexpected token
 }
 
 #[test]
-fn revealed_expectation_returns_clear_milestone_2_error() {
-    let md = "\
-## Revealed case
+fn revealed_expectation_matches_and_reports_mismatches() {
+    let md_ok = "\
+## Revealed match
 
 ```js
-const x = 1; // revealed: number
+const x = 1; // revealed: 1
+let y = 1; // revealed: number
 ```
 ";
-    let err = run_mdtest_str("unit.md", md).expect_err("expected revealed unsupported error");
-    assert!(err.contains("revealed: number"), "{err}");
-    assert!(err.contains("Milestone 2"), "{err}");
+    run_mdtest_str("unit.md", md_ok).expect("revealed types should match");
+
+    let md_mismatch = "\
+## Revealed mismatch
+
+```js
+const x = 1; // revealed: string
+```
+";
+    let err = run_mdtest_str("unit.md", md_mismatch).expect_err("expected revealed type mismatch");
+    assert!(
+        err.contains("expected revealed type 'string', got '1'"),
+        "{err}"
+    );
 }
 
 #[test]

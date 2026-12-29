@@ -1,8 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use lyze_check::{Diagnostic, Severity, check_file};
-use lyze_db::{Durability, PositionEncoding, RootDatabase, line_index};
+use lyze_check::{
+    CheckOptions, Diagnostic, InferredUnit, Severity, check_file_with_options, infer_file_units,
+};
+use lyze_db::{Durability, PositionEncoding, RootDatabase, SourceLineIndex, line_index};
+use lyze_hir::BindingKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpectationKind {
@@ -26,6 +29,7 @@ pub struct Expectation {
 pub struct FixtureFile {
     pub path: String,
     pub lang: String,
+    pub strict: bool,
     pub content: String,
     pub expectations: Vec<Expectation>,
 }
@@ -115,7 +119,7 @@ pub fn parse_mdtest(suite_name: &str, markdown: &str) -> Result<Vec<TestCase>, S
             let block_lines = &lines[start..idx];
             idx += 1;
 
-            if let Some((lang, path)) = parse_block_header(info) {
+            if let Some((lang, path, strict)) = parse_block_header(info) {
                 if current_files.iter().any(|f| f.path == path) {
                     let case_label = current_name.as_deref().unwrap_or(suite_name);
                     return Err(format!(
@@ -127,6 +131,7 @@ pub fn parse_mdtest(suite_name: &str, markdown: &str) -> Result<Vec<TestCase>, S
                 current_files.push(FixtureFile {
                     path,
                     lang,
+                    strict,
                     content,
                     expectations,
                 });
@@ -159,20 +164,74 @@ fn severity_label(severity: Severity) -> &'static str {
     }
 }
 
-fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
-    for file in &case.files {
-        for exp in &file.expectations {
-            if let ExpectationKind::Revealed { ty } = &exp.kind {
-                return Err(format!(
-                    "[{suite_name} :: {}] {}:{} uses `// revealed: {ty}`, which is not yet supported before Milestone 2 type inference",
-                    case.name,
-                    file.path,
-                    exp.line + 1
-                ));
+fn resolve_revealed_type(
+    units: &[InferredUnit],
+    idx: &SourceLineIndex,
+    text: &str,
+    target_line: u32,
+) -> Option<String> {
+    let mut fallback_binding: Option<String> = None;
+
+    for unit in units {
+        for (b_idx, binding) in unit.hir.bindings.iter().enumerate() {
+            let Some(span) = unit.source_map.binding_spans.get(b_idx) else {
+                continue;
+            };
+            let host_span = span.offset_by(unit.base_offset);
+            let line = idx
+                .line_col(host_span.start, PositionEncoding::Utf8, text)
+                .line;
+            if line != target_line {
+                continue;
+            }
+            let Some(&ty_id) = unit.inference.binding_types.get(b_idx) else {
+                continue;
+            };
+            let display = unit.inference.store.display(ty_id);
+            if matches!(
+                binding.kind,
+                BindingKind::Let
+                    | BindingKind::Const
+                    | BindingKind::Var
+                    | BindingKind::Function
+                    | BindingKind::Class
+            ) {
+                return Some(display);
+            }
+            if fallback_binding.is_none() {
+                fallback_binding = Some(display);
             }
         }
     }
 
+    if fallback_binding.is_some() {
+        return fallback_binding;
+    }
+
+    let mut best_expr: Option<(u32, String)> = None;
+    for unit in units {
+        for (e_idx, span) in unit.source_map.expr_spans.iter().enumerate() {
+            let host_span = span.offset_by(unit.base_offset);
+            let line = idx
+                .line_col(host_span.start, PositionEncoding::Utf8, text)
+                .line;
+            if line != target_line {
+                continue;
+            }
+            let Some(&ty_id) = unit.inference.expr_types.get(e_idx) else {
+                continue;
+            };
+            let width = host_span.end.saturating_sub(host_span.start);
+            if best_expr.as_ref().is_none_or(|(best_w, _)| width > *best_w) {
+                best_expr = Some((width, unit.inference.store.display(ty_id)));
+            }
+        }
+    }
+
+    best_expr.map(|(_, ty)| ty)
+}
+
+fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
     let mut db = RootDatabase::new();
     let mut registered = Vec::with_capacity(case.files.len());
 
@@ -191,9 +250,22 @@ fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
     let mut mismatches = Vec::new();
 
     for (fixture, source_file) in registered {
-        let diags = check_file(&db, source_file);
+        let options = CheckOptions {
+            strict: fixture.strict,
+        };
+        let diags = check_file_with_options(&db, source_file, options);
         let idx = line_index(&db, source_file);
         let text = source_file.text(&db);
+
+        let has_revealed = fixture
+            .expectations
+            .iter()
+            .any(|e| matches!(e.kind, ExpectationKind::Revealed { .. }));
+        let inferred_units = if has_revealed {
+            infer_file_units(&db, source_file, options)
+        } else {
+            Vec::new()
+        };
 
         let actual_with_lines: Vec<(u32, &Diagnostic)> = diags
             .iter()
@@ -219,30 +291,51 @@ fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
 
         for exp_idx in exp_order {
             let exp = &fixture.expectations[exp_idx];
-            let ExpectationKind::Diagnostic {
-                severity,
-                code,
-                message,
-            } = &exp.kind
-            else {
-                continue;
-            };
-            let needle = message.to_ascii_lowercase();
+            match &exp.kind {
+                ExpectationKind::Diagnostic {
+                    severity,
+                    code,
+                    message,
+                } => {
+                    let needle = message.to_ascii_lowercase();
 
-            if let Some((actual_idx, _)) =
-                actual_with_lines
-                    .iter()
-                    .enumerate()
-                    .find(|(actual_idx, (actual_line, diag))| {
-                        !matched_actual[*actual_idx]
-                            && *actual_line == exp.line
-                            && diag.severity == *severity
-                            && code.as_deref().is_none_or(|expected| diag.code == expected)
-                            && diag.message.to_ascii_lowercase().contains(&needle)
-                    })
-            {
-                matched_actual[actual_idx] = true;
-                exp_matched[exp_idx] = true;
+                    if let Some((actual_idx, _)) = actual_with_lines.iter().enumerate().find(
+                        |(actual_idx, (actual_line, diag))| {
+                            !matched_actual[*actual_idx]
+                                && *actual_line == exp.line
+                                && diag.severity == *severity
+                                && code.as_deref().is_none_or(|expected| diag.code == expected)
+                                && diag.message.to_ascii_lowercase().contains(&needle)
+                        },
+                    ) {
+                        matched_actual[actual_idx] = true;
+                        exp_matched[exp_idx] = true;
+                    }
+                }
+                ExpectationKind::Revealed { ty } => {
+                    exp_matched[exp_idx] = true;
+                    match resolve_revealed_type(&inferred_units, idx, text, exp.line) {
+                        Some(actual_ty) => {
+                            if actual_ty != *ty {
+                                mismatches.push(format!(
+                                    "  {}:{}: expected revealed type '{}', got '{}'",
+                                    fixture.path,
+                                    exp.line + 1,
+                                    ty,
+                                    actual_ty
+                                ));
+                            }
+                        }
+                        None => {
+                            mismatches.push(format!(
+                                "  {}:{}: expected revealed type '{}', but no binding or expression found on this line",
+                                fixture.path,
+                                exp.line + 1,
+                                ty
+                            ));
+                        }
+                    }
+                }
             }
         }
 
@@ -313,13 +406,16 @@ fn is_fence_close(line: &str, min_len: usize) -> bool {
     fence_len >= min_len && line[fence_len..].trim().is_empty()
 }
 
-fn parse_block_header(info: &str) -> Option<(String, String)> {
+fn parse_block_header(info: &str) -> Option<(String, String, bool)> {
     let mut parts = info.split_whitespace();
     let lang = parts.next()?.to_ascii_lowercase();
 
     let mut path_override: Option<String> = None;
+    let mut strict = false;
     for part in parts {
-        if let Some(raw) = part.strip_prefix("path=") {
+        if part == "strict" {
+            strict = true;
+        } else if let Some(raw) = part.strip_prefix("path=") {
             let cleaned = raw
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
@@ -350,7 +446,7 @@ fn parse_block_header(info: &str) -> Option<(String, String)> {
         _ => return None,
     };
 
-    Some((lang, path))
+    Some((lang, path, strict))
 }
 
 fn parse_expectations(content: &str) -> Vec<Expectation> {

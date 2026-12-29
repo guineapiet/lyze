@@ -8,11 +8,16 @@ use lyze_hir::{
     unit_syntax_diagnostics,
 };
 
+use lyze_types::{EnvKind, ExportedTy, InferOptions, UnitInferenceResult, infer_unit};
+
 use crate::builtins::{is_browser_global, is_es_global, is_restricted_global};
-use crate::{Diagnostic, Severity, check_unit_hir};
+use crate::{
+    CheckOptions, Diagnostic, InferredUnit, Severity, check_unit_hir, push_type_diagnostics,
+};
 
 struct ClassicGlobalEnv {
     decls: HashMap<Box<str>, (BindingKind, TextSpan)>,
+    top_level_types: Vec<(Box<str>, ExportedTy)>,
     has_external_classic: bool,
 }
 
@@ -20,6 +25,7 @@ impl ClassicGlobalEnv {
     fn new() -> Self {
         Self {
             decls: HashMap::new(),
+            top_level_types: Vec::new(),
             has_external_classic: false,
         }
     }
@@ -34,7 +40,8 @@ impl ClassicGlobalEnv {
         file: SourceFile,
         script: &ScriptDescriptor,
         base_offset: u32,
-        diagnostics: &mut Vec<Diagnostic>,
+        inference: &UnitInferenceResult,
+        mut diagnostics: Option<&mut Vec<Diagnostic>>,
     ) {
         let unit = JsUnit::Embedded {
             host: file,
@@ -52,24 +59,28 @@ impl ClassicGlobalEnv {
                 .offset_by(base_offset);
 
             if decl.kind.is_lexical() && is_restricted_global(&decl.name) {
-                diagnostics.push(Diagnostic {
-                    code: "redeclared-binding",
-                    severity: Severity::Error,
-                    message: format!(
-                        "Cannot redeclare restricted global `{}` with `{}`",
-                        decl.name,
-                        binding_kind_keyword(decl.kind)
-                    ),
-                    span: decl_span,
-                    help: None,
-                    labels: Vec::new(),
-                });
+                if let Some(diags) = diagnostics.as_deref_mut() {
+                    diags.push(Diagnostic {
+                        code: "redeclared-binding",
+                        severity: Severity::Error,
+                        message: format!(
+                            "Cannot redeclare restricted global `{}` with `{}`",
+                            decl.name,
+                            binding_kind_keyword(decl.kind)
+                        ),
+                        span: decl_span,
+                        help: None,
+                        labels: Vec::new(),
+                    });
+                }
                 continue;
             }
 
             if let Some(&(prev_kind, prev_span)) = self.decls.get(&decl.name) {
-                if prev_kind.is_lexical() || decl.kind.is_lexical() {
-                    diagnostics.push(Diagnostic {
+                if (prev_kind.is_lexical() || decl.kind.is_lexical())
+                    && let Some(diags) = diagnostics.as_deref_mut()
+                {
+                    diags.push(Diagnostic {
                         code: "redeclared-binding",
                         severity: Severity::Error,
                         message: format!(
@@ -86,6 +97,14 @@ impl ClassicGlobalEnv {
                 }
             } else {
                 self.decls.insert(decl.name.clone(), (decl.kind, decl_span));
+            }
+        }
+
+        for (name, ty) in &inference.top_level_types {
+            if let Some(slot) = self.top_level_types.iter_mut().find(|(n, _)| n == name) {
+                slot.1 = ty.clone();
+            } else {
+                self.top_level_types.push((name.clone(), ty.clone()));
             }
         }
     }
@@ -124,42 +143,94 @@ fn script_base_offset(script_spans: Option<&ScriptSpans>) -> u32 {
         .map_or(0, |span| span.start)
 }
 
-fn check_embedded_script(
+fn process_embedded_script(
     db: &dyn Db,
     file: SourceFile,
     script: &ScriptDescriptor,
     base_offset: u32,
-    is_allowed_global: impl Fn(&str) -> bool,
-    suppress_unresolved: bool,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
+    options: CheckOptions,
+    env: Option<&ClassicGlobalEnv>,
+    diagnostics: Option<&mut Vec<Diagnostic>>,
+) -> InferredUnit {
     let unit = JsUnit::Embedded {
         host: file,
         script: ScriptId(script.index),
     };
-    for diag in unit_syntax_diagnostics(db, unit).iter() {
-        diagnostics.push(Diagnostic::from_syntax(
-            "js-syntax",
-            diag.offset_by(base_offset),
-        ));
-    }
-
     let hir = unit_hir(db, unit);
     let unit_sm = unit_source_map(db, unit);
-    check_unit_hir(
+
+    let external_globals = env.map_or_else(Vec::new, |e| e.top_level_types.clone());
+    let inference = infer_unit(
         &hir,
-        &unit_sm,
-        base_offset,
-        false,
-        is_allowed_global,
-        suppress_unresolved,
-        diagnostics,
+        &InferOptions {
+            strict: options.strict,
+            env: EnvKind::Browser,
+            external_globals,
+        },
     );
+
+    if let Some(diags) = diagnostics {
+        for diag in unit_syntax_diagnostics(db, unit).iter() {
+            diags.push(Diagnostic::from_syntax(
+                "js-syntax",
+                diag.offset_by(base_offset),
+            ));
+        }
+
+        let suppress_unresolved = env.is_some_and(|e| e.has_external_classic);
+        check_unit_hir(
+            &hir,
+            &unit_sm,
+            base_offset,
+            false,
+            |name| match env {
+                Some(e) => e.is_allowed_global(name),
+                None => is_es_global(name) || is_browser_global(name),
+            },
+            suppress_unresolved,
+            diags,
+        );
+
+        push_type_diagnostics(&inference.diagnostics, &unit_sm, base_offset, diags);
+    }
+
+    InferredUnit {
+        base_offset,
+        hir,
+        source_map: unit_sm,
+        inference,
+    }
 }
 
-pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut Vec<Diagnostic>) {
-    for diag in html_syntax_diagnostics(db, file).iter() {
-        diagnostics.push(Diagnostic::from_syntax("html-syntax", diag.clone()));
+pub(crate) fn check_html_file(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    run_html_file(db, file, options, Some(diagnostics), None);
+}
+
+pub(crate) fn infer_html_units(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    inferred: &mut Vec<InferredUnit>,
+) {
+    run_html_file(db, file, options, None, Some(inferred));
+}
+
+fn run_html_file(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    mut diagnostics: Option<&mut Vec<Diagnostic>>,
+    mut inferred: Option<&mut Vec<InferredUnit>>,
+) {
+    if let Some(diags) = diagnostics.as_deref_mut() {
+        for diag in html_syntax_diagnostics(db, file).iter() {
+            diags.push(Diagnostic::from_syntax("html-syntax", diag.clone()));
+        }
     }
 
     let structure = html_structure(db, file);
@@ -171,8 +242,8 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
                 && s.kind == ScriptKind::ImportMap
                 && base_href.before_script_index > s.index
         });
-        if out_of_order {
-            diagnostics.push(Diagnostic {
+        if out_of_order && let Some(diags) = diagnostics.as_deref_mut() {
+            diags.push(Diagnostic {
                 code: "importmap-invalid",
                 severity: Severity::Warning,
                 message: "`<base href>` appears after `<script type=\"importmap\">` and will not affect it".to_string(),
@@ -196,24 +267,27 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
         }
         match script.kind {
             ScriptKind::ImportMap => {
-                let script_spans = source_map.scripts.get(script.index as usize);
-                if !script.is_inline {
-                    let span = script_spans
-                        .and_then(|s| s.src_value_span.or(Some(s.tag_span)))
-                        .unwrap_or_else(|| TextSpan::new(0, 0));
-                    diagnostics.push(Diagnostic {
-                        code: "importmap-invalid",
-                        severity: Severity::Error,
-                        message: "External `<script type=\"importmap\" src=\"...\">` is not supported; inline the import map JSON".to_string(),
-                        span,
-                        help: None,
-                        labels: Vec::new(),
-                    });
-                } else {
-                    let base_offset = script_base_offset(script_spans);
-                    for diag in html_importmap_diagnostics(db, file, ScriptId(script.index)).iter()
-                    {
-                        diagnostics.push(importmap_diagnostic(diag, base_offset));
+                if let Some(diags) = diagnostics.as_deref_mut() {
+                    let script_spans = source_map.scripts.get(script.index as usize);
+                    if !script.is_inline {
+                        let span = script_spans
+                            .and_then(|s| s.src_value_span.or(Some(s.tag_span)))
+                            .unwrap_or_else(|| TextSpan::new(0, 0));
+                        diags.push(Diagnostic {
+                            code: "importmap-invalid",
+                            severity: Severity::Error,
+                            message: "External `<script type=\"importmap\" src=\"...\">` is not supported; inline the import map JSON".to_string(),
+                            span,
+                            help: None,
+                            labels: Vec::new(),
+                        });
+                    } else {
+                        let base_offset = script_base_offset(script_spans);
+                        for diag in
+                            html_importmap_diagnostics(db, file, ScriptId(script.index)).iter()
+                        {
+                            diags.push(importmap_diagnostic(diag, base_offset));
+                        }
                     }
                 }
             }
@@ -241,16 +315,26 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
-        check_embedded_script(
+        let unit = process_embedded_script(
             db,
             file,
             script,
             base_offset,
-            |name| env.is_allowed_global(name),
-            env.has_external_classic,
-            diagnostics,
+            options,
+            Some(&env),
+            diagnostics.as_deref_mut(),
         );
-        env.fold_script(db, file, script, base_offset, diagnostics);
+        env.fold_script(
+            db,
+            file,
+            script,
+            base_offset,
+            &unit.inference,
+            diagnostics.as_deref_mut(),
+        );
+        if let Some(out) = inferred.as_deref_mut() {
+            out.push(unit);
+        }
     }
 
     for script in phase2_defer {
@@ -259,16 +343,26 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
-        check_embedded_script(
+        let unit = process_embedded_script(
             db,
             file,
             script,
             base_offset,
-            |name| env.is_allowed_global(name),
-            env.has_external_classic,
-            diagnostics,
+            options,
+            Some(&env),
+            diagnostics.as_deref_mut(),
         );
-        env.fold_script(db, file, script, base_offset, diagnostics);
+        env.fold_script(
+            db,
+            file,
+            script,
+            base_offset,
+            &unit.inference,
+            diagnostics.as_deref_mut(),
+        );
+        if let Some(out) = inferred.as_deref_mut() {
+            out.push(unit);
+        }
     }
 
     for script in phase3_modules {
@@ -276,15 +370,18 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
-        check_embedded_script(
+        let unit = process_embedded_script(
             db,
             file,
             script,
             base_offset,
-            |name| env.is_allowed_global(name),
-            env.has_external_classic,
-            diagnostics,
+            options,
+            Some(&env),
+            diagnostics.as_deref_mut(),
         );
+        if let Some(out) = inferred.as_deref_mut() {
+            out.push(unit);
+        }
     }
 
     for script in independent {
@@ -292,14 +389,17 @@ pub(crate) fn check_html_file(db: &dyn Db, file: SourceFile, diagnostics: &mut V
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
-        check_embedded_script(
+        let unit = process_embedded_script(
             db,
             file,
             script,
             base_offset,
-            |name| is_es_global(name) || is_browser_global(name),
-            false,
-            diagnostics,
+            options,
+            None,
+            diagnostics.as_deref_mut(),
         );
+        if let Some(out) = inferred.as_deref_mut() {
+            out.push(unit);
+        }
     }
 }

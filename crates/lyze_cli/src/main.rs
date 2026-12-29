@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ignore::WalkBuilder;
-use lyze_check::{Diagnostic, Severity, check_file};
+use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options};
 use lyze_db::{Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index};
 use miette::{
     Diagnostic as MietteDiagnostic, GraphicalReportHandler, GraphicalTheme, LabeledSpan,
@@ -52,7 +52,7 @@ struct CheckArgs {
     )]
     format: OutputFormat,
 
-    #[arg(long, help = "Enable strict checking mode (reserved for Milestone 2)")]
+    #[arg(long, help = "Enable strict checking mode")]
     strict: bool,
 
     #[arg(short, long, help = "Suppress summary lines")]
@@ -187,11 +187,14 @@ fn run_check(args: &CheckArgs) -> u8 {
         loaded.push((entry.path, file, text));
     }
 
+    let options = CheckOptions {
+        strict: args.strict,
+    };
     let snapshot = db.snapshot();
     let results: Vec<FileCheckResult> = loaded
         .into_par_iter()
         .map_with(snapshot.clone(), |worker_db, (path, file, text)| {
-            let diagnostics = check_file(worker_db, file);
+            let diagnostics = check_file_with_options(worker_db, file, options);
             FileCheckResult {
                 file,
                 path,
@@ -227,7 +230,6 @@ fn run_check(args: &CheckArgs) -> u8 {
         return EXIT_FATAL;
     }
 
-    let _ = args.strict;
     if error_count > 0 || (args.deny_warnings && warning_count > 0) {
         EXIT_DIAGNOSTICS
     } else {

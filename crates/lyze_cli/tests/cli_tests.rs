@@ -272,6 +272,35 @@ fn check_unsupported_file_extension_exits_two() {
 }
 
 #[test]
+fn check_strict_flags_unannotated_param_member_access() {
+    let dir = TempDir::new("strict");
+    dir.write("fn.js", "export function f(x) { return x.foo; }\n");
+
+    let default_out = run_lyze(&["check", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        default_out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&default_out.stdout),
+        String::from_utf8_lossy(&default_out.stderr)
+    );
+
+    let strict_out = run_lyze(&["check", "--strict", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        strict_out.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&strict_out.stdout),
+        String::from_utf8_lossy(&strict_out.stderr)
+    );
+    let strict_stdout = String::from_utf8_lossy(&strict_out.stdout);
+    assert!(
+        strict_stdout.contains("property-not-found"),
+        "{strict_stdout}"
+    );
+}
+
+#[test]
 fn lsp_stub_exits_two() {
     let output = run_lyze(&["lsp"]);
     assert_eq!(output.status.code(), Some(2));

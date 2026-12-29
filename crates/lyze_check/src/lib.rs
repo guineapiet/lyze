@@ -2,15 +2,29 @@ mod builtins;
 mod html;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
 use lyze_hir::{
     BindingId, BindingKind, DiagnosticLabel, HirSourceMap, HirUnit, ScopeId, SyntaxDiagnostic,
     TextSpan, unit_hir, unit_source_map, unit_syntax_diagnostics,
 };
+use lyze_types::{EnvKind, InferOptions, TypeDiagnostic, UnitInferenceResult, infer_unit};
 
 use crate::builtins::{is_browser_global, is_es_global, is_node_cjs_global};
-use crate::html::check_html_file;
+use crate::html::{check_html_file, infer_html_units};
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CheckOptions {
+    pub strict: bool,
+}
+
+pub struct InferredUnit {
+    pub base_offset: u32,
+    pub hir: Arc<HirUnit>,
+    pub source_map: Arc<HirSourceMap>,
+    pub inference: UnitInferenceResult,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Severity {
@@ -154,13 +168,64 @@ pub(crate) fn check_unit_hir(
     }
 }
 
+pub(crate) fn push_type_diagnostics(
+    type_diags: &[TypeDiagnostic],
+    source_map: &HirSourceMap,
+    base_offset: u32,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for diag in type_diags {
+        let span = source_map
+            .expr_spans
+            .get(diag.expr.0 as usize)
+            .copied()
+            .unwrap_or_else(|| TextSpan::new(0, 0))
+            .offset_by(base_offset);
+        let severity = if diag.code.is_warning() {
+            Severity::Warning
+        } else {
+            Severity::Error
+        };
+        diagnostics.push(Diagnostic {
+            code: diag.code.as_str(),
+            severity,
+            message: diag.message.clone(),
+            span,
+            help: diag.help.clone(),
+            labels: Vec::new(),
+        });
+    }
+}
+
+fn standalone_env_kind(db: &dyn Db, file: SourceFile, kind: FileKind) -> EnvKind {
+    let is_cjs = kind == FileKind::Js
+        && file
+            .path(db)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cjs"));
+    if is_cjs {
+        EnvKind::NodeCjs
+    } else {
+        EnvKind::Universal
+    }
+}
+
 pub fn check_file(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
+    check_file_with_options(db, file, CheckOptions::default())
+}
+
+pub fn check_file_with_options(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let kind = file.kind(db);
 
     match kind {
         FileKind::Html => {
-            check_html_file(db, file, &mut diagnostics);
+            check_html_file(db, file, options, &mut diagnostics);
         }
         FileKind::Js | FileKind::Jsx | FileKind::Dts => {
             let unit = JsUnit::Standalone(file);
@@ -171,28 +236,30 @@ pub fn check_file(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
             let hir = unit_hir(db, unit);
             let source_map = unit_source_map(db, unit);
             let is_dts = kind == FileKind::Dts;
-            let is_cjs = kind == FileKind::Js
-                && file
-                    .path(db)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cjs"));
+            let env_kind = standalone_env_kind(db, file, kind);
 
             check_unit_hir(
                 &hir,
                 &source_map,
                 0,
                 is_dts,
-                |name| {
-                    if is_cjs {
-                        is_es_global(name) || is_node_cjs_global(name)
-                    } else {
-                        is_es_global(name) || is_browser_global(name) || is_node_cjs_global(name)
-                    }
+                |name| match env_kind {
+                    EnvKind::NodeCjs => is_es_global(name) || is_node_cjs_global(name),
+                    _ => is_es_global(name) || is_browser_global(name) || is_node_cjs_global(name),
                 },
                 is_dts,
                 &mut diagnostics,
             );
+
+            if !is_dts {
+                let infer_opts = InferOptions {
+                    strict: options.strict,
+                    env: env_kind,
+                    external_globals: Vec::new(),
+                };
+                let inference = infer_unit(&hir, &infer_opts);
+                push_type_diagnostics(&inference.diagnostics, &source_map, 0, &mut diagnostics);
+            }
         }
     }
 
@@ -206,6 +273,38 @@ pub fn check_file(db: &dyn Db, file: SourceFile) -> Vec<Diagnostic> {
     });
 
     diagnostics
+}
+
+pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<InferredUnit> {
+    let kind = file.kind(db);
+    match kind {
+        FileKind::Html => {
+            let mut units = Vec::new();
+            infer_html_units(db, file, options, &mut units);
+            units
+        }
+        FileKind::Dts => Vec::new(),
+        FileKind::Js | FileKind::Jsx => {
+            let unit = JsUnit::Standalone(file);
+            let hir = unit_hir(db, unit);
+            let source_map = unit_source_map(db, unit);
+            let env_kind = standalone_env_kind(db, file, kind);
+            let inference = infer_unit(
+                &hir,
+                &InferOptions {
+                    strict: options.strict,
+                    env: env_kind,
+                    external_globals: Vec::new(),
+                },
+            );
+            vec![InferredUnit {
+                base_offset: 0,
+                hir,
+                source_map,
+                inference,
+            }]
+        }
+    }
 }
 
 #[cfg(test)]
