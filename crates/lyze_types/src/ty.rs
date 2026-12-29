@@ -1106,7 +1106,13 @@ impl TypeStore {
             }
             Ty::Object(obj) => {
                 if let Some(nom) = obj.nominal {
-                    return self.nominal_name(nom).to_string();
+                    let nom_name = self.nominal_name(nom);
+                    if nom_name.ends_with("Constructor")
+                        && let Some(ctor) = &obj.ctor_sig
+                    {
+                        return self.display_fn_sig(ctor, depth + 1);
+                    }
+                    return nom_name.to_string();
                 }
                 if obj.properties.is_empty() && obj.index_signature.is_none() {
                     return "{}".to_string();

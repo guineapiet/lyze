@@ -48,10 +48,20 @@ fn ensure_stdlib_nominal_inner(
         return inst;
     }
 
+    let first_ctor = reg
+        .lookup_interface(iface_name)
+        .and_then(|iface| iface.ctor_sigs.first().cloned());
     let nom = store.new_nominal(iface_name, parent_nom);
-    let inst = store.object_full(Vec::new(), None, Some(nom));
-    store.set_nominal_instance_ty(nom, inst);
-    inst
+    let placeholder = store.object_full(Vec::new(), None, Some(nom));
+    store.set_nominal_instance_ty(nom, placeholder);
+    if let Some(ctor) = first_ctor {
+        let converted = convert_fn_sig(store, &ctor, 0);
+        let inst = store.object_with_ctor(Vec::new(), None, Some(nom), Some(Box::new(converted)));
+        store.set_nominal_instance_ty(nom, inst);
+        inst
+    } else {
+        placeholder
+    }
 }
 
 fn convert_fn_sig(store: &mut TypeStore, sig: &StdlibFnSig, depth: u8) -> FnSig {
@@ -169,6 +179,16 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
         }
         StdlibType::Named(id) => {
             let name = reg.str_at(*id);
+            if matches!(
+                name,
+                "Iterable"
+                    | "AsyncIterable"
+                    | "IterableIterator"
+                    | "AsyncIterableIterator"
+                    | "ArrayLike"
+            ) {
+                return TypeStore::ANY;
+            }
             if let Some(nom) = store.nominal_by_name(name)
                 && let Some(inst) = store.nominal_instance_ty(nom)
             {
@@ -262,8 +282,15 @@ pub(crate) fn materialize_stdlib_global(
                 .collect();
             if let Some(inst) = proto_inst {
                 ctor_instance = Some(inst);
+                let ctor_name = format!("{name}Constructor");
+                let nom = store
+                    .nominal_by_name(&ctor_name)
+                    .unwrap_or_else(|| store.new_nominal(ctor_name, None));
                 let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
-                store.object_with_ctor(converted, None, None, Some(Box::new(ctor_sig)))
+                let ty =
+                    store.object_with_ctor(converted, None, Some(nom), Some(Box::new(ctor_sig)));
+                store.set_nominal_instance_ty(nom, ty);
+                ty
             } else {
                 store.object(converted)
             }
@@ -280,11 +307,21 @@ pub(crate) fn materialize_stdlib_member(
     prop: &str,
 ) -> Option<TypeId> {
     let reg = StdlibRegistry::global();
-    let member = reg.lookup_member(iface_name, prop)?;
-    if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
-        return Some(store.refined_number(NumDomain::non_negative_int()));
+    if let Some(member) = reg.lookup_member(iface_name, prop) {
+        if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
+            return Some(store.refined_number(NumDomain::non_negative_int()));
+        }
+        return Some(convert_stdlib_type(store, &member.ty, 0));
     }
-    Some(convert_stdlib_type(store, &member.ty, 0))
+    if let Some(base) = iface_name.strip_suffix("Constructor")
+        && let Some((ty, _, _)) = reg.lookup_global_static_member(base, prop, true)
+    {
+        if matches!(prop, "length" | "size") && matches!(ty, StdlibType::Number) {
+            return Some(store.refined_number(NumDomain::non_negative_int()));
+        }
+        return Some(convert_stdlib_type(store, ty, 0));
+    }
+    None
 }
 
 pub(crate) fn tag_name_element_type(store: &mut TypeStore, tag: &str) -> Option<TypeId> {
@@ -301,7 +338,8 @@ pub(crate) fn collect_stdlib_properties(
     iface_name: &str,
 ) -> Vec<(Box<str>, TypeId)> {
     let reg = StdlibRegistry::global();
-    reg.collect_interface_members(iface_name)
+    let mut out: Vec<(Box<str>, TypeId)> = reg
+        .collect_interface_members(iface_name)
         .into_iter()
         .map(|m| {
             let name = reg.str_at(m.name);
@@ -312,5 +350,17 @@ pub(crate) fn collect_stdlib_properties(
             };
             (name.into(), ty)
         })
-        .collect()
+        .collect();
+    if let Some(base) = iface_name.strip_suffix("Constructor") {
+        for (name_id, m_ty, _) in reg.collect_global_static_members(base, true) {
+            let name = reg.str_at(name_id);
+            let ty = if matches!(name, "length" | "size") && matches!(m_ty, StdlibType::Number) {
+                store.refined_number(NumDomain::non_negative_int())
+            } else {
+                convert_stdlib_type(store, m_ty, 0)
+            };
+            out.push((name.into(), ty));
+        }
+    }
+    out
 }

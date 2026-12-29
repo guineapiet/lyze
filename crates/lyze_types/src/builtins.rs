@@ -78,6 +78,34 @@ fn fn_rest(store: &mut TypeStore, params: Vec<ParamTy>, rest: TypeId, ret: TypeI
     store.intern(Ty::Function(FnSig::simple(params, Some(rest), ret)))
 }
 
+fn make_nominal_obj(store: &mut TypeStore, name: &str, props: Vec<PropTy>) -> TypeId {
+    let nom = store.new_nominal(name, None);
+    let ty = store.object_full(props, None, Some(nom));
+    store.set_nominal_instance_ty(nom, ty);
+    ty
+}
+
+fn make_ctor_obj(store: &mut TypeStore, name: &str, props: Vec<PropTy>, ctor_sig: FnSig) -> TypeId {
+    let ctor_name = format!("{name}Constructor");
+    let nom = store.new_nominal(ctor_name, None);
+    let ty = store.object_with_ctor(props, None, Some(nom), Some(Box::new(ctor_sig)));
+    store.set_nominal_instance_ty(nom, ty);
+    ty
+}
+
+fn fn_ctor_obj(
+    store: &mut TypeStore,
+    name: &str,
+    params: Vec<ParamTy>,
+    rest: Option<TypeId>,
+    ret: TypeId,
+    throws: Vec<TypeId>,
+) -> TypeId {
+    let mut sig = FnSig::simple(params, rest, ret);
+    sig.throws = throws;
+    make_ctor_obj(store, name, Vec::new(), sig)
+}
+
 fn add_ctor(
     globals: &mut HashMap<Box<str>, TypeId>,
     ctor_instances: &mut HashMap<Box<str>, TypeId>,
@@ -709,15 +737,19 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
 
     let nom_url = store.new_nominal("URL", None);
     let get_all_fn = fn_ty(store, vec![param("name", str_)], str_arr);
-    let url_search_params_ty = store.object(vec![
-        prop("get", str_to_str_or_null),
-        prop("getAll", get_all_fn),
-        prop("has", str_to_bool),
-        prop("set", str_str_to_void),
-        prop("append", str_str_to_void),
-        prop("delete", str_to_void),
-        prop("toString", str_fn_0),
-    ]);
+    let url_search_params_ty = make_nominal_obj(
+        store,
+        "URLSearchParams",
+        vec![
+            prop("get", str_to_str_or_null),
+            prop("getAll", get_all_fn),
+            prop("has", str_to_bool),
+            prop("set", str_str_to_void),
+            prop("append", str_str_to_void),
+            prop("delete", str_to_void),
+            prop("toString", str_fn_0),
+        ],
+    );
     let url_ty = store.object_full(
         vec![
             prop("href", str_),
@@ -746,17 +778,22 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         vec![abort_error_ty, not_allowed_error_ty, type_error_ty],
     );
 
-    let abort_signal_ty = store.object(vec![
-        prop("aborted", bool_),
-        prop("reason", unknown),
-        prop("addEventListener", add_event_listener),
-        prop("removeEventListener", add_event_listener),
-    ]);
+    let abort_signal_ty = make_nominal_obj(
+        store,
+        "AbortSignal",
+        vec![
+            prop("aborted", bool_),
+            prop("reason", unknown),
+            prop("addEventListener", add_event_listener),
+            prop("removeEventListener", add_event_listener),
+        ],
+    );
     let abort_fn = fn_ty(store, vec![opt_param("reason", unknown)], void);
-    let abort_controller_ty = store.object(vec![
-        prop("signal", abort_signal_ty),
-        prop("abort", abort_fn),
-    ]);
+    let abort_controller_ty = make_nominal_obj(
+        store,
+        "AbortController",
+        vec![prop("signal", abort_signal_ty), prop("abort", abort_fn)],
+    );
 
     let storage_key_fn = fn_ty(store, vec![param("index", num)], str_or_null);
     let storage_set_item = fn_ty_throws(
@@ -765,74 +802,90 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         void,
         vec![quota_exceeded_error_ty],
     );
-    let storage_ty = store.object(vec![
-        prop("length", num),
-        prop("getItem", str_to_str_or_null),
-        prop("setItem", storage_set_item),
-        prop("removeItem", str_to_void),
-        prop("clear", void_fn_0),
-        prop("key", storage_key_fn),
-    ]);
+    let storage_ty = make_nominal_obj(
+        store,
+        "Storage",
+        vec![
+            prop("length", num),
+            prop("getItem", str_to_str_or_null),
+            prop("setItem", storage_set_item),
+            prop("removeItem", str_to_void),
+            prop("clear", void_fn_0),
+            prop("key", storage_key_fn),
+        ],
+    );
 
-    let location_ty = store.object(vec![
-        prop("href", str_),
-        prop("origin", str_),
-        prop("protocol", str_),
-        prop("host", str_),
-        prop("hostname", str_),
-        prop("port", str_),
-        prop("pathname", str_),
-        prop("search", str_),
-        prop("hash", str_),
-        prop("reload", void_fn_0),
-        prop("assign", str_to_void),
-        prop("replace", str_to_void),
-    ]);
+    let location_ty = make_nominal_obj(
+        store,
+        "Location",
+        vec![
+            prop("href", str_),
+            prop("origin", str_),
+            prop("protocol", str_),
+            prop("host", str_),
+            prop("hostname", str_),
+            prop("port", str_),
+            prop("pathname", str_),
+            prop("search", str_),
+            prop("hash", str_),
+            prop("reload", void_fn_0),
+            prop("assign", str_to_void),
+            prop("replace", str_to_void),
+        ],
+    );
 
     let console_assert = fn_rest(store, vec![opt_param("condition", unknown)], unknown, void);
     let console_time = fn_ty(store, vec![opt_param("label", str_)], void);
-    let console_ty = store.object(vec![
-        prop("log", void_variadic),
-        prop("info", void_variadic),
-        prop("warn", void_variadic),
-        prop("error", void_variadic),
-        prop("debug", void_variadic),
-        prop("trace", void_variadic),
-        prop("assert", console_assert),
-        prop("clear", void_fn_0),
-        prop("dir", unknown_to_void),
-        prop("table", unknown_to_void),
-        prop("time", console_time),
-        prop("timeEnd", console_time),
-    ]);
+    let console_ty = make_nominal_obj(
+        store,
+        "Console",
+        vec![
+            prop("log", void_variadic),
+            prop("info", void_variadic),
+            prop("warn", void_variadic),
+            prop("error", void_variadic),
+            prop("debug", void_variadic),
+            prop("trace", void_variadic),
+            prop("assert", console_assert),
+            prop("clear", void_fn_0),
+            prop("dir", unknown_to_void),
+            prop("table", unknown_to_void),
+            prop("time", console_time),
+            prop("timeEnd", console_time),
+        ],
+    );
 
     let math_pow = fn_ty(store, vec![param("x", num), param("y", num)], num);
     let rand_ret = store.refined_number(crate::domain::NumDomain::unit_open_hi());
     let math_random_fn = fn_ty(store, vec![], rand_ret);
-    let math_ty = store.object(vec![
-        prop("PI", num),
-        prop("E", num),
-        prop("LN2", num),
-        prop("LN10", num),
-        prop("SQRT2", num),
-        prop("abs", num_fn_1),
-        prop("ceil", num_fn_1),
-        prop("floor", num_fn_1),
-        prop("round", num_fn_1),
-        prop("trunc", num_fn_1),
-        prop("sign", num_fn_1),
-        prop("sqrt", num_fn_1),
-        prop("sin", num_fn_1),
-        prop("cos", num_fn_1),
-        prop("tan", num_fn_1),
-        prop("log", num_fn_1),
-        prop("exp", num_fn_1),
-        prop("pow", math_pow),
-        prop("min", num_variadic),
-        prop("max", num_variadic),
-        prop("hypot", num_variadic),
-        prop("random", math_random_fn),
-    ]);
+    let math_ty = make_nominal_obj(
+        store,
+        "Math",
+        vec![
+            prop("PI", num),
+            prop("E", num),
+            prop("LN2", num),
+            prop("LN10", num),
+            prop("SQRT2", num),
+            prop("abs", num_fn_1),
+            prop("ceil", num_fn_1),
+            prop("floor", num_fn_1),
+            prop("round", num_fn_1),
+            prop("trunc", num_fn_1),
+            prop("sign", num_fn_1),
+            prop("sqrt", num_fn_1),
+            prop("sin", num_fn_1),
+            prop("cos", num_fn_1),
+            prop("tan", num_fn_1),
+            prop("log", num_fn_1),
+            prop("exp", num_fn_1),
+            prop("pow", math_pow),
+            prop("min", num_variadic),
+            prop("max", num_variadic),
+            prop("hypot", num_variadic),
+            prop("random", math_random_fn),
+        ],
+    );
 
     let json_parse = fn_ty_throws(
         store,
@@ -850,27 +903,33 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         str_,
         vec![type_error_ty],
     );
-    let json_ty = store.object(vec![
-        prop("parse", json_parse),
-        prop("stringify", json_stringify),
-    ]);
+    let json_ty = make_nominal_obj(
+        store,
+        "JSON",
+        vec![prop("parse", json_parse), prop("stringify", json_stringify)],
+    );
 
     let obj_keys = fn_ty(store, vec![param("o", unknown)], str_arr);
     let obj_arr_fn = fn_ty(store, vec![param("o", unknown)], any_arr);
     let obj_assign = fn_rest(store, vec![param("target", unknown)], unknown, any);
     let obj_has_own = fn_ty(store, vec![param("o", unknown), param("key", str_)], bool_);
     let obj_is = fn_ty(store, vec![param("a", unknown), param("b", unknown)], bool_);
-    let object_ctor = store.object(vec![
-        prop("keys", obj_keys),
-        prop("values", obj_arr_fn),
-        prop("entries", obj_arr_fn),
-        prop("assign", obj_assign),
-        prop("freeze", unknown_to_any),
-        prop("create", unknown_to_any),
-        prop("hasOwn", obj_has_own),
-        prop("fromEntries", unknown_to_any),
-        prop("is", obj_is),
-    ]);
+    let object_ctor = make_ctor_obj(
+        store,
+        "Object",
+        vec![
+            prop("keys", obj_keys),
+            prop("values", obj_arr_fn),
+            prop("entries", obj_arr_fn),
+            prop("assign", obj_assign),
+            prop("freeze", unknown_to_any),
+            prop("create", unknown_to_any),
+            prop("hasOwn", obj_has_own),
+            prop("fromEntries", unknown_to_any),
+            prop("is", obj_is),
+        ],
+        FnSig::simple(vec![opt_param("value", unknown)], None, any),
+    );
 
     let arr_from = fn_ty(
         store,
@@ -878,67 +937,109 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         any_arr,
     );
     let arr_of = fn_rest(store, vec![], unknown, any_arr);
-    let array_ctor = store.object(vec![
-        prop("isArray", unknown_to_bool),
-        prop("from", arr_from),
-        prop("of", arr_of),
-    ]);
+    let array_ctor = make_ctor_obj(
+        store,
+        "Array",
+        vec![
+            prop("isArray", unknown_to_bool),
+            prop("from", arr_from),
+            prop("of", arr_of),
+        ],
+        FnSig::simple(vec![], Some(unknown), any_arr),
+    );
 
     let prom_resolve = fn_ty(store, vec![opt_param("value", unknown)], promise_unknown);
     let prom_all = fn_ty(store, vec![param("values", unknown)], promise_any_arr);
     let prom_race = fn_ty(store, vec![param("values", unknown)], promise_any);
-    let promise_ctor = store.object(vec![
-        prop("resolve", prom_resolve),
-        prop("reject", prom_resolve),
-        prop("all", prom_all),
-        prop("allSettled", prom_all),
-        prop("race", prom_race),
-        prop("any", prom_race),
-    ]);
+    let promise_ctor = make_ctor_obj(
+        store,
+        "Promise",
+        vec![
+            prop("resolve", prom_resolve),
+            prop("reject", prom_resolve),
+            prop("all", prom_all),
+            prop("allSettled", prom_all),
+            prop("race", prom_race),
+            prop("any", prom_race),
+        ],
+        FnSig::simple(vec![param("executor", unknown)], None, promise_unknown),
+    );
 
     let parse_int_fn = fn_ty(store, vec![param("s", str_), opt_param("radix", num)], num);
     let parse_float_fn = fn_ty(store, vec![param("s", str_)], num);
-    let number_ctor = store.object(vec![
-        prop("isNaN", unknown_to_bool),
-        prop("isFinite", unknown_to_bool),
-        prop("isInteger", unknown_to_bool),
-        prop("parseInt", parse_int_fn),
-        prop("parseFloat", parse_float_fn),
-        prop("MAX_VALUE", num),
-        prop("MIN_VALUE", num),
-        prop("MAX_SAFE_INTEGER", num),
-        prop("MIN_SAFE_INTEGER", num),
-        prop("NaN", num),
-        prop("POSITIVE_INFINITY", num),
-        prop("NEGATIVE_INFINITY", num),
-    ]);
+    let number_ctor = make_ctor_obj(
+        store,
+        "Number",
+        vec![
+            prop("isNaN", unknown_to_bool),
+            prop("isFinite", unknown_to_bool),
+            prop("isInteger", unknown_to_bool),
+            prop("parseInt", parse_int_fn),
+            prop("parseFloat", parse_float_fn),
+            prop("MAX_VALUE", num),
+            prop("MIN_VALUE", num),
+            prop("MAX_SAFE_INTEGER", num),
+            prop("MIN_SAFE_INTEGER", num),
+            prop("NaN", num),
+            prop("POSITIVE_INFINITY", num),
+            prop("NEGATIVE_INFINITY", num),
+        ],
+        FnSig::simple(vec![opt_param("value", unknown)], None, num),
+    );
 
     let from_char_code = fn_rest(store, vec![], num, str_);
-    let string_ctor = store.object(vec![
-        prop("fromCharCode", from_char_code),
-        prop("fromCodePoint", from_char_code),
-    ]);
+    let string_ctor = make_ctor_obj(
+        store,
+        "String",
+        vec![
+            prop("fromCharCode", from_char_code),
+            prop("fromCodePoint", from_char_code),
+        ],
+        FnSig::simple(vec![opt_param("value", unknown)], None, str_),
+    );
 
     let map_any = store.intern(Ty::Map(any, any));
     let set_any = store.intern(Ty::Set(any));
-    let map_ctor = fn_ty(store, vec![opt_param("entries", unknown)], map_any);
-    let set_ctor = fn_ty(store, vec![opt_param("values", unknown)], set_any);
+    let map_ctor = fn_ctor_obj(
+        store,
+        "Map",
+        vec![opt_param("entries", unknown)],
+        None,
+        map_any,
+        vec![],
+    );
+    let set_ctor = fn_ctor_obj(
+        store,
+        "Set",
+        vec![opt_param("values", unknown)],
+        None,
+        set_any,
+        vec![],
+    );
     let wm_set = fn_ty(
         store,
         vec![param("key", unknown), param("value", unknown)],
         unknown,
     );
-    let weak_map_ty = store.object(vec![
-        prop("get", unknown_to_any),
-        prop("set", wm_set),
-        prop("has", unknown_to_bool),
-        prop("delete", unknown_to_bool),
-    ]);
-    let weak_set_ty = store.object(vec![
-        prop("add", unknown_to_unknown),
-        prop("has", unknown_to_bool),
-        prop("delete", unknown_to_bool),
-    ]);
+    let weak_map_ty = make_nominal_obj(
+        store,
+        "WeakMap",
+        vec![
+            prop("get", unknown_to_any),
+            prop("set", wm_set),
+            prop("has", unknown_to_bool),
+            prop("delete", unknown_to_bool),
+        ],
+    );
+    let weak_set_ty = make_nominal_obj(
+        store,
+        "WeakSet",
+        vec![
+            prop("add", unknown_to_unknown),
+            prop("has", unknown_to_bool),
+            prop("delete", unknown_to_bool),
+        ],
+    );
 
     let timer_fn = fn_rest(
         store,
@@ -947,9 +1048,30 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         num,
     );
     let clear_timer = fn_ty(store, vec![opt_param("id", num)], void);
-    let bool_ctor = fn_ty(store, vec![opt_param("v", unknown)], bool_);
-    let sym_ctor = fn_ty(store, vec![opt_param("desc", str_)], TypeStore::SYMBOL);
-    let bigint_ctor = fn_ty(store, vec![param("v", unknown)], TypeStore::BIGINT);
+    let bool_ctor = fn_ctor_obj(
+        store,
+        "Boolean",
+        vec![opt_param("v", unknown)],
+        None,
+        bool_,
+        vec![],
+    );
+    let sym_ctor = fn_ctor_obj(
+        store,
+        "Symbol",
+        vec![opt_param("desc", str_)],
+        None,
+        TypeStore::SYMBOL,
+        vec![],
+    );
+    let bigint_ctor = fn_ctor_obj(
+        store,
+        "BigInt",
+        vec![param("v", unknown)],
+        None,
+        TypeStore::BIGINT,
+        vec![],
+    );
     let queue_microtask = fn_ty(store, vec![param("cb", void_fn_0)], void);
 
     globals.insert("console".into(), console_ty);
@@ -1000,61 +1122,139 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     globals.insert("Infinity".into(), inf_ty);
     globals.insert("arguments".into(), any_arr);
 
-    let err_ctor = fn_ty(store, vec![opt_param("message", str_)], error_ty);
-    let type_err_ctor = fn_ty(store, vec![opt_param("message", str_)], type_error_ty);
-    let range_err_ctor = fn_ty(store, vec![opt_param("message", str_)], range_error_ty);
-    let ref_err_ctor = fn_ty(store, vec![opt_param("message", str_)], ref_error_ty);
-    let syn_err_ctor = fn_ty(store, vec![opt_param("message", str_)], syntax_error_ty);
-    let uri_err_ctor = fn_ty(store, vec![opt_param("message", str_)], uri_error_ty);
-    let dom_exc_ctor = fn_ty(
+    let err_ctor = fn_ctor_obj(
         store,
-        vec![opt_param("message", str_), opt_param("name", str_)],
-        dom_exception_ty,
+        "Error",
+        vec![opt_param("message", str_)],
+        None,
+        error_ty,
+        vec![],
     );
-    let date_ctor = fn_rest(store, vec![], unknown, date_ty);
-    let regexp_ctor = fn_ty_throws(
+    let type_err_ctor = fn_ctor_obj(
         store,
+        "TypeError",
+        vec![opt_param("message", str_)],
+        None,
+        type_error_ty,
+        vec![],
+    );
+    let range_err_ctor = fn_ctor_obj(
+        store,
+        "RangeError",
+        vec![opt_param("message", str_)],
+        None,
+        range_error_ty,
+        vec![],
+    );
+    let ref_err_ctor = fn_ctor_obj(
+        store,
+        "ReferenceError",
+        vec![opt_param("message", str_)],
+        None,
+        ref_error_ty,
+        vec![],
+    );
+    let syn_err_ctor = fn_ctor_obj(
+        store,
+        "SyntaxError",
+        vec![opt_param("message", str_)],
+        None,
+        syntax_error_ty,
+        vec![],
+    );
+    let uri_err_ctor = fn_ctor_obj(
+        store,
+        "URIError",
+        vec![opt_param("message", str_)],
+        None,
+        uri_error_ty,
+        vec![],
+    );
+    let dom_exc_ctor = fn_ctor_obj(
+        store,
+        "DOMException",
+        vec![opt_param("message", str_), opt_param("name", str_)],
+        None,
+        dom_exception_ty,
+        vec![],
+    );
+    let date_ctor = fn_ctor_obj(store, "Date", vec![], Some(unknown), date_ty, vec![]);
+    let regexp_ctor = fn_ctor_obj(
+        store,
+        "RegExp",
         vec![param("pattern", unknown), opt_param("flags", str_)],
+        None,
         regexp_ty,
         vec![syntax_error_ty],
     );
-    let wm_ctor = fn_ty(store, vec![], weak_map_ty);
-    let ws_ctor = fn_ty(store, vec![], weak_set_ty);
-    let url_ctor = fn_ty_throws(
+    let wm_ctor = fn_ctor_obj(store, "WeakMap", vec![], None, weak_map_ty, vec![]);
+    let ws_ctor = fn_ctor_obj(store, "WeakSet", vec![], None, weak_set_ty, vec![]);
+    let url_ctor = fn_ctor_obj(
         store,
+        "URL",
         vec![param("url", str_), opt_param("base", str_)],
+        None,
         url_ty,
         vec![type_error_ty],
     );
-    let usp_ctor = fn_ty(
+    let usp_ctor = fn_ctor_obj(
         store,
+        "URLSearchParams",
         vec![opt_param("init", unknown)],
+        None,
         url_search_params_ty,
+        vec![],
     );
-    let hdr_ctor = fn_ty(store, vec![opt_param("init", unknown)], headers_ty);
-    let req_ctor = fn_ty(
+    let hdr_ctor = fn_ctor_obj(
         store,
+        "Headers",
+        vec![opt_param("init", unknown)],
+        None,
+        headers_ty,
+        vec![],
+    );
+    let req_ctor = fn_ctor_obj(
+        store,
+        "Request",
         vec![param("input", unknown), opt_param("init", unknown)],
+        None,
         request_ty,
+        vec![],
     );
-    let res_ctor = fn_ty(
+    let res_ctor = fn_ctor_obj(
         store,
+        "Response",
         vec![opt_param("body", unknown), opt_param("init", unknown)],
+        None,
         response_ty,
+        vec![],
     );
-    let ac_ctor = fn_ty(store, vec![], abort_controller_ty);
-    let as_ctor = fn_ty(store, vec![], abort_signal_ty);
-    let ev_ctor = fn_ty(
+    let ac_ctor = fn_ctor_obj(
         store,
+        "AbortController",
+        vec![],
+        None,
+        abort_controller_ty,
+        vec![],
+    );
+    let as_ctor = fn_ctor_obj(store, "AbortSignal", vec![], None, abort_signal_ty, vec![]);
+    let ev_ctor = fn_ctor_obj(
+        store,
+        "Event",
         vec![param("type", str_), opt_param("init", unknown)],
+        None,
         event_ty,
+        vec![],
     );
-    let cev_ctor = fn_ty(
+    let cev_ctor = fn_ctor_obj(
         store,
+        "CustomEvent",
         vec![param("type", str_), opt_param("init", unknown)],
+        None,
         custom_event_ty,
+        vec![],
     );
-    let et_ctor = fn_ty(store, vec![], event_target_ty);
+    let et_ctor = fn_ctor_obj(store, "EventTarget", vec![], None, event_target_ty, vec![]);
 
     add_ctor(
         &mut globals,
@@ -1238,12 +1438,16 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     globals.insert("crypto".into(), crypto_ty);
     globals.insert("performance".into(), performance_ty);
 
-    let navigator_ty = store.object(vec![
-        prop("userAgent", str_),
-        prop("language", str_),
-        prop("languages", str_arr),
-        prop("onLine", bool_),
-    ]);
+    let navigator_ty = make_nominal_obj(
+        store,
+        "Navigator",
+        vec![
+            prop("userAgent", str_),
+            prop("language", str_),
+            prop("languages", str_arr),
+            prop("onLine", bool_),
+        ],
+    );
     let hist_go = fn_ty(store, vec![opt_param("delta", num)], void);
     let hist_push = fn_ty(
         store,
@@ -1254,22 +1458,30 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         ],
         void,
     );
-    let history_ty = store.object(vec![
-        prop("length", num),
-        prop("state", any),
-        prop("back", void_fn_0),
-        prop("forward", void_fn_0),
-        prop("go", hist_go),
-        prop("pushState", hist_push),
-        prop("replaceState", hist_push),
-    ]);
+    let history_ty = make_nominal_obj(
+        store,
+        "History",
+        vec![
+            prop("length", num),
+            prop("state", any),
+            prop("back", void_fn_0),
+            prop("forward", void_fn_0),
+            prop("go", hist_go),
+            prop("pushState", hist_push),
+            prop("replaceState", hist_push),
+        ],
+    );
     let ce_define = fn_ty(
         store,
         vec![param("name", str_), param("ctor", unknown)],
         void,
     );
     let ce_get = fn_ty(store, vec![param("name", str_)], any);
-    let custom_elements_ty = store.object(vec![prop("define", ce_define), prop("get", ce_get)]);
+    let custom_elements_ty = make_nominal_obj(
+        store,
+        "CustomElementRegistry",
+        vec![prop("define", ce_define), prop("get", ce_get)],
+    );
     let raf_cb = fn_ty(store, vec![param("time", num)], void);
     let raf_ty = fn_ty(store, vec![param("callback", raf_cb)], num);
 

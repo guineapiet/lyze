@@ -1307,11 +1307,11 @@ mod tests {
         assert_eq!(binding_display(&hir_dom, &res_dom, "ab"), "boolean");
         assert_eq!(binding_display(&hir_dom, &res_dom, "bl"), "number");
         assert_eq!(binding_display(&hir_dom, &res_dom, "audio"), "AudioContext");
+        assert_eq!(binding_display(&hir_dom, &res_dom, "formatted"), "string");
         let _ = (
             binding_display(&hir_dom, &res_dom, "ctx"),
             binding_display(&hir_dom, &res_dom, "rs"),
             binding_display(&hir_dom, &res_dom, "st"),
-            binding_display(&hir_dom, &res_dom, "formatted"),
         );
 
         let (_, res_bad) = infer_js(
@@ -1319,6 +1319,40 @@ mod tests {
             InferOptions::default(),
         );
         assert_eq!(diag_codes(&res_bad), vec![TypeDiagCode::PropertyNotFound]);
+    }
+
+    #[test]
+    fn curated_builtins_do_not_shadow_stdlib_static_or_instance_members() {
+        let (hir, res) = infer_js(
+            "const sig = AbortSignal.timeout(5000);\n\
+             sig.throwIfAborted();\n\
+             const aborted = AbortSignal.abort();\n\
+             const anySig = AbortSignal.any([sig, aborted]);\n\
+             const canParse = URL.canParse('https://example.com');\n\
+             const resp = Response.json({ ok: true });\n\
+             const now = Date.now();\n\
+             const iterSym = Symbol.iterator;\n\
+             const grouped = Object.groupBy([1, 2], (x) => String(x));\n\
+             const wr = Promise.withResolvers();\n\
+             const fmt = new Intl.NumberFormat('en-US').format(42);\n\
+             console.log(sig, anySig, canParse, resp, now, iterSym, grouped, wr, fmt);\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res.diagnostics.is_empty(),
+            "expected zero diagnostics, got: {:?}",
+            res.diagnostics
+        );
+        assert_eq!(binding_display(&hir, &res, "sig"), "AbortSignal");
+        assert_eq!(binding_display(&hir, &res, "aborted"), "AbortSignal");
+        assert_eq!(binding_display(&hir, &res, "anySig"), "AbortSignal");
+        assert_eq!(binding_display(&hir, &res, "canParse"), "boolean");
+        assert_eq!(binding_display(&hir, &res, "resp"), "Response");
+        assert_eq!(binding_display(&hir, &res, "now"), "number");
+        assert_eq!(binding_display(&hir, &res, "fmt"), "string");
+
+        let (_, bad) = infer_js("AbortSignal.doesNotExist();\n", InferOptions::default());
+        assert_eq!(diag_codes(&bad), vec![TypeDiagCode::PropertyNotFound]);
     }
 
     #[test]

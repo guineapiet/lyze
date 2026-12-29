@@ -10,8 +10,8 @@ use oxc_span::SourceType;
 
 use crate::gen_types::{
     StringPool, extract_leading_jsdoc, fnv1a_bundle_hash, lower_formal_params, lower_function_sig,
-    lower_method_sig, lower_ts_type, merge_fn_type, merge_member, property_key_name,
-    ts_type_name_str,
+    lower_method_sig, lower_ts_type, lower_ts_type_with_ctx, merge_fn_type, merge_member,
+    property_key_name, ts_type_name_str,
 };
 use crate::model::{
     DefLoc, StdlibAlias, StdlibFnSig, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember,
@@ -260,7 +260,7 @@ impl Builder {
                     end: decl.span.end,
                 };
                 for declarator in &decl.declarations {
-                    self.visit_var_declarator(declarator, doc, def, pack, is_overlay);
+                    self.visit_var_declarator(declarator, doc, def, source, pack, is_overlay);
                 }
             }
             Statement::FunctionDeclaration(decl) => {
@@ -296,6 +296,7 @@ impl Builder {
         declarator: &VariableDeclarator<'_>,
         doc: Option<u32>,
         def: DefLoc,
+        source: &str,
         pack: StdlibPack,
         is_overlay: bool,
     ) {
@@ -312,7 +313,13 @@ impl Builder {
         let ty = declarator
             .type_annotation
             .as_ref()
-            .map(|ann| lower_ts_type(&mut self.pool, &ann.type_annotation))
+            .map(|ann| {
+                lower_ts_type_with_ctx(
+                    &mut self.pool,
+                    &ann.type_annotation,
+                    Some((source, def.file_idx)),
+                )
+            })
             .unwrap_or(StdlibType::Any);
         if let Some(existing) = self.globals.get_mut(&name) {
             if existing.doc.is_none() {
@@ -550,6 +557,9 @@ impl Builder {
         let mut members = Vec::new();
         for stmt in &block.body {
             match stmt {
+                Statement::TSInterfaceDeclaration(idecl) => {
+                    self.visit_interface(idecl, source, file_idx, pack);
+                }
                 Statement::VariableDeclaration(vdecl) => {
                     let m_doc = extract_leading_jsdoc(source, vdecl.span.start)
                         .map(|d| self.pool.intern(&d));
@@ -564,7 +574,13 @@ impl Builder {
                             let ty = d
                                 .type_annotation
                                 .as_ref()
-                                .map(|a| lower_ts_type(&mut self.pool, &a.type_annotation))
+                                .map(|a| {
+                                    lower_ts_type_with_ctx(
+                                        &mut self.pool,
+                                        &a.type_annotation,
+                                        Some((source, file_idx)),
+                                    )
+                                })
                                 .unwrap_or(StdlibType::Any);
                             members.push(StdlibMember {
                                 name: m_name,

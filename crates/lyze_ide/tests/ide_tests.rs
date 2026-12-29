@@ -1318,3 +1318,78 @@ fn hover_and_signature_help_display_may_reject_and_may_throw() {
         h_json.contents
     );
 }
+
+#[test]
+fn abort_signal_timeout_html_diagnostics_hover_gd_completions() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script type=\"module\">\n",
+        "  try {\n",
+        "    const res = await fetch(\"https://google.com\", { signal: AbortSignal.time$0out(5000) });\n",
+        "    console.log(res);\n",
+        "  } catch (e) {\n",
+        "    console.error(e);\n",
+        "  }\n",
+        "</script>\n",
+    ));
+    let diags = diagnostics(&f.db, f.cursor_file, CheckOptions::default());
+    assert!(
+        diags.is_empty(),
+        "expected zero diagnostics on fetch+AbortSignal.timeout HTML snippet, got: {diags:?}"
+    );
+
+    let h = hover(&f.db, f.cursor_file, f.cursor_offset)
+        .expect("expected hover on AbortSignal.timeout");
+    assert!(
+        h.contents.contains("AbortSignal"),
+        "expected AbortSignal in hover, got:\n{}",
+        h.contents
+    );
+    assert!(
+        h.contents.contains("AbortSignal/timeout_static"),
+        "expected MDN AbortSignal/timeout_static link in hover, got:\n{}",
+        h.contents
+    );
+
+    let loc = goto_definition(&f.db, f.cursor_file, f.cursor_offset)
+        .expect("expected goto_definition on AbortSignal.timeout");
+    assert!(
+        loc.path.ends_with("lib.dom.d.ts"),
+        "expected lib.dom.d.ts, got: {}",
+        loc.path.display()
+    );
+    let content = std::fs::read_to_string(&loc.path).expect("failed to read lib.dom.d.ts");
+    let slice = &content[loc.span.start as usize..loc.span.end as usize];
+    assert!(
+        slice.contains("timeout"),
+        "expected timeout in def slice: {slice}"
+    );
+
+    let f_comp = fixture(concat!("/", "/", "- /app.js\n", "AbortSignal.$0\n"));
+    let items = completions(&f_comp.db, f_comp.cursor_file, f_comp.cursor_offset);
+    for expected in ["timeout", "abort", "any"] {
+        let item = items
+            .iter()
+            .find(|i| i.label == expected)
+            .unwrap_or_else(|| panic!("missing completion {expected} on AbortSignal."));
+        let doc = item.documentation.as_deref().unwrap_or("");
+        assert!(
+            doc.contains("developer.mozilla.org"),
+            "expected MDN doc for AbortSignal.{expected}, got: {doc}"
+        );
+    }
+
+    let f_bad = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "AbortSignal.doesNot$0Exist();\n"
+    ));
+    let bad_diags = diagnostics(&f_bad.db, f_bad.cursor_file, CheckOptions::default());
+    assert!(
+        bad_diags.iter().any(|d| d.code == "property-not-found"),
+        "expected property-not-found for AbortSignal.doesNotExist(), got: {bad_diags:?}"
+    );
+}

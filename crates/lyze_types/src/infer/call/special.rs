@@ -467,11 +467,17 @@ impl<'a> InferCtx<'a> {
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
                 let _ = self.infer_expr(callee, env, None);
-                if let Some(&gty) = self.globals.get(&name)
-                    && let Ty::Function(sig) = self.store.get(gty).clone()
-                    && !sig.throws.is_empty()
-                {
-                    self.record_declared_sync_throws(expr_id, &sig.throws);
+                if let Some(&gty) = self.globals.get(&name) {
+                    let throws = match self.store.get(gty) {
+                        Ty::Function(sig) => Some(sig.throws.clone()),
+                        Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.throws.clone()),
+                        _ => None,
+                    };
+                    if let Some(throws) = throws
+                        && !throws.is_empty()
+                    {
+                        self.record_declared_sync_throws(expr_id, &throws);
+                    }
                 }
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
                     self.pending_expr_fact = Some((expr_id, fact));

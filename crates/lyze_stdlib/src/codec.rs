@@ -159,6 +159,8 @@ impl Writer {
                     w.write_type(&p.ty);
                     let flags = u8::from(p.optional) | (u8::from(p.readonly) << 1);
                     w.write_u8(flags);
+                    w.write_opt_u32(p.doc);
+                    w.write_opt_def(p.def);
                 });
             }
             StdlibType::IndexRecord(inner) => {
@@ -328,11 +330,15 @@ impl<'a> Reader<'a> {
                 let name = r.read_u32_varint()?;
                 let ty = r.read_type()?;
                 let flags = r.read_u8()?;
+                let doc = r.read_opt_u32()?;
+                let def = r.read_opt_def()?;
                 Some(StdlibProp {
                     name,
                     ty,
                     optional: (flags & 1) != 0,
                     readonly: (flags & 2) != 0,
+                    doc,
+                    def,
                 })
             })?),
             25 => StdlibType::IndexRecord(Box::new(self.read_type()?)),

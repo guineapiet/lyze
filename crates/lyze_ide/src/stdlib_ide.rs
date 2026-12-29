@@ -1,6 +1,6 @@
 use lyze_hir::TextSpan;
 use lyze_stdlib::StdlibRegistry;
-use lyze_stdlib::model::{DefLoc, StdlibGlobal, StdlibMember, StdlibType};
+use lyze_stdlib::model::{DefLoc, StdlibGlobal, StdlibType};
 use lyze_types::{EnvKind, Ty, TypeId, TypeStore};
 
 use crate::Location;
@@ -101,19 +101,29 @@ fn find_member(
     prop: &str,
     receiver_global_name: Option<&str>,
     include_dom: bool,
-) -> Option<&'static StdlibMember> {
+) -> Option<(Option<u32>, Option<DefLoc>)> {
     let reg = StdlibRegistry::global();
-    if let Some(iface_name) = interface_name_for_ty(store, receiver_ty)
-        && let Some(member) = reg.lookup_member(iface_name, prop)
-    {
-        return Some(member);
+    if let Some(iface_name) = interface_name_for_ty(store, receiver_ty) {
+        if let Some(member) = reg.lookup_member(iface_name, prop) {
+            return Some((member.doc, member.def));
+        }
+        if let Some(base) = iface_name.strip_suffix("Constructor")
+            && let Some((_, doc, def)) = reg.lookup_global_static_member(base, prop, include_dom)
+        {
+            return Some((doc, def));
+        }
     }
-    if let Some(global_name) = receiver_global_name
-        && let Some(g) = reg.lookup_global(global_name, include_dom)
-        && let Some(iface_name) = global_interface_name(reg, g)
-        && let Some(member) = reg.lookup_member(iface_name, prop)
-    {
-        return Some(member);
+    if let Some(global_name) = receiver_global_name {
+        if let Some((_, doc, def)) = reg.lookup_global_static_member(global_name, prop, include_dom)
+        {
+            return Some((doc, def));
+        }
+        if let Some(g) = reg.lookup_global(global_name, include_dom)
+            && let Some(iface_name) = global_interface_name(reg, g)
+            && let Some(member) = reg.lookup_member(iface_name, prop)
+        {
+            return Some((member.doc, member.def));
+        }
     }
     None
 }
@@ -126,8 +136,8 @@ pub(crate) fn member_doc(
     include_dom: bool,
 ) -> Option<&'static str> {
     let reg = StdlibRegistry::global();
-    let member = find_member(store, receiver_ty, prop, receiver_global_name, include_dom)?;
-    member.doc.map(|id| reg.str_at(id))
+    let (doc, _) = find_member(store, receiver_ty, prop, receiver_global_name, include_dom)?;
+    doc.map(|id| reg.str_at(id))
 }
 
 pub(crate) fn member_def(
@@ -138,6 +148,6 @@ pub(crate) fn member_def(
     include_dom: bool,
 ) -> Option<Location> {
     let reg = StdlibRegistry::global();
-    let member = find_member(store, receiver_ty, prop, receiver_global_name, include_dom)?;
-    member.def.and_then(|def| materialize_location(reg, def))
+    let (_, def) = find_member(store, receiver_ty, prop, receiver_global_name, include_dom)?;
+    def.and_then(|def| materialize_location(reg, def))
 }

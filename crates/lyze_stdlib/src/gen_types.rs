@@ -6,7 +6,7 @@ use oxc_ast::ast::{
 };
 
 use crate::model::{
-    StdlibFnSig, StdlibMember, StdlibParam, StdlibProp, StdlibSourceFile, StdlibType,
+    DefLoc, StdlibFnSig, StdlibMember, StdlibParam, StdlibProp, StdlibSourceFile, StdlibType,
 };
 
 pub(crate) struct StringPool {
@@ -111,6 +111,14 @@ pub(crate) fn lower_formal_params(
 }
 
 pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>) -> StdlibType {
+    lower_ts_type_with_ctx(pool, ty, None)
+}
+
+pub(crate) fn lower_ts_type_with_ctx(
+    pool: &mut StringPool,
+    ty: &TSType<'_>,
+    ctx: Option<(&str, u16)>,
+) -> StdlibType {
     match ty {
         TSType::TSStringKeyword(_) => StdlibType::String,
         TSType::TSNumberKeyword(_) => StdlibType::Number,
@@ -135,30 +143,36 @@ pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>) -> StdlibTyp
             oxc_ast::ast::TSLiteral::BooleanLiteral(b) => StdlibType::BoolLit(b.value),
             _ => StdlibType::Any,
         },
-        TSType::TSArrayType(arr) => {
-            StdlibType::Array(Box::new(lower_ts_type(pool, &arr.element_type)))
-        }
+        TSType::TSArrayType(arr) => StdlibType::Array(Box::new(lower_ts_type_with_ctx(
+            pool,
+            &arr.element_type,
+            ctx,
+        ))),
         TSType::TSTupleType(tup) => {
             let elems = tup
                 .element_types
                 .iter()
                 .filter_map(|e| e.as_ts_type())
-                .map(|t| lower_ts_type(pool, t))
+                .map(|t| lower_ts_type_with_ctx(pool, t, ctx))
                 .collect();
             StdlibType::Tuple(elems)
         }
         TSType::TSUnionType(u) => {
-            let elems = u.types.iter().map(|t| lower_ts_type(pool, t)).collect();
+            let elems = u
+                .types
+                .iter()
+                .map(|t| lower_ts_type_with_ctx(pool, t, ctx))
+                .collect();
             StdlibType::Union(elems)
         }
-        TSType::TSParenthesizedType(p) => lower_ts_type(pool, &p.type_annotation),
-        TSType::TSTypeOperatorType(op) => lower_ts_type(pool, &op.type_annotation),
+        TSType::TSParenthesizedType(p) => lower_ts_type_with_ctx(pool, &p.type_annotation, ctx),
+        TSType::TSTypeOperatorType(op) => lower_ts_type_with_ctx(pool, &op.type_annotation, ctx),
         TSType::TSTypeReference(r) => {
             lower_type_ref(pool, &r.type_name, r.type_arguments.as_deref())
         }
         TSType::TSFunctionType(f) => {
             let params = lower_formal_params(pool, &f.params);
-            let ret = lower_ts_type(pool, &f.return_type.type_annotation);
+            let ret = lower_ts_type_with_ctx(pool, &f.return_type.type_annotation, ctx);
             StdlibType::Fn(StdlibFnSig {
                 params,
                 ret: Box::new(ret),
@@ -175,13 +189,27 @@ pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>) -> StdlibTyp
                             let ty = p
                                 .type_annotation
                                 .as_ref()
-                                .map(|a| lower_ts_type(pool, &a.type_annotation))
+                                .map(|a| lower_ts_type_with_ctx(pool, &a.type_annotation, ctx))
                                 .unwrap_or(StdlibType::Any);
+                            let (doc, def) = match ctx {
+                                Some((source, file_idx)) => (
+                                    extract_leading_jsdoc(source, p.span.start)
+                                        .map(|d| pool.intern(&d)),
+                                    Some(DefLoc {
+                                        file_idx,
+                                        start: p.span.start,
+                                        end: p.span.end,
+                                    }),
+                                ),
+                                None => (None, None),
+                            };
                             props.push(StdlibProp {
                                 name,
                                 ty,
                                 optional: p.optional,
                                 readonly: p.readonly,
+                                doc,
+                                def,
                             });
                         }
                     }
@@ -189,16 +217,34 @@ pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>) -> StdlibTyp
                         if let Some(name_str) = property_key_name(&m.key) {
                             let name = pool.intern(&name_str);
                             let sig = lower_method_sig(pool, m);
+                            let (doc, def) = match ctx {
+                                Some((source, file_idx)) => (
+                                    extract_leading_jsdoc(source, m.span.start)
+                                        .map(|d| pool.intern(&d)),
+                                    Some(DefLoc {
+                                        file_idx,
+                                        start: m.span.start,
+                                        end: m.span.end,
+                                    }),
+                                ),
+                                None => (None, None),
+                            };
                             props.push(StdlibProp {
                                 name,
                                 ty: StdlibType::Fn(sig),
                                 optional: m.optional,
                                 readonly: false,
+                                doc,
+                                def,
                             });
                         }
                     }
                     TSSignature::TSIndexSignature(idx) => {
-                        index_val = Some(lower_ts_type(pool, &idx.type_annotation.type_annotation));
+                        index_val = Some(lower_ts_type_with_ctx(
+                            pool,
+                            &idx.type_annotation.type_annotation,
+                            ctx,
+                        ));
                     }
                     _ => {}
                 }

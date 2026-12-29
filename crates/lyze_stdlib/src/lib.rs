@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use crate::codec::{decode_index_compressed, decode_sources_compressed};
 use crate::model::{
     DefLoc, StdlibAlias, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember, StdlibPack,
-    StdlibSourceBundle,
+    StdlibSourceBundle, StdlibType,
 };
 
 const INDEX_BYTES: &[u8] = include_bytes!("../assets/stdlib_index.bin.z");
@@ -127,6 +127,45 @@ impl StdlibRegistry {
             }
         }
         out
+    }
+
+    pub fn lookup_global_static_member(
+        &self,
+        global_name: &str,
+        member_name: &str,
+        include_dom: bool,
+    ) -> Option<(&StdlibType, Option<u32>, Option<DefLoc>)> {
+        let g = self.lookup_global(global_name, include_dom)?;
+        match &g.ty {
+            StdlibType::Object(props) => props
+                .iter()
+                .find(|p| self.str_at(p.name) == member_name)
+                .map(|p| (&p.ty, p.doc, p.def)),
+            StdlibType::Named(iface_id) => {
+                let m = self.lookup_member(self.str_at(*iface_id), member_name)?;
+                Some((&m.ty, m.doc, m.def))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn collect_global_static_members(
+        &self,
+        global_name: &str,
+        include_dom: bool,
+    ) -> Vec<(u32, &StdlibType, Option<u32>)> {
+        let Some(g) = self.lookup_global(global_name, include_dom) else {
+            return Vec::new();
+        };
+        match &g.ty {
+            StdlibType::Object(props) => props.iter().map(|p| (p.name, &p.ty, p.doc)).collect(),
+            StdlibType::Named(iface_id) => self
+                .collect_interface_members(self.str_at(*iface_id))
+                .into_iter()
+                .map(|m| (m.name, &m.ty, m.doc))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn str_at(&self, id: u32) -> &str {
@@ -261,5 +300,34 @@ mod tests {
                 ref other => panic!("unexpected type for tag {tag}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn abort_signal_timeout_has_doc_and_def() {
+        let reg = StdlibRegistry::global();
+        let (ty, doc_id, def) = reg
+            .lookup_global_static_member("AbortSignal", "timeout", true)
+            .expect("AbortSignal.timeout missing");
+        assert!(matches!(ty, StdlibType::Fn(_)), "unexpected type: {ty:?}");
+        let doc = reg.str_at(doc_id.expect("AbortSignal.timeout doc missing"));
+        assert!(
+            doc.contains("AbortSignal/timeout_static"),
+            "expected AbortSignal/timeout_static MDN link, got: {doc}"
+        );
+        let def = def.expect("AbortSignal.timeout def missing");
+        let (path, start, end) = reg
+            .materialize_def(def)
+            .expect("materialize_def failed for AbortSignal.timeout");
+        assert!(
+            path.ends_with("lib.dom.d.ts"),
+            "expected lib.dom.d.ts, got: {}",
+            path.display()
+        );
+        let content = fs::read_to_string(&path).expect("failed to read lib.dom.d.ts");
+        let slice = &content[start as usize..end as usize];
+        assert!(
+            slice.contains("timeout"),
+            "expected timeout in def slice: {slice}"
+        );
     }
 }

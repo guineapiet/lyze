@@ -48,6 +48,8 @@ pub struct StdlibProp {
     pub ty: StdlibType,
     pub optional: bool,
     pub readonly: bool,
+    pub doc: Option<u32>,
+    pub def: Option<DefLoc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -336,55 +336,33 @@ impl<'a> InferCtx<'a> {
         }
 
         match self.store.get(callee_ty).clone() {
-            Ty::Function(sig) => {
-                let is_expected_throw = self.is_expected_throw_call(expr_id);
-                let prev_exp = self.in_expected_throw;
-                if is_expected_throw {
-                    self.in_expected_throw = true;
-                }
-                let arg_tys: Vec<TypeId> = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &a)| {
-                        let ctx = sig.params.get(i).map(|p| p.ty).or(sig.rest_param);
-                        if is_deferred_call
-                            && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
-                        {
-                            let ctx_sig = ctx.and_then(|c| {
-                                super::temporal::extract_fn_param_sig_hint(c, &self.store)
-                            });
-                            let ty = self.infer_deferred_callback(
-                                a,
-                                &func,
-                                env,
-                                ctx_sig.as_ref(),
-                                is_entrypoint_call,
-                            );
-                            return self.record_expr(a, ty);
-                        }
-                        self.infer_expr(a, env, ctx)
-                    })
-                    .collect();
-                self.in_expected_throw = prev_exp;
-                self.check_call_sig(expr_id, &sig, args, &arg_tys, allow_fewer_args);
-                self.apply_reentrancy_widening_on_call(callee, args, Some(&sig), env);
-                if !sig.rejects.is_empty() {
-                    self.expr_rejects.insert(expr_id, sig.rejects.clone());
-                } else if !sig.throws.is_empty() && sig.summary.is_none() {
-                    self.record_declared_sync_throws(expr_id, &sig.throws);
-                }
-                if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
-                    && let Some(ret) =
-                        self.apply_method_call_with_typestate(expr_id, recv, &sig, &arg_tys, env)
-                {
-                    return ret;
-                }
-                if sig.rejects.is_empty()
-                    && let Some(ret) = self.eval_fn_summary_call(expr_id, &sig, args, &arg_tys, env)
-                {
-                    return ret;
-                }
-                sig.ret
+            Ty::Function(sig) => self.call_fn_sig(
+                expr_id,
+                callee,
+                &sig,
+                args,
+                allow_fewer_args,
+                is_deferred_call,
+                is_entrypoint_call,
+                env,
+            ),
+            Ty::Object(obj)
+                if obj.ctor_sig.is_some()
+                    && obj
+                        .nominal
+                        .is_some_and(|n| self.store.nominal_name(n).ends_with("Constructor")) =>
+            {
+                let sig = *obj.ctor_sig.expect("checked is_some");
+                self.call_fn_sig(
+                    expr_id,
+                    callee,
+                    &sig,
+                    args,
+                    allow_fewer_args,
+                    is_deferred_call,
+                    is_entrypoint_call,
+                    env,
+                )
             }
             Ty::Overloaded(sigs) => {
                 let arg_tys: Vec<TypeId> = args
@@ -510,6 +488,67 @@ impl<'a> InferCtx<'a> {
                 TypeStore::UNKNOWN
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_fn_sig(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        sig: &FnSig,
+        args: &[ExprId],
+        allow_fewer_args: bool,
+        is_deferred_call: bool,
+        is_entrypoint_call: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let is_expected_throw = self.is_expected_throw_call(expr_id);
+        let prev_exp = self.in_expected_throw;
+        if is_expected_throw {
+            self.in_expected_throw = true;
+        }
+        let arg_tys: Vec<TypeId> = args
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| {
+                let ctx = sig.params.get(i).map(|p| p.ty).or(sig.rest_param);
+                if is_deferred_call
+                    && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                {
+                    let ctx_sig = ctx
+                        .and_then(|c| super::temporal::extract_fn_param_sig_hint(c, &self.store));
+                    let ty = self.infer_deferred_callback(
+                        a,
+                        &func,
+                        env,
+                        ctx_sig.as_ref(),
+                        is_entrypoint_call,
+                    );
+                    return self.record_expr(a, ty);
+                }
+                self.infer_expr(a, env, ctx)
+            })
+            .collect();
+        self.in_expected_throw = prev_exp;
+        self.check_call_sig(expr_id, sig, args, &arg_tys, allow_fewer_args);
+        self.apply_reentrancy_widening_on_call(callee, args, Some(sig), env);
+        if !sig.rejects.is_empty() {
+            self.expr_rejects.insert(expr_id, sig.rejects.clone());
+        } else if !sig.throws.is_empty() && sig.summary.is_none() {
+            self.record_declared_sync_throws(expr_id, &sig.throws);
+        }
+        if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+            && let Some(ret) =
+                self.apply_method_call_with_typestate(expr_id, recv, sig, &arg_tys, env)
+        {
+            return ret;
+        }
+        if sig.rejects.is_empty()
+            && let Some(ret) = self.eval_fn_summary_call(expr_id, sig, args, &arg_tys, env)
+        {
+            return ret;
+        }
+        sig.ret
     }
 
     fn sig_matches_args(&self, sig: &FnSig, arg_tys: &[TypeId]) -> bool {
