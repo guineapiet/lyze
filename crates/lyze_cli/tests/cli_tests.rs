@@ -401,3 +401,77 @@ fn lsp_stdio_smoke_initialize_shutdown_exit() {
     let status = child.wait().expect("failed to wait on lyze lsp");
     assert_eq!(status.code(), Some(0));
 }
+
+#[test]
+fn check_sarif_output_for_js_and_html() {
+    let dir = TempDir::new("sarif");
+    dir.write("bad.js", "const x = ;\n");
+    dir.write(
+        "bad.html",
+        "<!doctype html>\n<div>hello</div>\n<script>\nconst y = ;\n</script>\n",
+    );
+
+    let output = run_lyze(&["check", "--format=sarif", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout should be valid SARIF JSON");
+    assert_eq!(
+        parsed["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    assert_eq!(parsed["version"], "2.1.0");
+    assert_eq!(parsed["runs"][0]["tool"]["driver"]["name"], "lyze");
+    assert_eq!(
+        parsed["runs"][0]["tool"]["driver"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let results = parsed["runs"][0]["results"]
+        .as_array()
+        .expect("runs[0].results must be an array");
+    assert!(results.len() >= 2, "expected at least 2 results: {parsed}");
+
+    let js_res = results
+        .iter()
+        .find(|r| {
+            r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("/bad.js"))
+        })
+        .unwrap_or_else(|| panic!("expected bad.js result in {parsed}"));
+    assert_eq!(js_res["ruleId"], "js-syntax");
+    assert_eq!(js_res["level"], "error");
+    assert_eq!(
+        js_res["locations"][0]["physicalLocation"]["region"]["startLine"],
+        1
+    );
+    assert_eq!(
+        js_res["locations"][0]["physicalLocation"]["region"]["startColumn"],
+        11
+    );
+
+    let html_res = results
+        .iter()
+        .find(|r| {
+            r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .is_some_and(|u| u.ends_with("/bad.html"))
+        })
+        .unwrap_or_else(|| panic!("expected bad.html result in {parsed}"));
+    assert_eq!(html_res["ruleId"], "js-syntax");
+    assert_eq!(html_res["level"], "error");
+    assert_eq!(
+        html_res["locations"][0]["physicalLocation"]["region"]["startLine"],
+        4
+    );
+    assert_eq!(
+        html_res["locations"][0]["physicalLocation"]["region"]["startColumn"],
+        11
+    );
+}

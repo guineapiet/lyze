@@ -1,18 +1,24 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ignore::WalkBuilder;
 use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options};
-use lyze_db::{Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index};
+use lyze_db::{
+    Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index, normalize_path,
+};
 use miette::{
     Diagnostic as MietteDiagnostic, GraphicalReportHandler, GraphicalTheme, LabeledSpan,
     NamedSource, Report, Severity as MietteSeverity, SourceCode,
 };
+use notify::RecursiveMode;
+use notify_debouncer_mini::DebouncedEventBatch;
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -63,12 +69,16 @@ struct CheckArgs {
 
     #[arg(long, help = "Maximum number of diagnostics to emit")]
     max_diagnostics: Option<usize>,
+
+    #[arg(long, help = "Watch files and re-check incrementally on changes")]
+    watch: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 enum OutputFormat {
     Human,
     Json,
+    Sarif,
 }
 
 #[derive(Debug)]
@@ -98,6 +108,75 @@ struct JsonDiagnostic {
     start: u32,
     end: u32,
     help: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifLog {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    version: &'static str,
+    runs: Vec<SarifRun>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRun {
+    tool: SarifTool,
+    results: Vec<SarifResult>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifDriver {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifResult {
+    #[serde(rename = "ruleId")]
+    rule_id: &'static str,
+    level: &'static str,
+    message: SarifMessage,
+    locations: Vec<SarifLocation>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifMessage {
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifLocation {
+    #[serde(rename = "physicalLocation")]
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifPhysicalLocation {
+    #[serde(rename = "artifactLocation")]
+    artifact_location: SarifArtifactLocation,
+    region: SarifRegion,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRegion {
+    #[serde(rename = "startLine")]
+    start_line: u32,
+    #[serde(rename = "startColumn")]
+    start_column: u32,
+    #[serde(rename = "endLine")]
+    end_line: u32,
+    #[serde(rename = "endColumn")]
+    end_column: u32,
 }
 
 #[derive(Debug)]
@@ -174,7 +253,7 @@ fn run_check(args: &CheckArgs) -> u8 {
     if let Some(root) = detect_workspace_root(&args.paths) {
         db.set_workspace_root(root);
     }
-    let mut loaded: Vec<(PathBuf, SourceFile, Arc<str>)> = Vec::with_capacity(discovered.len());
+    let mut loaded: BTreeMap<PathBuf, (SourceFile, Arc<str>)> = BTreeMap::new();
 
     for entry in discovered {
         let text = match std::fs::read_to_string(&entry.path) {
@@ -190,14 +269,42 @@ fn run_check(args: &CheckArgs) -> u8 {
             Arc::clone(&text),
             Durability::LOW,
         );
-        loaded.push((entry.path, file, text));
+        loaded.insert(normalize_path(&entry.path), (file, text));
     }
 
+    let (error_count, warning_count) = match check_and_render(&db, &loaded, args) {
+        Ok(counts) => counts,
+        Err(err) => {
+            eprintln!("error: failed to write output: {err}");
+            return EXIT_FATAL;
+        }
+    };
+
+    if args.watch {
+        return run_watch(args, &mut db, &mut loaded);
+    }
+
+    if error_count > 0 || (args.deny_warnings && warning_count > 0) {
+        EXIT_DIAGNOSTICS
+    } else {
+        EXIT_CLEAN
+    }
+}
+
+fn check_and_render(
+    db: &RootDatabase,
+    loaded: &BTreeMap<PathBuf, (SourceFile, Arc<str>)>,
+    args: &CheckArgs,
+) -> std::io::Result<(usize, usize)> {
     let options = CheckOptions {
         strict: args.strict,
     };
+    let entries: Vec<(PathBuf, SourceFile, Arc<str>)> = loaded
+        .iter()
+        .map(|(path, (file, text))| (path.clone(), *file, Arc::clone(text)))
+        .collect();
     let snapshot = db.snapshot();
-    let results: Vec<FileCheckResult> = loaded
+    let results: Vec<FileCheckResult> = entries
         .into_par_iter()
         .map_with(snapshot.clone(), |worker_db, (path, file, text)| {
             let diagnostics = check_file_with_options(worker_db, file, options);
@@ -220,27 +327,150 @@ fn run_check(args: &CheckArgs) -> u8 {
         }
     }
 
-    let render_result = match args.format {
+    match args.format {
         OutputFormat::Human => render_human(
             &results,
             args.max_diagnostics,
             args.quiet,
             error_count,
             warning_count,
-        ),
-        OutputFormat::Json => render_json(&snapshot, &results, args.max_diagnostics),
+        )?,
+        OutputFormat::Json => render_json(&snapshot, &results, args.max_diagnostics)?,
+        OutputFormat::Sarif => render_sarif(&snapshot, &results, args.max_diagnostics)?,
+    }
+
+    Ok((error_count, warning_count))
+}
+
+fn is_watch_candidate(path: &Path) -> Option<FileKind> {
+    if path.components().any(|component| {
+        matches!(
+            component,
+            Component::Normal(name) if name == "node_modules" || name == ".git"
+        )
+    }) {
+        return None;
+    }
+    let kind = FileKind::from_path(path)?;
+    if kind.is_js_like() || kind.is_html() {
+        Some(kind)
+    } else {
+        None
+    }
+}
+
+fn apply_watch_updates(db: &mut RootDatabase, changed_paths: &[PathBuf]) -> bool {
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut updated = false;
+
+    for raw_path in changed_paths {
+        let Some(kind) = is_watch_candidate(raw_path) else {
+            continue;
+        };
+        let path = normalize_path(raw_path);
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                db.set_file(path, kind, Arc::<str>::from(text), Durability::LOW);
+                updated = true;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if db.file_for_path(&path).is_some() {
+                    db.set_file(path, kind, Arc::<str>::from(""), Durability::LOW);
+                    updated = true;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    updated
+}
+
+fn sync_loaded_from_paths(
+    db: &RootDatabase,
+    loaded: &mut BTreeMap<PathBuf, (SourceFile, Arc<str>)>,
+    changed_paths: &[PathBuf],
+) {
+    for raw_path in changed_paths {
+        if is_watch_candidate(raw_path).is_none() {
+            continue;
+        }
+        let path = normalize_path(raw_path);
+        if !path.is_file() {
+            loaded.remove(&path);
+            continue;
+        }
+        if let Some(file) = db.file_for_path(&path) {
+            let text = file.text(db).clone();
+            loaded.insert(path, (file, text));
+        }
+    }
+}
+
+fn run_watch(
+    args: &CheckArgs,
+    db: &mut RootDatabase,
+    loaded: &mut BTreeMap<PathBuf, (SourceFile, Arc<str>)>,
+) -> u8 {
+    let (tx, rx) = mpsc::channel();
+    let mut debouncer = match notify_debouncer_mini::new_debouncer(Duration::from_millis(150), tx) {
+        Ok(debouncer) => debouncer,
+        Err(err) => {
+            eprintln!("error: failed to start file watcher: {err}");
+            return EXIT_FATAL;
+        }
     };
 
-    if let Err(err) = render_result {
-        eprintln!("error: failed to write output: {err}");
-        return EXIT_FATAL;
+    for path in &args.paths {
+        if let Err(err) = debouncer.watcher().watch(path, RecursiveMode::Recursive) {
+            eprintln!("error: failed to watch '{}': {err}", path.display());
+            return EXIT_FATAL;
+        }
     }
 
-    if error_count > 0 || (args.deny_warnings && warning_count > 0) {
-        EXIT_DIAGNOSTICS
-    } else {
-        EXIT_CLEAN
+    if !args.quiet {
+        eprintln!("Watching for changes...");
     }
+
+    while let Ok(result) = rx.recv() {
+        let batch = match result {
+            Ok(batch) => batch,
+            Err(err) => {
+                eprintln!("error: watch error: {err}");
+                continue;
+            }
+        };
+        let changed_paths: Vec<PathBuf> = match batch {
+            DebouncedEventBatch::Events(events) => {
+                events.into_iter().map(|event| event.path).collect()
+            }
+            DebouncedEventBatch::Rescan => match discover_files(&args.paths) {
+                Ok(discovered) => {
+                    let mut paths: Vec<PathBuf> = discovered.into_iter().map(|e| e.path).collect();
+                    paths.extend(loaded.keys().cloned());
+                    paths
+                }
+                Err(err) => {
+                    eprintln!("error: failed to rescan watched paths: {err}");
+                    continue;
+                }
+            },
+            _ => continue,
+        };
+        if !apply_watch_updates(db, &changed_paths) {
+            continue;
+        }
+        sync_loaded_from_paths(db, loaded, &changed_paths);
+        if let Err(err) = check_and_render(db, loaded, args) {
+            eprintln!("error: failed to write output: {err}");
+            return EXIT_FATAL;
+        }
+    }
+
+    EXIT_CLEAN
 }
 
 fn detect_workspace_root(paths: &[PathBuf]) -> Option<PathBuf> {
@@ -463,4 +693,151 @@ fn render_json(
     let mut handle = stdout.lock();
     serde_json::to_writer_pretty(&mut handle, &items).map_err(std::io::Error::other)?;
     writeln!(handle)
+}
+
+fn to_sarif_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    raw.strip_prefix("./").unwrap_or(&raw).to_string()
+}
+
+fn render_sarif(
+    db: &RootDatabase,
+    results: &[FileCheckResult],
+    max_diagnostics: Option<usize>,
+) -> std::io::Result<()> {
+    let limit = max_diagnostics.unwrap_or(usize::MAX);
+    let mut sarif_results = Vec::new();
+
+    'outer: for res in results {
+        if res.diagnostics.is_empty() {
+            continue;
+        }
+        let idx = line_index(db, res.file);
+        let uri = to_sarif_uri(&res.path);
+
+        for diag in &res.diagnostics {
+            if sarif_results.len() >= limit {
+                break 'outer;
+            }
+            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf8, &res.text);
+            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf8, &res.text);
+            let level = match diag.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            sarif_results.push(SarifResult {
+                rule_id: diag.code,
+                level,
+                message: SarifMessage {
+                    text: diag.message.clone(),
+                },
+                locations: vec![SarifLocation {
+                    physical_location: SarifPhysicalLocation {
+                        artifact_location: SarifArtifactLocation { uri: uri.clone() },
+                        region: SarifRegion {
+                            start_line: start_pos.line + 1,
+                            start_column: start_pos.col + 1,
+                            end_line: end_pos.line + 1,
+                            end_column: end_pos.col + 1,
+                        },
+                    },
+                }],
+            });
+        }
+    }
+
+    let log = SarifLog {
+        schema: "https://json.schemastore.org/sarif-2.1.0.json",
+        version: "2.1.0",
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "lyze",
+                    version: env!("CARGO_PKG_VERSION"),
+                },
+            },
+            results: sarif_results,
+        }],
+    };
+
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    serde_json::to_writer_pretty(&mut handle, &log).map_err(std::io::Error::other)?;
+    writeln!(handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn apply_watch_updates_reloads_js_and_html_and_ignores_filtered_paths() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("lyze_watch_unit_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let js_path = dir.join("app.js");
+        let html_path = dir.join("index.html");
+        let nm_path = dir.join("node_modules/pkg/ignored.js");
+        let css_path = dir.join("styles.css");
+
+        std::fs::write(&js_path, "const x = ;\n").unwrap();
+        std::fs::write(&html_path, "<script>const y = ;</script>\n").unwrap();
+        std::fs::create_dir_all(nm_path.parent().unwrap()).unwrap();
+        std::fs::write(&nm_path, "const bad = ;\n").unwrap();
+        std::fs::write(&css_path, "body { color: red; }\n").unwrap();
+
+        let mut db = RootDatabase::new();
+        let js_file = db.set_file(
+            js_path.clone(),
+            FileKind::Js,
+            Arc::<str>::from("const x = ;\n"),
+            Durability::LOW,
+        );
+        let html_file = db.set_file(
+            html_path.clone(),
+            FileKind::Html,
+            Arc::<str>::from("<script>const y = ;</script>\n"),
+            Durability::LOW,
+        );
+
+        let options = CheckOptions::default();
+        assert!(!check_file_with_options(&db.snapshot(), js_file, options).is_empty());
+        assert!(!check_file_with_options(&db.snapshot(), html_file, options).is_empty());
+
+        assert!(!apply_watch_updates(
+            &mut db,
+            &[nm_path.clone(), css_path.clone()],
+        ));
+        assert!(db.file_for_path(&nm_path).is_none());
+        assert!(db.file_for_path(&css_path).is_none());
+
+        std::fs::write(&js_path, "export const x = 1;\n").unwrap();
+        std::fs::write(
+            &html_path,
+            "<script type=\"module\">export const y = 2;</script>\n",
+        )
+        .unwrap();
+
+        assert!(apply_watch_updates(
+            &mut db,
+            &[js_path.clone(), html_path.clone(), nm_path, css_path],
+        ));
+
+        let snap = db.snapshot();
+        assert!(check_file_with_options(&snap, js_file, options).is_empty());
+        assert!(check_file_with_options(&snap, html_file, options).is_empty());
+        drop(snap);
+
+        std::fs::remove_file(&js_path).unwrap();
+        assert!(apply_watch_updates(&mut db, std::slice::from_ref(&js_path)));
+        assert_eq!(js_file.text(&db).as_ref(), "");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
