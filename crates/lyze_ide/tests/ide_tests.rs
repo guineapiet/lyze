@@ -1,0 +1,509 @@
+use std::path::PathBuf;
+
+use lyze_db::{Durability, RootDatabase, SourceFile};
+use lyze_hir::TextSpan;
+use lyze_ide::{
+    CheckOptions, CompletionKind, InlayHintKind, SymbolKind, completions, diagnostics,
+    document_symbols, find_references, goto_definition, hover, inlay_hints,
+};
+
+struct Fixture {
+    db: RootDatabase,
+    cursor_file: SourceFile,
+    cursor_offset: u32,
+}
+
+fn fixture(spec: &str) -> Fixture {
+    let mut db = RootDatabase::new();
+    let mut current_path: Option<String> = None;
+    let mut current_lines: Vec<&str> = Vec::new();
+    let mut cursor: Option<(SourceFile, u32)> = None;
+
+    let flush = |db: &mut RootDatabase,
+                 path: Option<String>,
+                 lines: &mut Vec<&str>,
+                 cursor: &mut Option<(SourceFile, u32)>| {
+        let Some(p) = path else {
+            lines.clear();
+            return;
+        };
+        let mut text = lines.join("\n");
+        lines.clear();
+        let marker_offset = text.find("$0").map(|idx| {
+            text.replace_range(idx..idx + 2, "");
+            idx as u32
+        });
+        let file = db
+            .set_file_from_path(&p, text.as_str(), Durability::LOW)
+            .unwrap();
+        if let Some(off) = marker_offset {
+            *cursor = Some((file, off));
+        }
+    };
+
+    for line in spec.lines() {
+        let marker = concat!("/", "/", "- ");
+        if let Some(path) = line.strip_prefix(marker) {
+            flush(
+                &mut db,
+                current_path.take(),
+                &mut current_lines,
+                &mut cursor,
+            );
+            current_path = Some(path.trim().to_string());
+        } else {
+            current_lines.push(line);
+        }
+    }
+    flush(
+        &mut db,
+        current_path.take(),
+        &mut current_lines,
+        &mut cursor,
+    );
+
+    let (cursor_file, cursor_offset) = cursor.expect("fixture must contain $0 cursor marker");
+    Fixture {
+        db,
+        cursor_file,
+        cursor_offset,
+    }
+}
+
+fn fixture_file(spec: &str, target_path: &str) -> (RootDatabase, SourceFile) {
+    let mut db = RootDatabase::new();
+    let marker = concat!("/", "/", "- ");
+    let mut current_path: Option<String> = None;
+    let mut current_lines: Vec<&str> = Vec::new();
+    let mut target = None;
+
+    let flush = |db: &mut RootDatabase,
+                 path: Option<String>,
+                 lines: &mut Vec<&str>,
+                 target: &mut Option<SourceFile>| {
+        let Some(p) = path else {
+            lines.clear();
+            return;
+        };
+        let text = lines.join("\n");
+        lines.clear();
+        let file = db
+            .set_file_from_path(&p, text.as_str(), Durability::LOW)
+            .unwrap();
+        if p == target_path {
+            *target = Some(file);
+        }
+    };
+
+    for line in spec.lines() {
+        if let Some(path) = line.strip_prefix(marker) {
+            flush(
+                &mut db,
+                current_path.take(),
+                &mut current_lines,
+                &mut target,
+            );
+            current_path = Some(path.trim().to_string());
+        } else {
+            current_lines.push(line);
+        }
+    }
+    flush(
+        &mut db,
+        current_path.take(),
+        &mut current_lines,
+        &mut target,
+    );
+
+    (db, target.expect("target file not found in fixture"))
+}
+
+#[test]
+fn diagnostics_parity_with_check() {
+    let f = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "const el = document.querySelector('input');\n",
+        "el.val$0ue;\n",
+    ));
+    let ide_diags = diagnostics(&f.db, f.cursor_file, CheckOptions::default());
+    let check_diags =
+        lyze_check::check_file_with_options(&f.db, f.cursor_file, CheckOptions::default());
+    assert_eq!(ide_diags, check_diags);
+    assert_eq!(ide_diags.len(), 1);
+    assert_eq!(ide_diags[0].code, "nullable-access");
+}
+
+#[test]
+fn hover_js_var_function_and_expression() {
+    let f_var = fixture(concat!("/", "/", "- /main.js\n", "const count$0 = 42;\n",));
+    let h = hover(&f_var.db, f_var.cursor_file, f_var.cursor_offset).unwrap();
+    assert_eq!(h.contents, "```js\n(const) count: 42\n```");
+
+    let f_fn = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "function greet$0() { return 'hi'; }\n",
+    ));
+    let h2 = hover(&f_fn.db, f_fn.cursor_file, f_fn.cursor_offset).unwrap();
+    assert_eq!(h2.contents, "```js\n(function) greet: () => string\n```");
+
+    let f_expr = fixture(concat!("/", "/", "- /main.js\n", "const x = 1 $0+ 2;\n",));
+    let h3 = hover(&f_expr.db, f_expr.cursor_file, f_expr.cursor_offset).unwrap();
+    assert_eq!(h3.contents, "```js\nnumber\n```");
+}
+
+#[test]
+fn hover_html_script_src_importmap_inline_and_markup() {
+    let f_inline = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<div>hello</div>\n",
+        "<script>const title$0 = 'lyze';</script>\n",
+    ));
+    let h = hover(&f_inline.db, f_inline.cursor_file, f_inline.cursor_offset).unwrap();
+    assert_eq!(h.contents, "```js\n(const) title: \"lyze\"\n```");
+
+    let f_src = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "var ok = 1;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script src="./ap$0p.js"></script>"#,
+        "\n",
+    ));
+    let h_src = hover(&f_src.db, f_src.cursor_file, f_src.cursor_offset).unwrap();
+    assert!(h_src.contents.contains("/app.js"), "{h_src:?}");
+
+    let f_map = fixture(concat!(
+        "/",
+        "/",
+        "- /vendor/lib.js\n",
+        "export const x = 1;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script type="importmap">{ "imports": { "lib": "./vendor/$0lib.js" } }</script>"#,
+        "\n",
+    ));
+    let h_map = hover(&f_map.db, f_map.cursor_file, f_map.cursor_offset).unwrap();
+    assert!(h_map.contents.contains("/vendor/lib.js"), "{h_map:?}");
+
+    let f_markup = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<div class=\"box\">hel$0lo</div>\n",
+        "<script>const x = 1;</script>\n",
+    ));
+    assert!(hover(&f_markup.db, f_markup.cursor_file, f_markup.cursor_offset).is_none());
+}
+
+#[test]
+fn goto_definition_local_esm_html_src_importmap_and_classic_global() {
+    let f_local = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const value = 10;\n",
+        "const copy = val$0ue;\n",
+    ));
+    let loc = goto_definition(&f_local.db, f_local.cursor_file, f_local.cursor_offset).unwrap();
+    assert_eq!(loc.path, PathBuf::from("/main.js"));
+    assert_eq!(
+        &f_local
+            .db
+            .file_for_path(&loc.path)
+            .unwrap()
+            .text(&f_local.db)[loc.span.start as usize..loc.span.end as usize],
+        "value"
+    );
+
+    let f_esm = fixture(concat!(
+        "/",
+        "/",
+        "- /math.js\n",
+        "export function add(a, b) { return a + b; }\n",
+        "/",
+        "/",
+        "- /main.js\n",
+        "import { add } from './math.js';\n",
+        "add$0(1, 2);\n",
+    ));
+    let loc_esm = goto_definition(&f_esm.db, f_esm.cursor_file, f_esm.cursor_offset).unwrap();
+    assert_eq!(loc_esm.path, PathBuf::from("/math.js"));
+    let math_text = f_esm
+        .db
+        .file_for_path(&loc_esm.path)
+        .unwrap()
+        .text(&f_esm.db);
+    assert_eq!(
+        &math_text[loc_esm.span.start as usize..loc_esm.span.end as usize],
+        "add"
+    );
+
+    let f_src = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "var ready = true;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script src="./a$0pp.js"></script>"#,
+        "\n",
+    ));
+    let loc_src = goto_definition(&f_src.db, f_src.cursor_file, f_src.cursor_offset).unwrap();
+    assert_eq!(loc_src.path, PathBuf::from("/app.js"));
+    assert_eq!(loc_src.span, TextSpan::new(0, 0));
+
+    let f_map = fixture(concat!(
+        "/",
+        "/",
+        "- /lib/util.js\n",
+        "export const util = 1;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script type="importmap">{ "imports": { "util": "./lib/$0util.js" } }</script>"#,
+        "\n",
+    ));
+    let loc_map = goto_definition(&f_map.db, f_map.cursor_file, f_map.cursor_offset).unwrap();
+    assert_eq!(loc_map.path, PathBuf::from("/lib/util.js"));
+    assert_eq!(loc_map.span, TextSpan::new(0, 0));
+
+    let f_global = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>const shared = 123;</script>\n",
+        "<script>console.log(sha$0red);</script>\n",
+    ));
+    let loc_global =
+        goto_definition(&f_global.db, f_global.cursor_file, f_global.cursor_offset).unwrap();
+    assert_eq!(loc_global.path, PathBuf::from("/index.html"));
+    let html_text = f_global.cursor_file.text(&f_global.db);
+    assert_eq!(
+        &html_text[loc_global.span.start as usize..loc_global.span.end as usize],
+        "shared"
+    );
+}
+
+#[test]
+fn inlay_hints_js_and_html_and_range_filter() {
+    let (db_js, js_file) = fixture_file(
+        concat!(
+            "/",
+            "/",
+            "- /main.js\n",
+            "const n = 42;\n",
+            "let msg = 'hi';\n",
+            "function f(x) { const y = x; return y; }\n",
+        ),
+        "/main.js",
+    );
+    let hints = inlay_hints(&db_js, js_file, None);
+    let labels: Vec<&str> = hints.iter().map(|h| h.label.as_str()).collect();
+    assert_eq!(labels, vec![": 42", ": string"]);
+    assert!(hints.iter().all(|h| h.kind == InlayHintKind::Type));
+
+    let first_only = inlay_hints(&db_js, js_file, Some(TextSpan::new(0, 10)));
+    assert_eq!(first_only.len(), 1);
+    assert_eq!(first_only[0].label, ": 42");
+
+    let (db_html, html_file) = fixture_file(
+        concat!(
+            "/",
+            "/",
+            "- /index.html\n",
+            "<h1>hi</h1>\n",
+            "<script>const count = 7;</script>\n",
+        ),
+        "/index.html",
+    );
+    let html_hints = inlay_hints(&db_html, html_file, None);
+    assert_eq!(html_hints.len(), 1);
+    assert_eq!(html_hints[0].label, ": 7");
+    let text = html_file.text(&db_html);
+    assert_eq!(
+        &text[..html_hints[0].offset as usize],
+        "<h1>hi</h1>\n<script>const count"
+    );
+}
+
+#[test]
+fn completions_broken_member_dot_identifier_script_src_and_markup() {
+    let f_el = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const el = document.querySelector('input');\n",
+        "el.$0\n",
+    ));
+    let el_items = completions(&f_el.db, f_el.cursor_file, f_el.cursor_offset);
+    let el_labels: Vec<&str> = el_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(el_labels.contains(&"value"), "{el_labels:?}");
+    assert!(el_labels.contains(&"checked"), "{el_labels:?}");
+    assert!(el_labels.contains(&"focus"), "{el_labels:?}");
+    assert!(
+        el_items
+            .iter()
+            .any(|i| i.label == "focus" && i.kind == CompletionKind::Method)
+    );
+    assert!(
+        el_items
+            .iter()
+            .any(|i| i.label == "value" && i.kind == CompletionKind::Property)
+    );
+
+    let f_arr = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const arr = [1, 2, 3];\n",
+        "arr.$0\n",
+    ));
+    let arr_items = completions(&f_arr.db, f_arr.cursor_file, f_arr.cursor_offset);
+    let arr_labels: Vec<&str> = arr_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(arr_labels.contains(&"map"), "{arr_labels:?}");
+    assert!(arr_labels.contains(&"filter"), "{arr_labels:?}");
+    assert!(arr_labels.contains(&"push"), "{arr_labels:?}");
+
+    let f_ident = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const myCounter = 1;\n",
+        "myC$0\n",
+    ));
+    let ident_items = completions(&f_ident.db, f_ident.cursor_file, f_ident.cursor_offset);
+    assert!(ident_items.iter().any(|i| i.label == "myCounter"));
+
+    let f_doc = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>document.qu$0</script>\n",
+    ));
+    let doc_items = completions(&f_doc.db, f_doc.cursor_file, f_doc.cursor_offset);
+    let doc_labels: Vec<&str> = doc_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(doc_labels.contains(&"querySelector"), "{doc_labels:?}");
+    assert!(doc_labels.contains(&"querySelectorAll"), "{doc_labels:?}");
+
+    let f_src = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "var a = 1;\n",
+        "/",
+        "/",
+        "- /helper.mjs\n",
+        "export const h = 1;\n",
+        "/",
+        "/",
+        "- /index.html\n",
+        r#"<script src="./$0"></script>"#,
+        "\n",
+    ));
+    let src_items = completions(&f_src.db, f_src.cursor_file, f_src.cursor_offset);
+    let src_labels: Vec<&str> = src_items.iter().map(|i| i.label.as_str()).collect();
+    assert!(src_labels.contains(&"./app.js"), "{src_labels:?}");
+    assert!(src_labels.contains(&"./helper.mjs"), "{src_labels:?}");
+    assert!(src_items.iter().all(|i| i.kind == CompletionKind::File));
+
+    let f_markup = fixture(concat!("/", "/", "- /index.html\n", "<div>$0</div>\n",));
+    assert!(completions(&f_markup.db, f_markup.cursor_file, f_markup.cursor_offset).is_empty());
+}
+
+#[test]
+fn find_references_local_html_cross_script_and_cross_file() {
+    let f_local = fixture(concat!(
+        "/",
+        "/",
+        "- /main.js\n",
+        "const item$0 = 1;\n",
+        "const a = item + item;\n",
+    ));
+    let local_refs = find_references(&f_local.db, f_local.cursor_file, f_local.cursor_offset);
+    assert_eq!(local_refs.len(), 3, "{local_refs:?}");
+
+    let f_html = fixture(concat!(
+        "/",
+        "/",
+        "- /index.html\n",
+        "<script>const total$0 = 1;</script>\n",
+        "<script>console.log(total + total);</script>\n",
+    ));
+    let html_refs = find_references(&f_html.db, f_html.cursor_file, f_html.cursor_offset);
+    assert_eq!(html_refs.len(), 3, "{html_refs:?}");
+
+    let f_cross = fixture(concat!(
+        "/",
+        "/",
+        "- /lib.js\n",
+        "export function helper$0() { return 1; }\n",
+        "/",
+        "/",
+        "- /main.js\n",
+        "import { helper } from './lib.js';\n",
+        "helper();\n",
+    ));
+    let cross_refs = find_references(&f_cross.db, f_cross.cursor_file, f_cross.cursor_offset);
+    assert_eq!(cross_refs.len(), 3, "{cross_refs:?}");
+    assert!(cross_refs.iter().any(|l| l.path == *"/lib.js"));
+    assert_eq!(
+        cross_refs.iter().filter(|l| l.path == *"/main.js").count(),
+        2
+    );
+}
+
+#[test]
+fn document_symbols_js_and_html() {
+    let (db_js, js_file) = fixture_file(
+        concat!(
+            "/",
+            "/",
+            "- /main.js\n",
+            "const version = 1;\n",
+            "function init() {}\n",
+            "class App {}\n",
+        ),
+        "/main.js",
+    );
+    let syms = document_symbols(&db_js, js_file);
+    let summary: Vec<(&str, SymbolKind)> = syms.iter().map(|s| (s.name.as_str(), s.kind)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("version", SymbolKind::Variable),
+            ("init", SymbolKind::Function),
+            ("App", SymbolKind::Class),
+        ]
+    );
+
+    let (db_html, html_file) = fixture_file(
+        concat!(
+            "/",
+            "/",
+            "- /index.html\n",
+            "<script>const a = 1;</script>\n",
+            "<script type=\"module\">function run() {}</script>\n",
+        ),
+        "/index.html",
+    );
+    let html_syms = document_symbols(&db_html, html_file);
+    let html_summary: Vec<(&str, SymbolKind)> = html_syms
+        .iter()
+        .map(|s| (s.name.as_str(), s.kind))
+        .collect();
+    assert_eq!(
+        html_summary,
+        vec![("a", SymbolKind::Variable), ("run", SymbolKind::Function)]
+    );
+}

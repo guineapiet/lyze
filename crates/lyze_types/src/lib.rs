@@ -2,7 +2,7 @@ mod builtins;
 mod infer;
 mod ty;
 
-pub use crate::builtins::EnvKind;
+pub use crate::builtins::{EnvKind, builtin_globals, list_properties};
 pub use crate::infer::{
     InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
 };

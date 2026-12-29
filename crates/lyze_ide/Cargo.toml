@@ -1,0 +1,15 @@
+[package]
+name = "lyze_ide"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lyze_check.workspace = true
+lyze_db.workspace = true
+lyze_hir.workspace = true
+lyze_resolve.workspace = true
+lyze_types.workspace = true
+
+[lints]
+workspace = true

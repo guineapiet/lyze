@@ -1634,3 +1634,203 @@ fn lookup_set_member(store: &mut TypeStore, v: TypeId, name: &str) -> Option<Typ
         _ => None,
     }
 }
+
+const STRING_MEMBERS: &[&str] = &[
+    "length",
+    "toUpperCase",
+    "toLowerCase",
+    "trim",
+    "trimStart",
+    "trimEnd",
+    "toString",
+    "valueOf",
+    "split",
+    "includes",
+    "startsWith",
+    "endsWith",
+    "slice",
+    "substring",
+    "replace",
+    "replaceAll",
+    "indexOf",
+    "lastIndexOf",
+    "charCodeAt",
+    "charAt",
+    "at",
+    "padStart",
+    "padEnd",
+    "repeat",
+    "concat",
+    "match",
+];
+
+const NUMBER_MEMBERS: &[&str] = &[
+    "toFixed",
+    "toString",
+    "toPrecision",
+    "toExponential",
+    "valueOf",
+];
+
+const BOOLEAN_MEMBERS: &[&str] = &["toString", "valueOf"];
+
+const ARRAY_MEMBERS: &[&str] = &[
+    "length",
+    "push",
+    "unshift",
+    "pop",
+    "shift",
+    "at",
+    "join",
+    "includes",
+    "indexOf",
+    "lastIndexOf",
+    "slice",
+    "reverse",
+    "concat",
+    "map",
+    "flatMap",
+    "filter",
+    "forEach",
+    "find",
+    "findIndex",
+    "some",
+    "every",
+    "reduce",
+    "sort",
+    "splice",
+    "toString",
+];
+
+const PROMISE_MEMBERS: &[&str] = &["then", "catch", "finally"];
+const MAP_MEMBERS: &[&str] = &["size", "get", "set", "has", "delete", "clear"];
+const SET_MEMBERS: &[&str] = &["size", "add", "has", "delete", "clear"];
+const FUNCTION_MEMBERS: &[&str] = &["length", "name", "call", "apply", "bind"];
+const OBJECT_PROTO_MEMBERS: &[&str] = &["toString", "valueOf", "hasOwnProperty"];
+
+pub fn builtin_globals(store: &mut TypeStore, env: EnvKind) -> Vec<(Box<str>, TypeId)> {
+    let builtins = populate_builtins(store, env);
+    let mut entries: Vec<(Box<str>, TypeId)> = builtins.globals.into_iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries
+}
+
+pub fn list_properties(store: &mut TypeStore, ty: TypeId) -> Vec<(Box<str>, TypeId)> {
+    let mut out = Vec::new();
+    collect_properties(store, ty, &mut out, 0);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+fn collect_properties(
+    store: &mut TypeStore,
+    ty: TypeId,
+    out: &mut Vec<(Box<str>, TypeId)>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    let cloned = store.get(ty).clone();
+    match cloned {
+        Ty::Null | Ty::Undefined | Ty::Void | Ty::Never => {}
+        Ty::Union(members) => {
+            for member in members {
+                collect_properties(store, member, out, depth + 1);
+            }
+        }
+        Ty::String | Ty::StringLiteral(_) => {
+            for &name in STRING_MEMBERS {
+                if let Some(mty) = lookup_string_member(store, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Number | Ty::NumberLiteral(_) => {
+            for &name in NUMBER_MEMBERS {
+                if let Some(mty) = lookup_number_member(store, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Boolean | Ty::BoolLiteral(_) => {
+            for &name in BOOLEAN_MEMBERS {
+                if let Some(mty) = lookup_boolean_member(store, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Array(elem) => {
+            for &name in ARRAY_MEMBERS {
+                if let Some(mty) = lookup_array_member(store, elem, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Tuple(items) => {
+            let elem = store.union(items);
+            for &name in ARRAY_MEMBERS {
+                if let Some(mty) = lookup_array_member(store, elem, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Promise(inner) => {
+            for &name in PROMISE_MEMBERS {
+                if let Some(mty) = lookup_promise_member(store, inner, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Map(k, v) => {
+            for &name in MAP_MEMBERS {
+                if let Some(mty) = lookup_map_member(store, k, v, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Set(v) => {
+            for &name in SET_MEMBERS {
+                if let Some(mty) = lookup_set_member(store, v, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Object(obj) => {
+            for p in &obj.properties {
+                out.push((p.name.clone(), p.ty));
+            }
+            if let Some(mut parent) = store_parent(store, obj.nominal) {
+                let mut steps = 0usize;
+                while let Some(pid) = parent {
+                    if let Some(pty) = store.nominal_instance_ty(pid)
+                        && let Ty::Object(pobj) = store.get(pty)
+                    {
+                        for p in &pobj.properties {
+                            out.push((p.name.clone(), p.ty));
+                        }
+                    }
+                    parent = store.nominal_parent(pid);
+                    steps += 1;
+                    if steps > 32 {
+                        break;
+                    }
+                }
+            }
+            for &name in OBJECT_PROTO_MEMBERS {
+                if let Some(mty) = lookup_object_proto_member(store, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        Ty::Function(_) | Ty::Overloaded(_) => {
+            for &name in FUNCTION_MEMBERS {
+                if let Some(mty) = lookup_member_on_type(store, ty, name) {
+                    out.push((name.into(), mty));
+                }
+            }
+        }
+        _ => {}
+    }
+}

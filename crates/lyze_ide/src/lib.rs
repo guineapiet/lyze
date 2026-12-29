@@ -1,0 +1,1353 @@
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+
+use lyze_check::InferredUnit;
+pub use lyze_check::{CheckOptions, Diagnostic, Severity};
+use lyze_db::{Db, FileKind, JsUnit, RootDatabase, ScriptId, SourceFile};
+use lyze_hir::{
+    BindingId, BindingKind, HirSourceMap, HirUnit, Pattern, ScriptKind, Stmt, TextSpan,
+    html_importmap_data, html_importmap_source_map, html_script_body, html_source_map,
+    html_structure, unit_hir, unit_source_map,
+};
+use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
+use lyze_types::{EnvKind, Ty, TypeId, TypeStore, builtin_globals, list_properties};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoverResult {
+    pub contents: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub path: PathBuf,
+    pub span: TextSpan,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InlayHintKind {
+    Type,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlayHint {
+    pub offset: u32,
+    pub label: String,
+    pub kind: InlayHintKind,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CompletionKind {
+    Property,
+    Method,
+    Function,
+    Variable,
+    Class,
+    File,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub kind: CompletionKind,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SymbolKind {
+    Function,
+    Class,
+    Variable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSymbol {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub span: TextSpan,
+}
+
+pub fn diagnostics(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<Diagnostic> {
+    lyze_check::check_file_with_options(db, file, options)
+}
+
+pub fn hover(db: &dyn Db, file: SourceFile, offset: u32) -> Option<HoverResult> {
+    if file.kind(db) == FileKind::Html {
+        if let Some(res) = hover_html_attr_or_importmap(db, file, offset) {
+            return Some(res);
+        }
+        let body_span = find_html_js_script_at(db, file, offset)?.1;
+        let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+        let unit = units.iter().find(|u| u.base_offset == body_span.start)?;
+        return hover_in_unit(unit, offset);
+    }
+
+    if file.kind(db) == FileKind::Dts {
+        return None;
+    }
+
+    let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+    let unit = units.first()?;
+    hover_in_unit(unit, offset)
+}
+
+pub fn goto_definition(db: &dyn Db, file: SourceFile, offset: u32) -> Option<Location> {
+    if file.kind(db) == FileKind::Html {
+        if let Some(loc) = goto_def_html_attr_or_importmap(db, file, offset) {
+            return Some(loc);
+        }
+        let (script_id, body_span) = find_html_js_script_at(db, file, offset)?;
+        let unit = JsUnit::Embedded {
+            host: file,
+            script: script_id,
+        };
+        let hir = unit_hir(db, unit);
+        let source_map = unit_source_map(db, unit);
+        return goto_def_in_unit(db, file, &hir, &source_map, body_span.start, offset);
+    }
+
+    if file.kind(db) == FileKind::Dts {
+        return None;
+    }
+
+    let unit = JsUnit::Standalone(file);
+    let hir = unit_hir(db, unit);
+    let source_map = unit_source_map(db, unit);
+    goto_def_in_unit(db, file, &hir, &source_map, 0, offset)
+}
+
+pub fn inlay_hints(db: &dyn Db, file: SourceFile, range: Option<TextSpan>) -> Vec<InlayHint> {
+    let mut hints = Vec::new();
+    let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+
+    for unit in &units {
+        for stmt in &unit.hir.stmts {
+            if let Stmt::VarDecl {
+                declarators,
+                kind: BindingKind::Let | BindingKind::Const | BindingKind::Var,
+            } = stmt
+            {
+                for decl in declarators {
+                    let mut bindings = Vec::new();
+                    collect_pattern_bindings(&decl.pattern, &mut bindings);
+                    for binding_id in bindings {
+                        let idx = binding_id.0 as usize;
+                        let Some(&ty) = unit.inference.binding_types.get(idx) else {
+                            continue;
+                        };
+                        if !is_concrete_type(&unit.inference.store, ty) {
+                            continue;
+                        }
+                        let Some(&span) = unit.source_map.binding_spans.get(idx) else {
+                            continue;
+                        };
+                        let offset = span.end.saturating_add(unit.base_offset);
+                        if let Some(r) = range
+                            && (offset < r.start || offset > r.end)
+                        {
+                            continue;
+                        }
+                        hints.push(InlayHint {
+                            offset,
+                            label: format!(": {}", unit.inference.store.display(ty)),
+                            kind: InlayHintKind::Type,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    hints.sort_by(|a, b| (a.offset, a.label.as_str()).cmp(&(b.offset, b.label.as_str())));
+    hints
+}
+
+pub fn completions(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<CompletionItem> {
+    if file.kind(db) == FileKind::Html {
+        if let Some(items) = complete_html_script_src(db, file, offset) {
+            return items;
+        }
+        let Some((script_id, body_span)) = find_html_js_script_at(db, file, offset) else {
+            return Vec::new();
+        };
+        let Some(raw_text) = html_script_body(db, file, script_id) else {
+            return Vec::new();
+        };
+        let local_offset = offset.saturating_sub(body_span.start);
+        let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+        let unit = units.iter().find(|u| u.base_offset == body_span.start);
+        let extra_globals = collect_html_classic_globals(db, file, script_id);
+        return complete_in_js(
+            raw_text,
+            local_offset,
+            unit,
+            EnvKind::Browser,
+            &extra_globals,
+        );
+    }
+
+    if file.kind(db) == FileKind::Dts {
+        return Vec::new();
+    }
+
+    let raw_text = file.text(db);
+    let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
+    let unit = units.first();
+    let env = env_kind_for_file(db, file);
+    complete_in_js(raw_text, offset, unit, env, &[])
+}
+
+pub fn find_references(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Location> {
+    let mut locations = Vec::new();
+
+    if file.kind(db) == FileKind::Html {
+        let Some((script_id, body_span)) = find_html_js_script_at(db, file, offset) else {
+            return locations;
+        };
+        let unit = JsUnit::Embedded {
+            host: file,
+            script: script_id,
+        };
+        let hir = unit_hir(db, unit);
+        let source_map = unit_source_map(db, unit);
+        let local_offset = offset.saturating_sub(body_span.start);
+        let target = target_at_offset(&hir, &source_map, local_offset);
+
+        match target {
+            Some(SymbolTarget::Binding(bid)) => {
+                let binding = &hir.bindings[bid.0 as usize];
+                let is_top_classic = !hir.is_module
+                    && hir
+                        .top_level_decls
+                        .iter()
+                        .any(|d| d.binding == bid && d.name == binding.name);
+                if is_top_classic {
+                    collect_html_global_refs(db, file, &binding.name, &mut locations);
+                } else {
+                    collect_local_refs(
+                        file.path(db),
+                        &hir,
+                        &source_map,
+                        body_span.start,
+                        bid,
+                        &mut locations,
+                    );
+                }
+            }
+            Some(SymbolTarget::Unresolved(name)) => {
+                collect_html_global_refs(db, file, &name, &mut locations);
+            }
+            None => {}
+        }
+    } else if file.kind(db) != FileKind::Dts {
+        let unit = JsUnit::Standalone(file);
+        let hir = unit_hir(db, unit);
+        let source_map = unit_source_map(db, unit);
+        if let Some(SymbolTarget::Binding(bid)) = target_at_offset(&hir, &source_map, offset) {
+            collect_local_refs(file.path(db), &hir, &source_map, 0, bid, &mut locations);
+            let binding = &hir.bindings[bid.0 as usize];
+            if binding.exported {
+                collect_cross_file_import_refs(db, file, &binding.name, &mut locations);
+            }
+        }
+    }
+
+    locations.sort_by(|a, b| {
+        (a.path.as_path(), a.span.start, a.span.end).cmp(&(
+            b.path.as_path(),
+            b.span.start,
+            b.span.end,
+        ))
+    });
+    locations.dedup();
+    locations
+}
+
+pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
+    let mut symbols = Vec::new();
+
+    if file.kind(db) == FileKind::Html {
+        let structure = html_structure(db, file);
+        let html_sm = html_source_map(db, file);
+        for script in &structure.scripts {
+            if script.in_template
+                || !script.is_inline
+                || !matches!(script.kind, ScriptKind::Classic | ScriptKind::Module)
+            {
+                continue;
+            }
+            let Some(body_span) = html_sm
+                .scripts
+                .get(script.index as usize)
+                .and_then(|s| s.body_span)
+            else {
+                continue;
+            };
+            let unit = JsUnit::Embedded {
+                host: file,
+                script: ScriptId(script.index),
+            };
+            let hir = unit_hir(db, unit);
+            let source_map = unit_source_map(db, unit);
+            collect_unit_symbols(&hir, &source_map, body_span.start, &mut symbols);
+        }
+    } else if file.kind(db) != FileKind::Dts {
+        let unit = JsUnit::Standalone(file);
+        let hir = unit_hir(db, unit);
+        let source_map = unit_source_map(db, unit);
+        collect_unit_symbols(&hir, &source_map, 0, &mut symbols);
+    }
+
+    symbols.sort_by(|a, b| {
+        (a.span.start, a.span.end, a.name.as_str()).cmp(&(
+            b.span.start,
+            b.span.end,
+            b.name.as_str(),
+        ))
+    });
+    symbols
+}
+
+fn span_contains(span: TextSpan, offset: u32) -> bool {
+    offset >= span.start && offset <= span.end
+}
+
+fn span_len(span: TextSpan) -> u32 {
+    span.end.saturating_sub(span.start)
+}
+
+fn env_kind_for_file(db: &dyn Db, file: SourceFile) -> EnvKind {
+    let is_cjs = file.kind(db) == FileKind::Js
+        && file
+            .path(db)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cjs"));
+    if is_cjs {
+        EnvKind::NodeCjs
+    } else {
+        EnvKind::Universal
+    }
+}
+
+fn binding_kind_label(kind: BindingKind) -> &'static str {
+    match kind {
+        BindingKind::Var => "var",
+        BindingKind::Let => "let",
+        BindingKind::Const => "const",
+        BindingKind::Function => "function",
+        BindingKind::Class => "class",
+        BindingKind::Param => "param",
+        BindingKind::Import => "import",
+        BindingKind::CatchParam => "catch",
+    }
+}
+
+fn is_concrete_type(store: &TypeStore, id: TypeId) -> bool {
+    !matches!(
+        store.get(id),
+        Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::Never
+    )
+}
+
+fn find_html_js_script_at(
+    db: &dyn Db,
+    file: SourceFile,
+    offset: u32,
+) -> Option<(ScriptId, TextSpan)> {
+    let structure = html_structure(db, file);
+    let html_sm = html_source_map(db, file);
+    for script in &structure.scripts {
+        if script.in_template
+            || !script.is_inline
+            || !matches!(script.kind, ScriptKind::Classic | ScriptKind::Module)
+        {
+            continue;
+        }
+        if let Some(body_span) = html_sm
+            .scripts
+            .get(script.index as usize)
+            .and_then(|s| s.body_span)
+            && span_contains(body_span, offset)
+        {
+            return Some((ScriptId(script.index), body_span));
+        }
+    }
+    None
+}
+
+fn hover_html_attr_or_importmap(db: &dyn Db, file: SourceFile, offset: u32) -> Option<HoverResult> {
+    let structure = html_structure(db, file);
+    let html_sm = html_source_map(db, file);
+
+    for script in &structure.scripts {
+        let Some(spans) = html_sm.scripts.get(script.index as usize) else {
+            continue;
+        };
+        if let (Some(src), Some(src_span)) = (&script.src, spans.src_value_span)
+            && span_contains(src_span, offset)
+        {
+            let contents = match resolve_html_script_src(db, file, src) {
+                ResolutionResult::LocalFile(path) => format!("Script: `{}`", path.display()),
+                ResolutionResult::ExternalUrl(url) => format!("External script: `{url}`"),
+                ResolutionResult::Unresolved => format!("unresolved script `{src}`"),
+            };
+            return Some(HoverResult {
+                contents,
+                span: src_span,
+            });
+        }
+        if !script.in_template
+            && script.is_inline
+            && script.kind == ScriptKind::ImportMap
+            && let Some(body_span) = spans.body_span
+            && span_contains(body_span, offset)
+        {
+            let script_id = ScriptId(script.index);
+            let data = html_importmap_data(db, file, script_id);
+            let map_sm = html_importmap_source_map(db, file, script_id);
+            let local = offset.saturating_sub(body_span.start);
+
+            for (idx, (_, raw_val)) in data.imports.iter().enumerate() {
+                if let Some(&(_, val_span)) = map_sm.import_spans.get(idx)
+                    && span_contains(val_span, local)
+                {
+                    let contents = format_importmap_target(db, file, raw_val);
+                    return Some(HoverResult {
+                        contents,
+                        span: val_span.offset_by(body_span.start),
+                    });
+                }
+            }
+
+            for (s_idx, (_, entries)) in data.scopes.iter().enumerate() {
+                let Some((_, entry_spans)) = map_sm.scope_spans.get(s_idx) else {
+                    continue;
+                };
+                for (e_idx, (_, raw_val)) in entries.iter().enumerate() {
+                    if let Some(&(_, val_span)) = entry_spans.get(e_idx)
+                        && span_contains(val_span, local)
+                    {
+                        let contents = format_importmap_target(db, file, raw_val);
+                        return Some(HoverResult {
+                            contents,
+                            span: val_span.offset_by(body_span.start),
+                        });
+                    }
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn format_importmap_target(db: &dyn Db, html_file: SourceFile, raw_val: &str) -> String {
+    match resolve_html_script_src(db, html_file, raw_val) {
+        ResolutionResult::LocalFile(path) => format!("Module: `{}`", path.display()),
+        ResolutionResult::ExternalUrl(url) => format!("External URL: `{url}`"),
+        ResolutionResult::Unresolved => format!("unresolved target `{raw_val}`"),
+    }
+}
+
+fn hover_in_unit(unit: &InferredUnit, offset: u32) -> Option<HoverResult> {
+    let local = offset.saturating_sub(unit.base_offset);
+    let mut best: Option<(u32, HoverResult)> = None;
+
+    for (idx, &span) in unit.source_map.binding_spans.iter().enumerate() {
+        if !span_contains(span, local) {
+            continue;
+        }
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
+            && let (Some(binding), Some(&ty)) = (
+                unit.hir.bindings.get(idx),
+                unit.inference.binding_types.get(idx),
+            )
+        {
+            let kind = binding_kind_label(binding.kind);
+            let display = unit.inference.store.display(ty);
+            best = Some((
+                len,
+                HoverResult {
+                    contents: format!("```js\n({kind}) {}: {display}\n```", binding.name),
+                    span: span.offset_by(unit.base_offset),
+                },
+            ));
+        }
+    }
+
+    for (idx, &span) in unit.source_map.reference_spans.iter().enumerate() {
+        if !span_contains(span, local) {
+            continue;
+        }
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
+            && let Some(ref_data) = unit.hir.references.get(idx)
+            && let Some(bid) = ref_data.resolved
+            && let (Some(binding), Some(&ty)) = (
+                unit.hir.bindings.get(bid.0 as usize),
+                unit.inference.binding_types.get(bid.0 as usize),
+            )
+        {
+            let kind = binding_kind_label(binding.kind);
+            let display = unit.inference.store.display(ty);
+            best = Some((
+                len,
+                HoverResult {
+                    contents: format!("```js\n({kind}) {}: {display}\n```", binding.name),
+                    span: span.offset_by(unit.base_offset),
+                },
+            ));
+        }
+    }
+
+    for (idx, &span) in unit.source_map.expr_spans.iter().enumerate() {
+        if !span_contains(span, local) {
+            continue;
+        }
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
+            && let Some(&ty) = unit.inference.expr_types.get(idx)
+        {
+            let display = unit.inference.store.display(ty);
+            best = Some((
+                len,
+                HoverResult {
+                    contents: format!("```js\n{display}\n```"),
+                    span: span.offset_by(unit.base_offset),
+                },
+            ));
+        }
+    }
+
+    best.map(|(_, res)| res)
+}
+
+fn goto_def_html_attr_or_importmap(db: &dyn Db, file: SourceFile, offset: u32) -> Option<Location> {
+    let structure = html_structure(db, file);
+    let html_sm = html_source_map(db, file);
+
+    for script in &structure.scripts {
+        let Some(spans) = html_sm.scripts.get(script.index as usize) else {
+            continue;
+        };
+        if let (Some(src), Some(src_span)) = (&script.src, spans.src_value_span)
+            && span_contains(src_span, offset)
+        {
+            return match resolve_html_script_src(db, file, src) {
+                ResolutionResult::LocalFile(path) => Some(Location {
+                    path,
+                    span: TextSpan::new(0, 0),
+                }),
+                _ => None,
+            };
+        }
+        if !script.in_template
+            && script.is_inline
+            && script.kind == ScriptKind::ImportMap
+            && let Some(body_span) = spans.body_span
+            && span_contains(body_span, offset)
+        {
+            let script_id = ScriptId(script.index);
+            let data = html_importmap_data(db, file, script_id);
+            let map_sm = html_importmap_source_map(db, file, script_id);
+            let local = offset.saturating_sub(body_span.start);
+
+            for (idx, (_, raw_val)) in data.imports.iter().enumerate() {
+                if let Some(&(_, val_span)) = map_sm.import_spans.get(idx)
+                    && span_contains(val_span, local)
+                {
+                    return match resolve_html_script_src(db, file, raw_val) {
+                        ResolutionResult::LocalFile(path) => Some(Location {
+                            path,
+                            span: TextSpan::new(0, 0),
+                        }),
+                        _ => None,
+                    };
+                }
+            }
+            for (s_idx, (_, entries)) in data.scopes.iter().enumerate() {
+                let Some((_, entry_spans)) = map_sm.scope_spans.get(s_idx) else {
+                    continue;
+                };
+                for (e_idx, (_, raw_val)) in entries.iter().enumerate() {
+                    if let Some(&(_, val_span)) = entry_spans.get(e_idx)
+                        && span_contains(val_span, local)
+                    {
+                        return match resolve_html_script_src(db, file, raw_val) {
+                            ResolutionResult::LocalFile(path) => Some(Location {
+                                path,
+                                span: TextSpan::new(0, 0),
+                            }),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn goto_def_in_unit(
+    db: &dyn Db,
+    file: SourceFile,
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    base_offset: u32,
+    offset: u32,
+) -> Option<Location> {
+    let local = offset.saturating_sub(base_offset);
+    let html_host = (file.kind(db) == FileKind::Html).then_some(file);
+
+    if let Some(target) = target_at_offset(hir, source_map, local) {
+        match target {
+            SymbolTarget::Binding(bid) => {
+                let binding = &hir.bindings[bid.0 as usize];
+                if binding.kind == BindingKind::Import {
+                    return resolve_import_binding_def(db, file, hir, bid, html_host);
+                }
+                let span = source_map
+                    .binding_spans
+                    .get(bid.0 as usize)
+                    .copied()?
+                    .offset_by(base_offset);
+                return Some(Location {
+                    path: file.path(db).to_path_buf(),
+                    span,
+                });
+            }
+            SymbolTarget::Unresolved(name) => {
+                if file.kind(db) == FileKind::Html {
+                    return find_html_global_decl(db, file, &name);
+                }
+                return None;
+            }
+        }
+    }
+
+    for &stmt_id in &hir.root_stmts {
+        if let Stmt::ImportDecl { source, .. } = &hir.stmts[stmt_id.0 as usize]
+            && let Some(&span) = source_map.stmt_spans.get(stmt_id.0 as usize)
+            && span_contains(span, local)
+            && let ResolutionResult::LocalFile(path) =
+                resolve_specifier(db, file, source, ResolveMode::Esm, html_host)
+        {
+            return Some(Location {
+                path,
+                span: TextSpan::new(0, 0),
+            });
+        }
+    }
+
+    None
+}
+
+fn resolve_import_binding_def(
+    db: &dyn Db,
+    from_file: SourceFile,
+    hir: &HirUnit,
+    binding_id: BindingId,
+    html_host: Option<SourceFile>,
+) -> Option<Location> {
+    for &stmt_id in &hir.root_stmts {
+        let Stmt::ImportDecl { source, specifiers } = &hir.stmts[stmt_id.0 as usize] else {
+            continue;
+        };
+        let Some(spec) = specifiers.iter().find(|s| s.local == binding_id) else {
+            continue;
+        };
+        let ResolutionResult::LocalFile(path) =
+            resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host)
+        else {
+            return None;
+        };
+        let span = db
+            .file_for_path(&path)
+            .and_then(|target| find_exported_binding_span(db, target, &spec.imported))
+            .unwrap_or_else(|| TextSpan::new(0, 0));
+        return Some(Location { path, span });
+    }
+    None
+}
+
+fn find_exported_binding_span(
+    db: &dyn Db,
+    file: SourceFile,
+    export_name: &str,
+) -> Option<TextSpan> {
+    let unit = JsUnit::Standalone(file);
+    let hir = unit_hir(db, unit);
+    let source_map = unit_source_map(db, unit);
+
+    if let Some(decl) = hir
+        .top_level_decls
+        .iter()
+        .find(|d| d.name.as_ref() == export_name)
+    {
+        return source_map
+            .binding_spans
+            .get(decl.binding.0 as usize)
+            .copied();
+    }
+
+    for &stmt_id in &hir.root_stmts {
+        match &hir.stmts[stmt_id.0 as usize] {
+            Stmt::ExportNamed { specifiers, .. } => {
+                for (_, exported, local_bid) in specifiers {
+                    if exported.as_ref() == export_name
+                        && let Some(bid) = local_bid
+                    {
+                        return source_map.binding_spans.get(bid.0 as usize).copied();
+                    }
+                }
+            }
+            Stmt::ExportDefault { .. } if export_name == "default" => {
+                return source_map.stmt_spans.get(stmt_id.0 as usize).copied();
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+fn find_html_global_decl(db: &dyn Db, html_file: SourceFile, name: &str) -> Option<Location> {
+    let structure = html_structure(db, html_file);
+    let html_sm = html_source_map(db, html_file);
+
+    for script in &structure.scripts {
+        if script.in_template || script.kind != ScriptKind::Classic {
+            continue;
+        }
+        if script.is_inline {
+            let Some(body_span) = html_sm
+                .scripts
+                .get(script.index as usize)
+                .and_then(|s| s.body_span)
+            else {
+                continue;
+            };
+            let unit = JsUnit::Embedded {
+                host: html_file,
+                script: ScriptId(script.index),
+            };
+            let hir = unit_hir(db, unit);
+            let source_map = unit_source_map(db, unit);
+            if let Some(decl) = hir.top_level_decls.iter().find(|d| d.name.as_ref() == name)
+                && let Some(&span) = source_map.binding_spans.get(decl.binding.0 as usize)
+            {
+                return Some(Location {
+                    path: html_file.path(db).to_path_buf(),
+                    span: span.offset_by(body_span.start),
+                });
+            }
+        } else if let Some(src) = &script.src
+            && let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, html_file, src)
+            && let Some(ext_file) = db.file_for_path(&path)
+        {
+            let unit = JsUnit::Standalone(ext_file);
+            let hir = unit_hir(db, unit);
+            let source_map = unit_source_map(db, unit);
+            if let Some(decl) = hir.top_level_decls.iter().find(|d| d.name.as_ref() == name)
+                && let Some(&span) = source_map.binding_spans.get(decl.binding.0 as usize)
+            {
+                return Some(Location { path, span });
+            }
+        }
+    }
+
+    None
+}
+
+enum SymbolTarget {
+    Binding(BindingId),
+    Unresolved(Box<str>),
+}
+
+fn target_at_offset(
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    local_offset: u32,
+) -> Option<SymbolTarget> {
+    let mut best: Option<(u32, SymbolTarget)> = None;
+
+    for (idx, &span) in source_map.binding_spans.iter().enumerate() {
+        if !span_contains(span, local_offset) {
+            continue;
+        }
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len) {
+            best = Some((len, SymbolTarget::Binding(BindingId(idx as u32))));
+        }
+    }
+
+    for (idx, &span) in source_map.reference_spans.iter().enumerate() {
+        if !span_contains(span, local_offset) {
+            continue;
+        }
+        let len = span_len(span);
+        if best.as_ref().is_none_or(|(best_len, _)| len < *best_len)
+            && let Some(ref_data) = hir.references.get(idx)
+        {
+            let target = match ref_data.resolved {
+                Some(bid) => SymbolTarget::Binding(bid),
+                None => SymbolTarget::Unresolved(ref_data.name.clone()),
+            };
+            best = Some((len, target));
+        }
+    }
+
+    best.map(|(_, t)| t)
+}
+
+fn collect_pattern_bindings(pattern: &Pattern, out: &mut Vec<BindingId>) {
+    match pattern {
+        Pattern::Ident(bid) => out.push(*bid),
+        Pattern::Object(fields) => {
+            for (_, inner, _) in fields {
+                collect_pattern_bindings(inner, out);
+            }
+        }
+        Pattern::Array(items) => {
+            for (inner, _) in items {
+                if let Some(p) = inner {
+                    collect_pattern_bindings(p, out);
+                }
+            }
+        }
+        Pattern::Other => {}
+    }
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn scan_completion_context(text: &str, offset: u32) -> (&str, Option<&str>) {
+    let bytes = text.as_bytes();
+    let end = (offset as usize).min(bytes.len());
+
+    let mut prefix_start = end;
+    while prefix_start > 0 && is_ident_byte(bytes[prefix_start - 1]) {
+        prefix_start -= 1;
+    }
+    let prefix = &text[prefix_start..end];
+
+    let mut dot_pos = prefix_start;
+    while dot_pos > 0 && bytes[dot_pos - 1].is_ascii_whitespace() {
+        dot_pos -= 1;
+    }
+
+    if dot_pos > 0 && bytes[dot_pos - 1] == b'.' {
+        let mut recv_end = dot_pos - 1;
+        if recv_end > 0 && bytes[recv_end - 1] == b'?' {
+            recv_end -= 1;
+        }
+        while recv_end > 0 && bytes[recv_end - 1].is_ascii_whitespace() {
+            recv_end -= 1;
+        }
+        let mut recv_start = recv_end;
+        while recv_start > 0 && is_ident_byte(bytes[recv_start - 1]) {
+            recv_start -= 1;
+        }
+        if recv_start < recv_end {
+            return (prefix, Some(&text[recv_start..recv_end]));
+        }
+    }
+
+    (prefix, None)
+}
+
+fn repair_trailing_dot(raw_text: &str, local_offset: u32) -> Option<String> {
+    let bytes = raw_text.as_bytes();
+    let end = (local_offset as usize).min(bytes.len());
+    let mut prefix_start = end;
+    while prefix_start > 0 && is_ident_byte(bytes[prefix_start - 1]) {
+        prefix_start -= 1;
+    }
+    if prefix_start == end {
+        let mut dot_pos = prefix_start;
+        while dot_pos > 0 && bytes[dot_pos - 1].is_ascii_whitespace() {
+            dot_pos -= 1;
+        }
+        if dot_pos > 0 && bytes[dot_pos - 1] == b'.' {
+            let mut repaired = String::with_capacity(raw_text.len() + 8);
+            repaired.push_str(&raw_text[..dot_pos]);
+            repaired.push_str("__lyze_c");
+            repaired.push_str(&raw_text[dot_pos..]);
+            return Some(repaired);
+        }
+    }
+    None
+}
+
+fn complete_in_js(
+    raw_text: &str,
+    local_offset: u32,
+    unit: Option<&InferredUnit>,
+    env: EnvKind,
+    extra_globals: &[(Box<str>, Option<String>)],
+) -> Vec<CompletionItem> {
+    let (prefix, receiver) = scan_completion_context(raw_text, local_offset);
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+
+    if let Some(recv_name) = receiver {
+        let mut resolved: Option<(TypeStore, TypeId)> = None;
+
+        if let Some(u) = unit
+            && let Some(idx) = u
+                .hir
+                .bindings
+                .iter()
+                .rposition(|b| b.name.as_ref() == recv_name)
+            && let Some(&ty) = u.inference.binding_types.get(idx)
+        {
+            resolved = Some((u.inference.store.clone(), ty));
+        }
+
+        if resolved.is_none()
+            && let Some(repaired) = repair_trailing_dot(raw_text, local_offset)
+        {
+            let tmp_db = RootDatabase::new();
+            let tmp_file = SourceFile::new(
+                &tmp_db,
+                PathBuf::from("/__lyze_completion__.js"),
+                FileKind::Js,
+                repaired.into(),
+            );
+            let tmp_units =
+                lyze_check::infer_file_units(&tmp_db, tmp_file, CheckOptions::default());
+            if let Some(u) = tmp_units.first()
+                && let Some(idx) = u
+                    .hir
+                    .bindings
+                    .iter()
+                    .rposition(|b| b.name.as_ref() == recv_name)
+                && let Some(&ty) = u.inference.binding_types.get(idx)
+            {
+                resolved = Some((u.inference.store.clone(), ty));
+            }
+        }
+
+        if resolved.is_none() {
+            let mut store = TypeStore::new();
+            let globals = builtin_globals(&mut store, env);
+            if let Some((_, ty)) = globals.into_iter().find(|(n, _)| n.as_ref() == recv_name) {
+                resolved = Some((store, ty));
+            }
+        }
+
+        if let Some((mut store, recv_ty)) = resolved {
+            for (name, prop_ty) in list_properties(&mut store, recv_ty) {
+                if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+                    continue;
+                }
+                if !seen.insert(name.to_string()) {
+                    continue;
+                }
+                let kind = match store.get(prop_ty) {
+                    Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Method,
+                    _ => CompletionKind::Property,
+                };
+                items.push(CompletionItem {
+                    label: name.to_string(),
+                    detail: Some(store.display(prop_ty)),
+                    kind,
+                });
+            }
+        }
+
+        items.sort_by(|a, b| a.label.cmp(&b.label));
+        return items;
+    }
+
+    if let Some(u) = unit {
+        for (idx, binding) in u.hir.bindings.iter().enumerate() {
+            if !binding.name.to_ascii_lowercase().starts_with(&prefix_lower) {
+                continue;
+            }
+            if !seen.insert(binding.name.to_string()) {
+                continue;
+            }
+            let detail = u
+                .inference
+                .binding_types
+                .get(idx)
+                .map(|&ty| u.inference.store.display(ty));
+            let kind = match binding.kind {
+                BindingKind::Function => CompletionKind::Function,
+                BindingKind::Class => CompletionKind::Class,
+                _ => CompletionKind::Variable,
+            };
+            items.push(CompletionItem {
+                label: binding.name.to_string(),
+                detail,
+                kind,
+            });
+        }
+    }
+
+    for (name, detail) in extra_globals {
+        if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+            continue;
+        }
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        items.push(CompletionItem {
+            label: name.to_string(),
+            detail: detail.clone(),
+            kind: CompletionKind::Variable,
+        });
+    }
+
+    let mut store = TypeStore::new();
+    for (name, ty) in builtin_globals(&mut store, env) {
+        if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+            continue;
+        }
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        let kind = match store.get(ty) {
+            Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Function,
+            _ => CompletionKind::Variable,
+        };
+        items.push(CompletionItem {
+            label: name.to_string(),
+            detail: Some(store.display(ty)),
+            kind,
+        });
+    }
+
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items
+}
+
+fn collect_html_classic_globals(
+    db: &dyn Db,
+    html_file: SourceFile,
+    current_script: ScriptId,
+) -> Vec<(Box<str>, Option<String>)> {
+    let mut globals = Vec::new();
+    let structure = html_structure(db, html_file);
+
+    for script in &structure.scripts {
+        if script.in_template || script.kind != ScriptKind::Classic {
+            continue;
+        }
+        if script.index == current_script.0 {
+            continue;
+        }
+        if script.is_inline {
+            let hir = unit_hir(
+                db,
+                JsUnit::Embedded {
+                    host: html_file,
+                    script: ScriptId(script.index),
+                },
+            );
+            for decl in &hir.top_level_decls {
+                globals.push((decl.name.clone(), None));
+            }
+        } else if let Some(src) = &script.src
+            && let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, html_file, src)
+            && let Some(ext) = db.file_for_path(&path)
+        {
+            let hir = unit_hir(db, JsUnit::Standalone(ext));
+            for decl in &hir.top_level_decls {
+                globals.push((decl.name.clone(), None));
+            }
+        }
+    }
+
+    globals
+}
+
+fn complete_html_script_src(
+    db: &dyn Db,
+    html_file: SourceFile,
+    offset: u32,
+) -> Option<Vec<CompletionItem>> {
+    let structure = html_structure(db, html_file);
+    let html_sm = html_source_map(db, html_file);
+    let html_text = html_file.text(db);
+
+    let mut matched_span = None;
+    for script in &structure.scripts {
+        if let Some(spans) = html_sm.scripts.get(script.index as usize)
+            && let Some(src_span) = spans.src_value_span
+            && span_contains(src_span, offset)
+        {
+            matched_span = Some(src_span);
+            break;
+        }
+    }
+    let src_span = matched_span?;
+    let prefix_end = (offset as usize).min(src_span.end as usize);
+    let prefix_start = (src_span.start as usize).min(prefix_end);
+    let prefix = html_text.get(prefix_start..prefix_end).unwrap_or("");
+
+    let base_dir = html_file.path(db).parent().unwrap_or_else(|| Path::new(""));
+    let mut items = Vec::new();
+    for candidate in db.all_files() {
+        let path = candidate.path(db);
+        let is_js = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e, "js" | "mjs" | "cjs"));
+        if !is_js {
+            continue;
+        }
+        let rel = relative_path(base_dir, path);
+        let label = if rel.starts_with('.') || rel.starts_with('/') {
+            rel
+        } else {
+            format!("./{rel}")
+        };
+        if !label.starts_with(prefix) && !rel_without_dot(&label).starts_with(prefix) {
+            continue;
+        }
+        items.push(CompletionItem {
+            label,
+            detail: None,
+            kind: CompletionKind::File,
+        });
+    }
+
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items.dedup_by(|a, b| a.label == b.label);
+    Some(items)
+}
+
+fn rel_without_dot(s: &str) -> &str {
+    s.strip_prefix("./").unwrap_or(s)
+}
+
+fn relative_path(base: &Path, target: &Path) -> String {
+    let base_comps: Vec<Component<'_>> = base.components().collect();
+    let target_comps: Vec<Component<'_>> = target.components().collect();
+    let mut common = 0usize;
+    while common < base_comps.len()
+        && common < target_comps.len()
+        && base_comps[common] == target_comps[common]
+    {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..base_comps.len() {
+        out.push("..");
+    }
+    for comp in &target_comps[common..] {
+        out.push(comp.as_os_str());
+    }
+    out.to_string_lossy().replace('\\', "/")
+}
+
+fn collect_local_refs(
+    path: &Path,
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    base_offset: u32,
+    binding_id: BindingId,
+    out: &mut Vec<Location>,
+) {
+    if let Some(&span) = source_map.binding_spans.get(binding_id.0 as usize) {
+        out.push(Location {
+            path: path.to_path_buf(),
+            span: span.offset_by(base_offset),
+        });
+    }
+    for (idx, ref_data) in hir.references.iter().enumerate() {
+        if ref_data.resolved == Some(binding_id)
+            && let Some(&span) = source_map.reference_spans.get(idx)
+        {
+            out.push(Location {
+                path: path.to_path_buf(),
+                span: span.offset_by(base_offset),
+            });
+        }
+    }
+}
+
+fn collect_html_global_refs(
+    db: &dyn Db,
+    html_file: SourceFile,
+    name: &str,
+    out: &mut Vec<Location>,
+) {
+    let structure = html_structure(db, html_file);
+    let html_sm = html_source_map(db, html_file);
+
+    for script in &structure.scripts {
+        if script.in_template
+            || !script.is_inline
+            || !matches!(script.kind, ScriptKind::Classic | ScriptKind::Module)
+        {
+            continue;
+        }
+        let Some(body_span) = html_sm
+            .scripts
+            .get(script.index as usize)
+            .and_then(|s| s.body_span)
+        else {
+            continue;
+        };
+        let unit = JsUnit::Embedded {
+            host: html_file,
+            script: ScriptId(script.index),
+        };
+        let hir = unit_hir(db, unit);
+        let source_map = unit_source_map(db, unit);
+
+        if script.kind == ScriptKind::Classic
+            && let Some(decl) = hir.top_level_decls.iter().find(|d| d.name.as_ref() == name)
+        {
+            collect_local_refs(
+                html_file.path(db),
+                &hir,
+                &source_map,
+                body_span.start,
+                decl.binding,
+                out,
+            );
+        }
+
+        for (idx, ref_data) in hir.references.iter().enumerate() {
+            if ref_data.resolved.is_none()
+                && ref_data.name.as_ref() == name
+                && let Some(&span) = source_map.reference_spans.get(idx)
+            {
+                out.push(Location {
+                    path: html_file.path(db).to_path_buf(),
+                    span: span.offset_by(body_span.start),
+                });
+            }
+        }
+    }
+}
+
+fn collect_cross_file_import_refs(
+    db: &dyn Db,
+    target_file: SourceFile,
+    export_name: &str,
+    out: &mut Vec<Location>,
+) {
+    let query = ImportRefQuery {
+        target_path: lyze_db::normalize_path(target_file.path(db)),
+        export_name,
+    };
+    for other in db.all_files() {
+        if other == target_file || other.kind(db) == FileKind::Dts {
+            continue;
+        }
+        if other.kind(db) == FileKind::Html {
+            let structure = html_structure(db, other);
+            let html_sm = html_source_map(db, other);
+            for script in &structure.scripts {
+                if script.in_template || !script.is_inline || script.kind != ScriptKind::Module {
+                    continue;
+                }
+                let Some(body_span) = html_sm
+                    .scripts
+                    .get(script.index as usize)
+                    .and_then(|s| s.body_span)
+                else {
+                    continue;
+                };
+                let unit = JsUnit::Embedded {
+                    host: other,
+                    script: ScriptId(script.index),
+                };
+                let hir = unit_hir(db, unit);
+                let source_map = unit_source_map(db, unit);
+                scan_imports_for_refs(
+                    db,
+                    other,
+                    Some(other),
+                    &query,
+                    &hir,
+                    &source_map,
+                    body_span.start,
+                    out,
+                );
+            }
+        } else {
+            let unit = JsUnit::Standalone(other);
+            let hir = unit_hir(db, unit);
+            let source_map = unit_source_map(db, unit);
+            scan_imports_for_refs(db, other, None, &query, &hir, &source_map, 0, out);
+        }
+    }
+}
+
+struct ImportRefQuery<'a> {
+    target_path: PathBuf,
+    export_name: &'a str,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_imports_for_refs(
+    db: &dyn Db,
+    from_file: SourceFile,
+    html_host: Option<SourceFile>,
+    query: &ImportRefQuery<'_>,
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    base_offset: u32,
+    out: &mut Vec<Location>,
+) {
+    for &stmt_id in &hir.root_stmts {
+        let Stmt::ImportDecl { source, specifiers } = &hir.stmts[stmt_id.0 as usize] else {
+            continue;
+        };
+        let ResolutionResult::LocalFile(resolved) =
+            resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host)
+        else {
+            continue;
+        };
+        if lyze_db::normalize_path(&resolved) != query.target_path {
+            continue;
+        }
+        for spec in specifiers {
+            if spec.imported.as_ref() == query.export_name {
+                collect_local_refs(
+                    from_file.path(db),
+                    hir,
+                    source_map,
+                    base_offset,
+                    spec.local,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+fn collect_unit_symbols(
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+    base_offset: u32,
+    out: &mut Vec<DocumentSymbol>,
+) {
+    for decl in &hir.top_level_decls {
+        let Some(&span) = source_map.binding_spans.get(decl.binding.0 as usize) else {
+            continue;
+        };
+        let kind = match decl.kind {
+            BindingKind::Function => SymbolKind::Function,
+            BindingKind::Class => SymbolKind::Class,
+            _ => SymbolKind::Variable,
+        };
+        out.push(DocumentSymbol {
+            name: decl.name.to_string(),
+            kind,
+            span: span.offset_by(base_offset),
+        });
+    }
+}
