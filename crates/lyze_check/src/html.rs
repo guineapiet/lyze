@@ -8,9 +8,14 @@ use lyze_hir::{
     unit_syntax_diagnostics,
 };
 
+use lyze_resolve::{ResolutionResult, document_import_map, resolve_html_script_src};
 use lyze_types::{EnvKind, ExportedTy, InferOptions, UnitInferenceResult, infer_unit};
 
 use crate::builtins::{is_browser_global, is_es_global, is_restricted_global};
+use crate::modules::{
+    ClassicScriptSummary, HostContext, HostContextKind, classic_script_summary,
+    resolve_unit_imports,
+};
 use crate::{
     CheckOptions, Diagnostic, InferredUnit, Severity, check_unit_hir, push_type_diagnostics,
 };
@@ -108,6 +113,60 @@ impl ClassicGlobalEnv {
             }
         }
     }
+
+    fn fold_external_classic(
+        &mut self,
+        summary: &ClassicScriptSummary,
+        src_span: TextSpan,
+        mut diagnostics: Option<&mut Vec<Diagnostic>>,
+    ) {
+        for (name, kind, ty) in &summary.top_level_decls {
+            if kind.is_lexical() && is_restricted_global(name) {
+                if let Some(diags) = diagnostics.as_deref_mut() {
+                    diags.push(Diagnostic {
+                        code: "redeclared-binding",
+                        severity: Severity::Error,
+                        message: format!(
+                            "Cannot redeclare restricted global `{name}` with `{}`",
+                            binding_kind_keyword(*kind)
+                        ),
+                        span: src_span,
+                        help: None,
+                        labels: Vec::new(),
+                    });
+                }
+                continue;
+            }
+
+            if let Some(&(prev_kind, prev_span)) = self.decls.get(name) {
+                if (prev_kind.is_lexical() || kind.is_lexical())
+                    && let Some(diags) = diagnostics.as_deref_mut()
+                {
+                    diags.push(Diagnostic {
+                        code: "redeclared-binding",
+                        severity: Severity::Error,
+                        message: format!(
+                            "Cannot redeclare global binding `{name}` across classic scripts"
+                        ),
+                        span: src_span,
+                        help: None,
+                        labels: vec![DiagnosticLabel {
+                            message: Some("previously declared here".to_string()),
+                            span: prev_span,
+                        }],
+                    });
+                }
+            } else {
+                self.decls.insert(name.clone(), (*kind, src_span));
+            }
+
+            if let Some(slot) = self.top_level_types.iter_mut().find(|(n, _)| n == name) {
+                slot.1 = ty.clone();
+            } else {
+                self.top_level_types.push((name.clone(), ty.clone()));
+            }
+        }
+    }
 }
 
 fn binding_kind_keyword(kind: BindingKind) -> &'static str {
@@ -150,7 +209,7 @@ fn process_embedded_script(
     base_offset: u32,
     options: CheckOptions,
     env: Option<&ClassicGlobalEnv>,
-    diagnostics: Option<&mut Vec<Diagnostic>>,
+    mut diagnostics: Option<&mut Vec<Diagnostic>>,
 ) -> InferredUnit {
     let unit = JsUnit::Embedded {
         host: file,
@@ -159,6 +218,21 @@ fn process_embedded_script(
     let hir = unit_hir(db, unit);
     let unit_sm = unit_source_map(db, unit);
 
+    let imported_types = if script.kind == ScriptKind::Module {
+        let host_ctx = HostContext::new(db, HostContextKind::HtmlHost(file));
+        resolve_unit_imports(
+            db,
+            file,
+            &hir,
+            Some(&unit_sm),
+            base_offset,
+            host_ctx,
+            diagnostics.as_deref_mut(),
+        )
+    } else {
+        Vec::new()
+    };
+
     let external_globals = env.map_or_else(Vec::new, |e| e.top_level_types.clone());
     let inference = infer_unit(
         &hir,
@@ -166,6 +240,7 @@ fn process_embedded_script(
             strict: options.strict,
             env: EnvKind::Browser,
             external_globals,
+            imported_types,
         },
     );
 
@@ -307,11 +382,60 @@ fn run_html_file(
         }
     }
 
+    let doc_import_map = document_import_map(db, file);
+    if let Some(diags) = diagnostics.as_deref_mut() {
+        for warn in &doc_import_map.merge_warnings {
+            diags.push(Diagnostic {
+                code: "importmap-invalid",
+                severity: Severity::Warning,
+                message: warn.message.clone(),
+                span: warn.span,
+                help: None,
+                labels: Vec::new(),
+            });
+        }
+    }
+
     let mut env = ClassicGlobalEnv::new();
 
     for script in phase1_blocking {
         if !script.is_inline {
-            env.has_external_classic = true;
+            let src_span = source_map
+                .scripts
+                .get(script.index as usize)
+                .and_then(|s| s.src_value_span.or(Some(s.tag_span)))
+                .unwrap_or_else(|| TextSpan::new(0, 0));
+            if let Some(src) = &script.src {
+                match resolve_html_script_src(db, file, src) {
+                    ResolutionResult::LocalFile(path) => {
+                        if let Some(target) = db.file_for_path(&path) {
+                            let summary = classic_script_summary(db, target);
+                            env.fold_external_classic(
+                                summary,
+                                src_span,
+                                diagnostics.as_deref_mut(),
+                            );
+                        } else {
+                            env.has_external_classic = true;
+                        }
+                    }
+                    ResolutionResult::ExternalUrl(_) => {
+                        env.has_external_classic = true;
+                    }
+                    ResolutionResult::Unresolved => {
+                        if let Some(diags) = diagnostics.as_deref_mut() {
+                            diags.push(Diagnostic {
+                                code: "unresolved-import",
+                                severity: Severity::Error,
+                                message: format!("Cannot resolve script '{src}'"),
+                                span: src_span,
+                                help: None,
+                                labels: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
@@ -339,7 +463,42 @@ fn run_html_file(
 
     for script in phase2_defer {
         if !script.is_inline {
-            env.has_external_classic = true;
+            let src_span = source_map
+                .scripts
+                .get(script.index as usize)
+                .and_then(|s| s.src_value_span.or(Some(s.tag_span)))
+                .unwrap_or_else(|| TextSpan::new(0, 0));
+            if let Some(src) = &script.src {
+                match resolve_html_script_src(db, file, src) {
+                    ResolutionResult::LocalFile(path) => {
+                        if let Some(target) = db.file_for_path(&path) {
+                            let summary = classic_script_summary(db, target);
+                            env.fold_external_classic(
+                                summary,
+                                src_span,
+                                diagnostics.as_deref_mut(),
+                            );
+                        } else {
+                            env.has_external_classic = true;
+                        }
+                    }
+                    ResolutionResult::ExternalUrl(_) => {
+                        env.has_external_classic = true;
+                    }
+                    ResolutionResult::Unresolved => {
+                        if let Some(diags) = diagnostics.as_deref_mut() {
+                            diags.push(Diagnostic {
+                                code: "unresolved-import",
+                                severity: Severity::Error,
+                                message: format!("Cannot resolve script '{src}'"),
+                                span: src_span,
+                                help: None,
+                                labels: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
@@ -367,6 +526,27 @@ fn run_html_file(
 
     for script in phase3_modules {
         if !script.is_inline {
+            if let Some(src) = &script.src
+                && matches!(
+                    resolve_html_script_src(db, file, src),
+                    ResolutionResult::Unresolved
+                )
+                && let Some(diags) = diagnostics.as_deref_mut()
+            {
+                let src_span = source_map
+                    .scripts
+                    .get(script.index as usize)
+                    .and_then(|s| s.src_value_span.or(Some(s.tag_span)))
+                    .unwrap_or_else(|| TextSpan::new(0, 0));
+                diags.push(Diagnostic {
+                    code: "unresolved-import",
+                    severity: Severity::Error,
+                    message: format!("Cannot resolve script '{src}'"),
+                    span: src_span,
+                    help: None,
+                    labels: Vec::new(),
+                });
+            }
             continue;
         }
         let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));

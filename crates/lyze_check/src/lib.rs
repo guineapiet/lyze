@@ -1,5 +1,6 @@
 mod builtins;
 mod html;
+mod modules;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,6 +14,11 @@ use lyze_types::{EnvKind, InferOptions, TypeDiagnostic, UnitInferenceResult, inf
 
 use crate::builtins::{is_browser_global, is_es_global, is_node_cjs_global};
 use crate::html::{check_html_file, infer_html_units};
+use crate::modules::resolve_unit_imports;
+pub use crate::modules::{
+    ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
+    host_context_for_file, module_summary,
+};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckOptions {
@@ -252,10 +258,21 @@ pub fn check_file_with_options(
             );
 
             if !is_dts {
+                let host_ctx = host_context_for_file(db, file);
+                let imported_types = resolve_unit_imports(
+                    db,
+                    file,
+                    &hir,
+                    Some(&source_map),
+                    0,
+                    host_ctx,
+                    Some(&mut diagnostics),
+                );
                 let infer_opts = InferOptions {
                     strict: options.strict,
                     env: env_kind,
                     external_globals: Vec::new(),
+                    imported_types,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
                 push_type_diagnostics(&inference.diagnostics, &source_map, 0, &mut diagnostics);
@@ -289,12 +306,16 @@ pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) ->
             let hir = unit_hir(db, unit);
             let source_map = unit_source_map(db, unit);
             let env_kind = standalone_env_kind(db, file, kind);
+            let host_ctx = host_context_for_file(db, file);
+            let imported_types =
+                resolve_unit_imports(db, file, &hir, Some(&source_map), 0, host_ctx, None);
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
                     strict: options.strict,
                     env: env_kind,
                     external_globals: Vec::new(),
+                    imported_types,
                 },
             );
             vec![InferredUnit {
@@ -323,6 +344,13 @@ mod tests {
     fn valid_and_invalid_js_jsx_dts_files() {
         let mut db = RootDatabase::new();
 
+        let _foo_js = db
+            .set_file_from_path(
+                "foo.js",
+                "export function foo(x = 0) { return x; }",
+                Durability::LOW,
+            )
+            .unwrap();
         let valid_js = db
             .set_file_from_path(
                 "valid.js",
@@ -430,6 +458,9 @@ mod tests {
     fn html_ignores_importmap_and_template_and_reports_unclosed_script() {
         let mut db = RootDatabase::new();
 
+        let _ext_js = db
+            .set_file_from_path("/ext.js", "var extVal = 1;", Durability::LOW)
+            .unwrap();
         let html = concat!(
             r#"<script type="importmap">{ "imports": { "a": "./a.js" } }</script>"#,
             r#"<template><script>const broken = ;</script></template>"#,
@@ -437,7 +468,7 @@ mod tests {
             r#"<script src="./ext.js">const ignored = ;</script>"#,
         );
         let file = db
-            .set_file_from_path("ignored.html", html, Durability::LOW)
+            .set_file_from_path("/ignored.html", html, Durability::LOW)
             .unwrap();
         assert!(check_file(&db, file).is_empty());
 
@@ -658,13 +689,16 @@ mod tests {
     fn html_two_phase_blocking_vs_defer_and_module_and_external_suppression() {
         let mut db = RootDatabase::new();
 
+        let _deferred = db
+            .set_file_from_path("/deferred.js", "var fromDeferred = 1;", Durability::LOW)
+            .unwrap();
         let ordering = concat!(
             r#"<script defer src="./deferred.js"></script>"#,
             r#"<script>console.log(fromDeferred);</script>"#,
             r#"<script type="module">console.log(fromDeferred);</script>"#,
         );
         let ordering_file = db
-            .set_file_from_path("ordering.html", ordering, Durability::LOW)
+            .set_file_from_path("/ordering.html", ordering, Durability::LOW)
             .unwrap();
         let ordering_diags = check_file(&db, ordering_file);
         assert_eq!(ordering_diags.len(), 1, "{ordering_diags:?}");
@@ -676,14 +710,17 @@ mod tests {
             r#"<script>console.log(inlineDeferred);</script>"#,
         );
         let inline_defer_file = db
-            .set_file_from_path("inline_defer.html", inline_defer, Durability::LOW)
+            .set_file_from_path("/inline_defer.html", inline_defer, Durability::LOW)
             .unwrap();
         assert!(check_file(&db, inline_defer_file).is_empty());
 
+        let _lib = db
+            .set_file_from_path("/lib.js", "var fromLib = 1;", Durability::LOW)
+            .unwrap();
         let with_external =
             r#"<script src="./lib.js"></script><script>console.log(fromLib);</script>"#;
         let with_external_file = db
-            .set_file_from_path("ext.html", with_external, Durability::LOW)
+            .set_file_from_path("/ext.html", with_external, Durability::LOW)
             .unwrap();
         assert!(check_file(&db, with_external_file).is_empty());
 
@@ -705,6 +742,7 @@ mod tests {
     struct EventDb {
         storage: salsa::Storage<Self>,
         executed: Arc<Mutex<Vec<String>>>,
+        files: Arc<std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, SourceFile>>>,
     }
 
     impl EventDb {
@@ -716,7 +754,16 @@ mod tests {
                     log.lock().unwrap().push(format!("{database_key:?}"));
                 }
             })));
-            Self { storage, executed }
+            Self {
+                storage,
+                executed,
+                files: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            }
+        }
+
+        fn register(&self, file: SourceFile) {
+            let norm = lyze_db::normalize_path(file.path(self));
+            self.files.write().unwrap().insert(norm, file);
         }
 
         fn take_executed(&self) -> Vec<String> {
@@ -728,7 +775,16 @@ mod tests {
     impl salsa::Database for EventDb {}
 
     #[salsa::db]
-    impl Db for EventDb {}
+    impl Db for EventDb {
+        fn file_for_path(&self, path: &std::path::Path) -> Option<SourceFile> {
+            let norm = lyze_db::normalize_path(path);
+            self.files.read().unwrap().get(&norm).copied()
+        }
+
+        fn all_files(&self) -> Vec<SourceFile> {
+            self.files.read().unwrap().values().copied().collect()
+        }
+    }
 
     #[test]
     fn early_cutoff_skips_js_reparse_on_markup_edit() {
@@ -811,5 +867,78 @@ mod tests {
             !after.iter().any(|e| e.contains("parse_importmap_raw")),
             "markup edit outside <script type=\"importmap\"> must NOT re-execute parse_importmap_raw, got {after:?}"
         );
+    }
+
+    #[test]
+    fn early_cutoff_skips_importer_recheck_on_body_only_edit() {
+        let mut db = EventDb::new();
+        let util = SourceFile::new(
+            &db,
+            "/util.js".into(),
+            FileKind::Js,
+            Arc::from("export function add(a = 0, b = 0) { const x = 1; return a + b; }"),
+        );
+        let main = SourceFile::new(
+            &db,
+            "/main.js".into(),
+            FileKind::Js,
+            Arc::from("import { add } from './util.js'; export const sum = add(1, 2);"),
+        );
+        db.register(util);
+        db.register(main);
+
+        let host_ctx = host_context_for_file(&db, main);
+        assert!(check_file(&db, main).is_empty());
+        let s1 = (*module_summary(&db, util, host_ctx)).clone();
+        let _ = module_summary(&db, main, host_ctx);
+        let initial = db.take_executed();
+        assert!(
+            initial.iter().any(|e| e.contains("module_summary")),
+            "expected initial module_summary execution, got {initial:?}"
+        );
+
+        util.set_text(&mut db).to(Arc::from(
+            "export function add(a = 0, b = 0) { const x = 999; return a + b; }",
+        ));
+
+        assert!(check_file(&db, main).is_empty());
+        let host_ctx = host_context_for_file(&db, main);
+        let s2 = (*module_summary(&db, util, host_ctx)).clone();
+        let _ = module_summary(&db, main, host_ctx);
+        assert_eq!(s1, s2);
+        let after = db.take_executed();
+        let summary_runs: Vec<&String> = after
+            .iter()
+            .filter(|e| e.contains("module_summary"))
+            .collect();
+        assert_eq!(
+            summary_runs.len(),
+            1,
+            "body-only edit in util.js must only re-run module_summary(util.js), NOT module_summary(main.js); got {after:?}"
+        );
+    }
+
+    #[test]
+    fn circular_esm_imports_converge_without_panic() {
+        let mut db = RootDatabase::new();
+        let a = db
+            .set_file_from_path(
+                "/a.js",
+                "import { b } from './b.js'; export const a = 1; export function getB() { return b; }",
+                Durability::LOW,
+            )
+            .unwrap();
+        let b = db
+            .set_file_from_path(
+                "/b.js",
+                "import { a } from './a.js'; export const b = 'hi'; export function getA() { return a; }",
+                Durability::LOW,
+            )
+            .unwrap();
+
+        let diags_a = check_file(&db, a);
+        let diags_b = check_file(&db, b);
+        assert!(diags_a.is_empty(), "{diags_a:?}");
+        assert!(diags_b.is_empty(), "{diags_b:?}");
     }
 }

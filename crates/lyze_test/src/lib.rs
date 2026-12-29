@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lyze_check::{
     CheckOptions, Diagnostic, InferredUnit, Severity, check_file_with_options, infer_file_units,
@@ -231,13 +231,27 @@ fn resolve_revealed_type(
     best_expr.map(|(_, ty)| ty)
 }
 
+fn normalize_fixture_path(raw: &str) -> PathBuf {
+    if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        PathBuf::from("/").join(raw)
+    }
+}
+
 fn run_test_case(suite_name: &str, case: &TestCase) -> Result<(), String> {
     let mut db = RootDatabase::new();
+    db.set_workspace_root(PathBuf::from("/"));
     let mut registered = Vec::with_capacity(case.files.len());
 
     for file in &case.files {
+        let abs_path = normalize_fixture_path(&file.path);
+        if file.lang == "json" {
+            db.set_virtual_file(abs_path, file.content.as_str());
+            continue;
+        }
         let source_file = db
-            .set_file_from_path(&file.path, file.content.as_str(), Durability::LOW)
+            .set_file_from_path(abs_path, file.content.as_str(), Durability::LOW)
             .ok_or_else(|| {
                 format!(
                     "[{suite_name} :: {}] unsupported fixture file path '{}'",
@@ -434,6 +448,7 @@ fn parse_block_header(info: &str) -> Option<(String, String, bool)> {
         "jsx" => path_override.unwrap_or_else(|| "main.jsx".to_string()),
         "d.ts" => path_override.unwrap_or_else(|| "main.d.ts".to_string()),
         "html" | "htm" => path_override.unwrap_or_else(|| "index.html".to_string()),
+        "json" => path_override?,
         "ts" => {
             let p = path_override?;
             let lower = p.to_ascii_lowercase();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lyze_hir::{
     ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingId, BindingKind, ClassData, Expr, ExprId,
@@ -50,6 +50,7 @@ pub struct InferOptions {
     pub strict: bool,
     pub env: EnvKind,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
+    pub imported_types: Vec<(BindingId, ExportedTy)>,
 }
 
 impl Default for InferOptions {
@@ -58,6 +59,7 @@ impl Default for InferOptions {
             strict: false,
             env: EnvKind::Browser,
             external_globals: Vec::new(),
+            imported_types: Vec::new(),
         }
     }
 }
@@ -68,6 +70,7 @@ pub struct UnitInferenceResult {
     pub expr_types: Vec<TypeId>,
     pub binding_types: Vec<TypeId>,
     pub top_level_types: Vec<(Box<str>, ExportedTy)>,
+    pub exports: Vec<(Box<str>, ExportedTy)>,
     pub diagnostics: Vec<TypeDiagnostic>,
     pub total_expr_count: u32,
     pub dynamic_expr_count: u32,
@@ -175,6 +178,8 @@ struct InferCtx<'a> {
     this_stack: Vec<TypeId>,
     empty_obj_bindings: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
     empty_arr_bindings: HashMap<BindingId, Vec<TypeId>>,
+    seeded_imports: HashSet<BindingId>,
+    default_export_ty: Option<TypeId>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -204,6 +209,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         this_stack: Vec::new(),
         empty_obj_bindings: HashMap::new(),
         empty_arr_bindings: HashMap::new(),
+        seeded_imports: HashSet::new(),
+        default_export_ty: None,
     };
 
     let init_ty = if options.strict {
@@ -212,6 +219,12 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         TypeStore::DYNAMIC_PARAM
     };
     let mut env = FlowEnv::new(bind_len, init_ty);
+
+    for (binding_id, exp_ty) in &options.imported_types {
+        let ty = import_ty(&mut ctx.store, exp_ty);
+        ctx.set_binding_both(&mut env, *binding_id, ty);
+        ctx.seeded_imports.insert(*binding_id);
+    }
 
     ctx.predeclare_hoisted(&mut env);
     ctx.infer_stmt_list(&hir.root_stmts, &mut env);
@@ -228,6 +241,14 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         let exp = export_ty(&ctx.store, ty);
         top_level_types.push((decl.name.clone(), exp));
     }
+
+    let exports = collect_unit_exports(
+        hir,
+        &env,
+        &ctx.expr_types,
+        &ctx.store,
+        ctx.default_export_ty,
+    );
 
     let mut total_expr_count = 0u32;
     let mut dynamic_expr_count = 0u32;
@@ -247,10 +268,133 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         expr_types: ctx.expr_types,
         binding_types: ctx.base_binding_types,
         top_level_types,
+        exports,
         diagnostics: ctx.diagnostics,
         total_expr_count,
         dynamic_expr_count,
     }
+}
+
+fn collect_pattern_exports(
+    hir: &HirUnit,
+    pattern: &Pattern,
+    env: &FlowEnv,
+    store: &TypeStore,
+    out: &mut BTreeMap<Box<str>, ExportedTy>,
+) {
+    match pattern {
+        Pattern::Ident(binding_id) => {
+            if let Some(binding) = hir.bindings.get(binding_id.0 as usize) {
+                let ty = env.get_binding(*binding_id);
+                out.insert(binding.name.clone(), export_ty(store, ty));
+            }
+        }
+        Pattern::Object(props) => {
+            for (_, sub, _) in props {
+                collect_pattern_exports(hir, sub, env, store, out);
+            }
+        }
+        Pattern::Array(items) => {
+            for (sub_opt, _) in items {
+                if let Some(sub) = sub_opt {
+                    collect_pattern_exports(hir, sub, env, store, out);
+                }
+            }
+        }
+        Pattern::Other => {}
+    }
+}
+
+fn collect_unit_exports(
+    hir: &HirUnit,
+    env: &FlowEnv,
+    expr_types: &[TypeId],
+    store: &TypeStore,
+    default_export_ty: Option<TypeId>,
+) -> Vec<(Box<str>, ExportedTy)> {
+    let mut map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
+    for &stmt_id in &hir.root_stmts {
+        match &hir.stmts[stmt_id.0 as usize] {
+            Stmt::ExportNamed {
+                source: None,
+                specifiers,
+                decl,
+            } => {
+                if let Some(d) = decl {
+                    match &hir.stmts[d.0 as usize] {
+                        Stmt::VarDecl { declarators, .. } => {
+                            for declarator in declarators {
+                                collect_pattern_exports(
+                                    hir,
+                                    &declarator.pattern,
+                                    env,
+                                    store,
+                                    &mut map,
+                                );
+                            }
+                        }
+                        Stmt::FunctionDecl(func) => {
+                            if let Some(b) = func.name
+                                && let Some(binding) = hir.bindings.get(b.0 as usize)
+                            {
+                                map.insert(
+                                    binding.name.clone(),
+                                    export_ty(store, env.get_binding(b)),
+                                );
+                            }
+                        }
+                        Stmt::ClassDecl(class) => {
+                            if let Some(b) = class.name
+                                && let Some(binding) = hir.bindings.get(b.0 as usize)
+                            {
+                                map.insert(
+                                    binding.name.clone(),
+                                    export_ty(store, env.get_binding(b)),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for (_, exported, binding_opt) in specifiers {
+                    if let Some(b) = binding_opt {
+                        map.insert(exported.clone(), export_ty(store, env.get_binding(*b)));
+                    }
+                }
+            }
+            Stmt::ExportDefault { expr, decl } => {
+                if let Some(e) = expr {
+                    let ty = expr_types
+                        .get(e.0 as usize)
+                        .copied()
+                        .unwrap_or(TypeStore::UNKNOWN);
+                    map.insert("default".into(), export_ty(store, ty));
+                } else if let Some(d) = decl {
+                    match &hir.stmts[d.0 as usize] {
+                        Stmt::FunctionDecl(func) => {
+                            let ty = func
+                                .name
+                                .map(|b| env.get_binding(b))
+                                .or(default_export_ty)
+                                .unwrap_or(TypeStore::UNKNOWN);
+                            map.insert("default".into(), export_ty(store, ty));
+                        }
+                        Stmt::ClassDecl(class) => {
+                            let ty = class
+                                .name
+                                .map(|b| env.get_binding(b))
+                                .or(default_export_ty)
+                                .unwrap_or(TypeStore::UNKNOWN);
+                            map.insert("default".into(), export_ty(store, ty));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    map.into_iter().collect()
 }
 
 impl<'a> InferCtx<'a> {
@@ -638,7 +782,9 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::ImportDecl { specifiers, .. } => {
                 for spec in specifiers {
-                    self.set_binding_both(env, spec.local, TypeStore::DYNAMIC_EXTERNAL_URL);
+                    if !self.seeded_imports.contains(&spec.local) {
+                        self.set_binding_both(env, spec.local, TypeStore::DYNAMIC_PARAM);
+                    }
                 }
             }
             Stmt::ExportNamed { decl, .. } => {
@@ -648,10 +794,28 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::ExportDefault { expr, decl } => {
                 if let Some(e) = expr {
-                    let _ = self.infer_expr(e, env, None);
+                    let ty = self.infer_expr(e, env, None);
+                    self.default_export_ty = Some(ty);
                 }
                 if let Some(d) = decl {
-                    self.infer_stmt(d, env);
+                    let decl_stmt = self.hir.stmts[d.0 as usize].clone();
+                    match decl_stmt {
+                        Stmt::FunctionDecl(func) => {
+                            let ty = self.infer_function(&func, env, None);
+                            if let Some(b) = func.name {
+                                self.set_binding_both(env, b, ty);
+                            }
+                            self.default_export_ty = Some(ty);
+                        }
+                        Stmt::ClassDecl(class) => {
+                            let ctor_ty = self.infer_class(&class, env);
+                            if let Some(b) = class.name {
+                                self.set_binding_both(env, b, ctor_ty);
+                            }
+                            self.default_export_ty = Some(ctor_ty);
+                        }
+                        _ => self.infer_stmt(d, env),
+                    }
                 }
             }
             Stmt::ExportAll { .. } | Stmt::Empty => {}

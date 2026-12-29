@@ -168,6 +168,9 @@ fn run_check(args: &CheckArgs) -> u8 {
     };
 
     let mut db = RootDatabase::new();
+    if let Some(root) = detect_workspace_root(&args.paths) {
+        db.set_workspace_root(root);
+    }
     let mut loaded: Vec<(PathBuf, SourceFile, Arc<str>)> = Vec::with_capacity(discovered.len());
 
     for entry in discovered {
@@ -235,6 +238,25 @@ fn run_check(args: &CheckArgs) -> u8 {
     } else {
         EXIT_CLEAN
     }
+}
+
+fn detect_workspace_root(paths: &[PathBuf]) -> Option<PathBuf> {
+    let first = paths.first()?;
+    let abs = std::fs::canonicalize(first).unwrap_or_else(|_| first.clone());
+    let base = if abs.is_dir() {
+        abs
+    } else {
+        abs.parent()?.to_path_buf()
+    };
+    for ancestor in base.ancestors() {
+        if ancestor.join("jsconfig.json").is_file()
+            || ancestor.join("package.json").is_file()
+            || ancestor.join(".git").exists()
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    Some(base)
 }
 
 fn discover_files(paths: &[PathBuf]) -> Result<Vec<DiscoveredFile>, String> {

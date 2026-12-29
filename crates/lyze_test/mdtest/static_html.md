@@ -27,6 +27,10 @@ let window = 3; // error[redeclared-binding]: Cannot redeclare restricted global
 
 ## Blocking script vs defer script ordering
 
+```js path=deferred.js
+var deferredValue = 1;
+```
+
 ```html path=ordering.html
 <script defer src="./deferred.js"></script>
 <script>
@@ -69,6 +73,10 @@ const moduleOnlyUnused = 1; // warning[unused-binding]: Unused binding `moduleOn
 ```
 
 ## Template inert scripts ignored and external classic script suppresses unresolved
+
+```js path=vendor.js
+var providedByVendor = 1;
+```
 
 ```html path=template_and_external.html
 <template>

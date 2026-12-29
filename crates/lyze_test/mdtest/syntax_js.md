@@ -2,6 +2,12 @@
 
 ## Valid ESM module
 
+```js path=greet.js
+export function greet(name = "world") {
+  return `hello ${name}`;
+}
+```
+
 ```js path=app.js
 import { greet } from "./greet.js";
 

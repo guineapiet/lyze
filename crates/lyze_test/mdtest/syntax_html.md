@@ -39,6 +39,10 @@ export const alsoBroken = ; // error[js-syntax]: Unexpected token
 
 ## Import map and template scripts are ignored
 
+```js path=external.js
+var externalVal = 1;
+```
+
 ```html path=ignored.html
 <script type="importmap">{ "imports": { "app": "./app.js" } }</script>
 <template><script>const ignored = ;</script></template>
