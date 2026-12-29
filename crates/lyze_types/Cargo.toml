@@ -1,0 +1,14 @@
+[package]
+name = "lyze_types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lyze_hir.workspace = true
+
+[dev-dependencies]
+lyze_db.workspace = true
+
+[lints]
+workspace = true

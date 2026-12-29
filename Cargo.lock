@@ -586,6 +586,7 @@ version = "0.1.0"
 dependencies = [
  "lyze_db",
  "lyze_hir",
+ "lyze_types",
  "salsa",
 ]
 
@@ -642,6 +643,15 @@ version = "0.1.0"
 dependencies = [
  "lyze_check",
  "lyze_db",
+ "lyze_hir",
+]
+
+[[package]]
+name = "lyze_types"
+version = "0.1.0"
+dependencies = [
+ "lyze_db",
+ "lyze_hir",
 ]
 
 [[package]]

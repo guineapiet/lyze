@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 lyze_db = { path = "crates/lyze_db" }
 lyze_syntax = { path = "crates/lyze_syntax" }
 lyze_hir = { path = "crates/lyze_hir" }
+lyze_types = { path = "crates/lyze_types" }
 lyze_check = { path = "crates/lyze_check" }
 
 # Incremental engine & text positions
