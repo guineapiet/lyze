@@ -7,7 +7,9 @@ use std::{fs, io};
 
 use lyze_db::{Db, SourceFile, normalize_path};
 use lyze_hir::html_structure;
-use oxc_resolver::{FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric};
+use oxc_resolver::{
+    FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
+};
 use url::Url;
 
 pub use crate::importmap::{
@@ -158,6 +160,34 @@ fn url_to_resolution(db: &dyn Db, url: &Url) -> ResolutionResult {
     }
 }
 
+fn is_node_builtin(specifier: &str) -> bool {
+    matches!(
+        specifier,
+        "fs" | "path"
+            | "url"
+            | "os"
+            | "crypto"
+            | "http"
+            | "https"
+            | "stream"
+            | "util"
+            | "events"
+            | "buffer"
+            | "child_process"
+            | "net"
+            | "tls"
+            | "zlib"
+            | "readline"
+            | "timers"
+            | "worker_threads"
+            | "assert"
+            | "process"
+            | "fs/promises"
+            | "timers/promises"
+            | "stream/promises"
+    )
+}
+
 pub fn resolve_specifier(
     db: &dyn Db,
     from_file: SourceFile,
@@ -203,15 +233,19 @@ pub fn resolve_specifier(
         return ResolutionResult::Unresolved;
     }
 
+    if specifier.starts_with("node:") {
+        return ResolutionResult::ExternalUrl(specifier.into());
+    }
+
     let cleaned = if is_url_like(specifier) {
         strip_query_and_hash(specifier)
     } else {
         specifier
     };
 
-    let Some(dir) = from_file.path(db).parent() else {
+    if from_file.path(db).parent().is_none() {
         return ResolutionResult::Unresolved;
-    };
+    }
 
     let condition_names = match mode {
         ResolveMode::Esm => vec!["node".into(), "import".into()],
@@ -225,6 +259,7 @@ pub fn resolve_specifier(
     };
 
     let options = ResolveOptions {
+        tsconfig: Some(TsconfigDiscovery::Auto),
         condition_names,
         extensions: vec![
             ".js".into(),
@@ -238,8 +273,9 @@ pub fn resolve_specifier(
     };
 
     let resolver = ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), options);
-    match resolver.resolve(dir, cleaned) {
+    match resolver.resolve_file(from_file.path(db), cleaned) {
         Ok(resolution) => ResolutionResult::LocalFile(normalize_path(resolution.path())),
+        Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),
         Err(_) => ResolutionResult::Unresolved,
     }
 }

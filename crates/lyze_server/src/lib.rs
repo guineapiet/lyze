@@ -12,7 +12,7 @@ use gen_lsp_types::{
     DefinitionParams, DefinitionResponse, DiagnosticOptions, DiagnosticProvider,
     DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentDiagnosticParams,
-    DocumentDiagnosticReport, DocumentSymbolParams, DocumentSymbolResponse,
+    DocumentDiagnosticReport, DocumentSymbolParams, DocumentSymbolResponse, FileChangeType,
     FullDocumentDiagnosticReport, Hover, HoverParams, Id, InitializeParams, InlayHintParams,
     MarkupContent, MarkupKind, PositionEncodingKind, PublishDiagnosticsParams, ReferenceParams,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport, Save,
@@ -398,6 +398,8 @@ fn handle_notification(connection: &Connection, state: &mut ServerState, notif: 
                     Arc::<str>::from(disk_text),
                     Durability::LOW,
                 );
+            } else if state.db.remove_file(&normalized) {
+                clear_published_diagnostics(connection, &uri);
             }
         }
         "textDocument/didSave" => {
@@ -440,12 +442,22 @@ fn handle_notification(connection: &Connection, state: &mut ServerState, notif: 
                 if state.open_files.contains(&normalized) {
                     continue;
                 }
-                if let Ok(disk_text) = std::fs::read_to_string(&normalized) {
-                    state.db.set_file_from_path(
-                        &normalized,
-                        Arc::<str>::from(disk_text),
-                        Durability::LOW,
-                    );
+                if change.kind == FileChangeType::Deleted {
+                    state.db.remove_file(&normalized);
+                    continue;
+                }
+                match std::fs::read_to_string(&normalized) {
+                    Ok(disk_text) => {
+                        state.db.set_file_from_path(
+                            &normalized,
+                            Arc::<str>::from(disk_text),
+                            Durability::LOW,
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        state.db.remove_file(&normalized);
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -469,6 +481,21 @@ fn handle_notification(connection: &Connection, state: &mut ServerState, notif: 
 
 fn is_in_node_modules(path: &Path) -> bool {
     path.components().any(|c| c.as_os_str() == "node_modules")
+}
+
+fn clear_published_diagnostics(connection: &Connection, uri: &Uri) {
+    let params = PublishDiagnosticsParams {
+        uri: uri.clone(),
+        version: None,
+        diagnostics: Vec::new(),
+    };
+    if let Ok(value) = serde_json::to_value(params) {
+        let notif = Notification {
+            method: "textDocument/publishDiagnostics".to_string(),
+            params: value,
+        };
+        let _ = connection.sender.send(Message::Notification(notif));
+    }
 }
 
 fn publish_diagnostics(connection: &Connection, state: &ServerState, file: SourceFile, uri: &Uri) {

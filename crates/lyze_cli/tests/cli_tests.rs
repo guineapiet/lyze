@@ -475,3 +475,65 @@ fn check_sarif_output_for_js_and_html() {
         11
     );
 }
+
+#[test]
+fn check_directory_skips_non_utf8_binary_js_and_continues() {
+    let dir = TempDir::new("binary_js");
+    fs::write(dir.path().join("bin.js"), [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+    dir.write("bad.js", "const a = ;\n");
+
+    let output = run_lyze(&["check", "--format=json", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("skipping non-UTF-8 file"), "{stderr}");
+    assert!(stderr.contains("bin.js"), "{stderr}");
+
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("stdout should be valid JSON");
+    let items = parsed.as_array().expect("JSON output must be an array");
+    assert!(
+        items
+            .iter()
+            .any(|d| d["path"].as_str().is_some_and(|p| p.ends_with("bad.js"))),
+        "expected bad.js diagnostic in {parsed}"
+    );
+}
+
+#[test]
+fn check_explicit_non_utf8_file_exits_two() {
+    let dir = TempDir::new("explicit_binary_js");
+    let bin = dir.path().join("bin.js");
+    fs::write(&bin, [0xffu8, 0xfe, 0x00, 0x01]).unwrap();
+
+    let output = run_lyze(&["check", bin.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn check_json_and_sarif_use_utf16_columns_for_emoji() {
+    let dir = TempDir::new("utf16_cols");
+    let src = "const a = \"😀😀😀\"; const b = ;\n";
+    let file = dir.write("emoji.js", src);
+    let utf16_col = src[..src.rfind(';').unwrap()].encode_utf16().count() as u64 + 1;
+    let utf8_col = src.rfind(';').unwrap() as u64 + 1;
+    assert_ne!(utf16_col, utf8_col);
+
+    let json_out = run_lyze(&["check", "--format=json", file.to_str().unwrap()]);
+    assert_eq!(json_out.status.code(), Some(1));
+    let json_val: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let json_diag = &json_val.as_array().unwrap()[0];
+    assert_eq!(json_diag["line"], 1, "{json_diag}");
+    assert_eq!(json_diag["col"], utf16_col, "{json_diag}");
+
+    let sarif_out = run_lyze(&["check", "--format=sarif", file.to_str().unwrap()]);
+    assert_eq!(sarif_out.status.code(), Some(1));
+    let sarif_val: serde_json::Value = serde_json::from_slice(&sarif_out.stdout).unwrap();
+    let region = &sarif_val["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"];
+    assert_eq!(region["startLine"], 1, "{region}");
+    assert_eq!(region["startColumn"], utf16_col, "{region}");
+}

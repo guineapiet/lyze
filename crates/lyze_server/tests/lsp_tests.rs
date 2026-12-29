@@ -693,3 +693,98 @@ fn cli_lsp_diagnostic_parity_js_and_html() {
 
     h.shutdown();
 }
+
+#[test]
+fn did_close_unsaved_file_removes_from_db_and_clears_diagnostics() {
+    let dir = TempDir::new("close_unsaved");
+    let unsaved_path = dir.path().join("unsaved.js");
+    let unsaved_uri = uri(&unsaved_path);
+
+    let (mut h, _) = LspHarness::start(dir.path(), pull_caps());
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": unsaved_uri,
+                "languageId": "javascript",
+                "version": 1,
+                "text": "const broken = ;\n"
+            }
+        }),
+    );
+
+    let diag_open = h.request(
+        "textDocument/diagnostic",
+        json!({ "textDocument": { "uri": unsaved_uri } }),
+    );
+    assert!(
+        !diag_open["items"].as_array().unwrap().is_empty(),
+        "expected diagnostic while unsaved file is open: {diag_open}"
+    );
+
+    h.notify(
+        "textDocument/didClose",
+        json!({
+            "textDocument": { "uri": unsaved_uri }
+        }),
+    );
+
+    let cleared = h.recv_notification("textDocument/publishDiagnostics");
+    assert_eq!(cleared.params["uri"], unsaved_uri);
+    assert!(
+        cleared.params["diagnostics"].as_array().unwrap().is_empty(),
+        "expected empty diagnostics after closing unsaved file: {}",
+        cleared.params
+    );
+
+    let diag_closed = h.request(
+        "textDocument/diagnostic",
+        json!({ "textDocument": { "uri": unsaved_uri } }),
+    );
+    assert!(
+        diag_closed["items"].as_array().unwrap().is_empty(),
+        "expected no stale diagnostics after closing unsaved file: {diag_closed}"
+    );
+
+    h.shutdown();
+}
+
+#[test]
+fn did_change_watched_files_deletion_removes_file() {
+    let dir = TempDir::new("watched_delete");
+    let file_path = dir.write("gone.js", "const broken = ;\n");
+    let file_uri = uri(&file_path);
+
+    let (mut h, _) = LspHarness::start(dir.path(), pull_caps());
+
+    let diag_before = h.request(
+        "textDocument/diagnostic",
+        json!({ "textDocument": { "uri": file_uri } }),
+    );
+    assert!(
+        !diag_before["items"].as_array().unwrap().is_empty(),
+        "expected diagnostic before deletion: {diag_before}"
+    );
+
+    fs::remove_file(&file_path).unwrap();
+    h.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({
+            "changes": [{
+                "uri": file_uri,
+                "type": 3
+            }]
+        }),
+    );
+
+    let diag_after = h.request(
+        "textDocument/diagnostic",
+        json!({ "textDocument": { "uri": file_uri } }),
+    );
+    assert!(
+        diag_after["items"].as_array().unwrap().is_empty(),
+        "expected empty diagnostics after watched file deletion: {diag_after}"
+    );
+
+    h.shutdown();
+}

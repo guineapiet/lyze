@@ -185,6 +185,22 @@ impl RootDatabase {
         Db::file_for_path(self, path)
     }
 
+    pub fn remove_file(&mut self, path: &Path) -> bool {
+        let normalized = normalize_path(path);
+        let removed = self
+            .files
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&normalized);
+        let Some(file) = removed else {
+            return false;
+        };
+        file.set_text(self)
+            .with_durability(Durability::LOW)
+            .to(Arc::from(""));
+        true
+    }
+
     pub fn all_files(&self) -> Vec<SourceFile> {
         Db::all_files(self)
     }

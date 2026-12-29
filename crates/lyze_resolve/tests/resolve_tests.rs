@@ -290,3 +290,50 @@ fn in_memory_oxc_resolver_handles_relative_extensionless_and_package_exports() {
         PathBuf::from("/proj/src/util.js")
     );
 }
+
+#[test]
+fn jsconfig_paths_auto_discovery_and_node_builtins() {
+    let mut db = RootDatabase::new();
+    db.set_workspace_root("/app");
+
+    db.set_virtual_file(
+        "/app/jsconfig.json",
+        r#"{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  }
+}"#,
+    );
+    let entry = db
+        .set_file_from_path("/app/src/main.js", "export {};", Durability::LOW)
+        .unwrap();
+    db.set_file_from_path(
+        "/app/src/utils/u.js",
+        "export const u = 1;",
+        Durability::LOW,
+    );
+
+    assert_eq!(
+        resolve_specifier(&db, entry, "@/utils/u.js", ResolveMode::Esm, None),
+        ResolutionResult::LocalFile(PathBuf::from("/app/src/utils/u.js"))
+    );
+    assert_eq!(
+        resolve_specifier(&db, entry, "node:fs", ResolveMode::Esm, None),
+        ResolutionResult::ExternalUrl("node:fs".into())
+    );
+    assert_eq!(
+        resolve_specifier(&db, entry, "fs", ResolveMode::Esm, None),
+        ResolutionResult::ExternalUrl("fs".into())
+    );
+    assert_eq!(
+        resolve_specifier(&db, entry, "fs/promises", ResolveMode::Esm, None),
+        ResolutionResult::ExternalUrl("fs/promises".into())
+    );
+    assert_eq!(
+        resolve_specifier(&db, entry, "unknown-bare-pkg", ResolveMode::Esm, None),
+        ResolutionResult::Unresolved
+    );
+}

@@ -131,6 +131,17 @@ pub(crate) fn diagnostics_result_id(diagnostics: &[IdeDiagnostic]) -> String {
         fnv1a(&mut hash, diag.message.as_bytes());
         fnv1a(&mut hash, &diag.span.start.to_le_bytes());
         fnv1a(&mut hash, &diag.span.end.to_le_bytes());
+        for label in &diag.labels {
+            fnv1a(&mut hash, &label.span.start.to_le_bytes());
+            fnv1a(&mut hash, &label.span.end.to_le_bytes());
+            match &label.message {
+                Some(msg) => {
+                    fnv1a(&mut hash, &[1]);
+                    fnv1a(&mut hash, msg.as_bytes());
+                }
+                None => fnv1a(&mut hash, &[0]),
+            }
+        }
     }
     format!("{hash:016x}")
 }

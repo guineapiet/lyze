@@ -85,6 +85,7 @@ enum OutputFormat {
 struct DiscoveredFile {
     path: PathBuf,
     kind: FileKind,
+    from_dir: bool,
 }
 
 #[derive(Debug)]
@@ -258,6 +259,13 @@ fn run_check(args: &CheckArgs) -> u8 {
     for entry in discovered {
         let text = match std::fs::read_to_string(&entry.path) {
             Ok(text) => Arc::<str>::from(text),
+            Err(err) if entry.from_dir && err.kind() == std::io::ErrorKind::InvalidData => {
+                eprintln!(
+                    "warning: skipping non-UTF-8 file '{}': {err}",
+                    entry.path.display()
+                );
+                continue;
+            }
             Err(err) => {
                 eprintln!("error: failed to read '{}': {err}", entry.path.display());
                 return EXIT_FATAL;
@@ -504,7 +512,7 @@ fn discover_files(paths: &[PathBuf]) -> Result<Vec<DiscoveredFile>, String> {
             let Some(kind) = FileKind::from_path(path) else {
                 return Err(format!("unsupported file extension: '{}'", path.display()));
             };
-            push_unique(path.clone(), kind, &mut seen, &mut files);
+            push_unique(path.clone(), kind, false, &mut seen, &mut files);
             continue;
         }
 
@@ -522,7 +530,7 @@ fn discover_files(paths: &[PathBuf]) -> Result<Vec<DiscoveredFile>, String> {
                 if let Some(kind) = FileKind::from_path(&entry_path)
                     && (kind.is_js_like() || kind.is_html())
                 {
-                    push_unique(entry_path, kind, &mut seen, &mut files);
+                    push_unique(entry_path, kind, true, &mut seen, &mut files);
                 }
             }
             continue;
@@ -538,12 +546,17 @@ fn discover_files(paths: &[PathBuf]) -> Result<Vec<DiscoveredFile>, String> {
 fn push_unique(
     path: PathBuf,
     kind: FileKind,
+    from_dir: bool,
     seen: &mut HashSet<PathBuf>,
     out: &mut Vec<DiscoveredFile>,
 ) {
     let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     if seen.insert(key) {
-        out.push(DiscoveredFile { path, kind });
+        out.push(DiscoveredFile {
+            path,
+            kind,
+            from_dir,
+        });
     }
 }
 
@@ -667,8 +680,8 @@ fn render_json(
             if items.len() >= limit {
                 break 'outer;
             }
-            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf8, &res.text);
-            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf8, &res.text);
+            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf16, &res.text);
+            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf16, &res.text);
             let severity = match diag.severity {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
@@ -719,8 +732,8 @@ fn render_sarif(
             if sarif_results.len() >= limit {
                 break 'outer;
             }
-            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf8, &res.text);
-            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf8, &res.text);
+            let start_pos = idx.line_col(diag.span.start, PositionEncoding::Utf16, &res.text);
+            let end_pos = idx.line_col(diag.span.end, PositionEncoding::Utf16, &res.text);
             let level = match diag.severity {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
