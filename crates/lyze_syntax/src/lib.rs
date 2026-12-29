@@ -3,6 +3,7 @@
 mod html;
 mod importmap;
 mod js;
+mod jsdoc;
 mod span;
 
 pub use html::{
@@ -14,4 +15,9 @@ pub use importmap::{
     ImportMapSourceMap, parse_importmap,
 };
 pub use js::{JsParseMode, parse_js_diagnostics, parse_js_with};
+pub use jsdoc::{
+    DtsExport, JsDocInfo, JsDocParam, ParsedJsDoc, TypeDefDecl, TypeExpr, TypeExprFnSig,
+    TypeExprParam, TypeExprProp, extract_all_typedefs, extract_leading_jsdoc, parse_jsdoc_block,
+    parse_type_expr,
+};
 pub use span::{DiagnosticLabel, SyntaxDiagnostic, TextSpan};

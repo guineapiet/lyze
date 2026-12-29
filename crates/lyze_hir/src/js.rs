@@ -69,11 +69,11 @@ fn lower_standalone_raw(db: &dyn Db, file: SourceFile) -> Arc<LoweredUnit> {
     let Some(mode) = unit_parse_mode(db, JsUnit::Standalone(file)) else {
         return Arc::new(LoweredUnit::default());
     };
-    let (hir, source_map, syntax_diagnostics) =
-        parse_js_with(file.text(db), mode, |program, diags| {
-            let (hir, source_map) = lower_program(program, mode, !diags.is_empty());
-            (hir, source_map, Arc::from(diags))
-        });
+    let source = file.text(db);
+    let (hir, source_map, syntax_diagnostics) = parse_js_with(source, mode, |program, diags| {
+        let (hir, source_map) = lower_program(program, source, mode, !diags.is_empty());
+        (hir, source_map, Arc::from(diags))
+    });
     Arc::new(LoweredUnit {
         hir: Arc::new(hir),
         source_map: Arc::new(source_map),
@@ -90,7 +90,7 @@ fn lower_embedded_raw(db: &dyn Db, host: SourceFile, script: ScriptId) -> Arc<Lo
         return Arc::new(LoweredUnit::default());
     };
     let (hir, source_map, syntax_diagnostics) = parse_js_with(body, mode, |program, diags| {
-        let (hir, source_map) = lower_program(program, mode, !diags.is_empty());
+        let (hir, source_map) = lower_program(program, body, mode, !diags.is_empty());
         (hir, source_map, Arc::from(diags))
     });
     Arc::new(LoweredUnit {

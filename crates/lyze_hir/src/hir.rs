@@ -1,4 +1,4 @@
-use lyze_syntax::TextSpan;
+use lyze_syntax::{DtsExport, JsDocInfo, TextSpan, TypeDefDecl};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScopeId(pub u32);
@@ -396,6 +396,9 @@ pub struct HirUnit {
     pub exprs: Vec<Expr>,
     pub stmts: Vec<Stmt>,
     pub root_stmts: Vec<StmtId>,
+    pub binding_jsdoc: Vec<(BindingId, JsDocInfo)>,
+    pub typedefs: Vec<TypeDefDecl>,
+    pub dts_exports: Vec<DtsExport>,
     pub unreachable_count: u32,
     pub has_syntax_errors: bool,
     pub is_module: bool,

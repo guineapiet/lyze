@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lyze_hir::{
     ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingId, BindingKind, ClassData, Expr, ExprId,
-    FunctionData, HirUnit, LogicalOp, ObjectProp, Pattern, Stmt, StmtId, UnaryOp,
+    FunctionData, HirUnit, JsDocInfo, LogicalOp, ObjectProp, Pattern, Stmt, StmtId, TypeExpr,
+    UnaryOp,
 };
 
 use crate::builtins::{Builtins, EnvKind, lookup_member_on_type, populate_builtins};
 use crate::ty::{ExportedTy, FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore, export_ty, import_ty};
+use crate::type_expr::eval_type_expr;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeDiagCode {
@@ -74,6 +76,7 @@ pub struct UnitInferenceResult {
     pub diagnostics: Vec<TypeDiagnostic>,
     pub total_expr_count: u32,
     pub dynamic_expr_count: u32,
+    pub unsupported_dts_count: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -175,11 +178,15 @@ struct InferCtx<'a> {
     class_ctors: HashMap<BindingId, TypeId>,
     diagnostics: Vec<TypeDiagnostic>,
     return_stack: Vec<Vec<TypeId>>,
+    return_expected_stack: Vec<Option<TypeId>>,
     this_stack: Vec<TypeId>,
     empty_obj_bindings: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
     empty_arr_bindings: HashMap<BindingId, Vec<TypeId>>,
     seeded_imports: HashSet<BindingId>,
     default_export_ty: Option<TypeId>,
+    typedefs: HashMap<Box<str>, TypeExpr>,
+    jsdoc_map: HashMap<BindingId, &'a JsDocInfo>,
+    unsupported_dts_count: u32,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -194,6 +201,17 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     let expr_len = hir.exprs.len();
     let bind_len = hir.bindings.len();
 
+    let typedefs: HashMap<Box<str>, TypeExpr> = hir
+        .typedefs
+        .iter()
+        .map(|td| (td.name.clone(), td.ty.clone()))
+        .collect();
+    let jsdoc_map: HashMap<BindingId, &JsDocInfo> = hir
+        .binding_jsdoc
+        .iter()
+        .map(|(b, info)| (*b, info))
+        .collect();
+
     let mut ctx = InferCtx {
         hir,
         options,
@@ -206,11 +224,15 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         class_ctors: HashMap::new(),
         diagnostics: Vec::new(),
         return_stack: Vec::new(),
+        return_expected_stack: Vec::new(),
         this_stack: Vec::new(),
         empty_obj_bindings: HashMap::new(),
         empty_arr_bindings: HashMap::new(),
         seeded_imports: HashSet::new(),
         default_export_ty: None,
+        typedefs,
+        jsdoc_map,
+        unsupported_dts_count: 0,
     };
 
     let init_ty = if options.strict {
@@ -272,6 +294,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         diagnostics: ctx.diagnostics,
         total_expr_count,
         dynamic_expr_count,
+        unsupported_dts_count: ctx.unsupported_dts_count,
     }
 }
 
@@ -531,19 +554,57 @@ impl<'a> InferCtx<'a> {
             Stmt::VarDecl { declarators, kind } => {
                 let is_const = kind == BindingKind::Const;
                 for decl in declarators {
+                    let jsdoc = match &decl.pattern {
+                        Pattern::Ident(b) => self.jsdoc_map.get(b).copied(),
+                        _ => None,
+                    };
+                    let annotated_ty = jsdoc
+                        .and_then(|j| j.type_ann.as_ref())
+                        .map(|expr| self.eval_type(expr));
+
                     let init_ty = if let Some(init_expr) = decl.init {
-                        let raw = self.infer_expr(init_expr, env, None);
-                        if is_const {
-                            if matches!(decl.pattern, Pattern::Ident(_)) {
-                                raw
+                        if let Some(j) = jsdoc
+                            && (!j.params.is_empty() || j.returns.is_some())
+                            && let Expr::Function(func) =
+                                self.hir.exprs[init_expr.0 as usize].clone()
+                        {
+                            let fn_ty = self.infer_function(&func, env, None, Some(j));
+                            self.expr_types[init_expr.0 as usize] = fn_ty;
+                            fn_ty
+                        } else {
+                            let raw = self.infer_expr(init_expr, env, None);
+                            if is_const {
+                                if matches!(decl.pattern, Pattern::Ident(_)) {
+                                    raw
+                                } else {
+                                    self.store.widen_union_literals(raw)
+                                }
                             } else {
                                 self.store.widen_union_literals(raw)
                             }
-                        } else {
-                            self.store.widen_union_literals(raw)
                         }
                     } else {
                         TypeStore::UNDEFINED
+                    };
+
+                    let final_ty = if let Some(expected_ty) = annotated_ty {
+                        if let Some(init_expr) = decl.init
+                            && !self.store.is_assignable(init_ty, expected_ty)
+                        {
+                            self.emit(
+                                TypeDiagCode::TypeMismatch,
+                                init_expr,
+                                format!(
+                                    "Type `{}` is not assignable to `{}`",
+                                    self.store.display(init_ty),
+                                    self.store.display(expected_ty)
+                                ),
+                                None,
+                            );
+                        }
+                        expected_ty
+                    } else {
+                        init_ty
                     };
 
                     if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
@@ -558,7 +619,7 @@ impl<'a> InferCtx<'a> {
                         }
                     }
 
-                    self.bind_pattern(&decl.pattern, init_ty, env, is_const);
+                    self.bind_pattern(&decl.pattern, final_ty, env, is_const);
                 }
             }
             Stmt::Block(stmts) => {
@@ -734,6 +795,21 @@ impl<'a> InferCtx<'a> {
                 } else {
                     TypeStore::VOID
                 };
+                if let Some(Some(expected)) = self.return_expected_stack.last().copied()
+                    && !self.store.is_assignable(ty, expected)
+                    && let Some(expr_id) = expr_opt
+                {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        expr_id,
+                        format!(
+                            "Type `{}` is not assignable to return type `{}`",
+                            self.store.display(ty),
+                            self.store.display(expected)
+                        ),
+                        None,
+                    );
+                }
                 if let Some(frame) = self.return_stack.last_mut() {
                     frame.push(ty);
                 }
@@ -769,7 +845,8 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Stmt::FunctionDecl(func) => {
-                let ty = self.infer_function(&func, env, None);
+                let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
+                let ty = self.infer_function(&func, env, None, jsdoc);
                 if let Some(b) = func.name {
                     self.set_binding_both(env, b, ty);
                 }
@@ -801,7 +878,8 @@ impl<'a> InferCtx<'a> {
                     let decl_stmt = self.hir.stmts[d.0 as usize].clone();
                     match decl_stmt {
                         Stmt::FunctionDecl(func) => {
-                            let ty = self.infer_function(&func, env, None);
+                            let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
+                            let ty = self.infer_function(&func, env, None, jsdoc);
                             if let Some(b) = func.name {
                                 self.set_binding_both(env, b, ty);
                             }
@@ -902,21 +980,48 @@ impl<'a> InferCtx<'a> {
         captured
     }
 
+    fn eval_type(&mut self, expr: &TypeExpr) -> TypeId {
+        eval_type_expr(
+            &mut self.store,
+            expr,
+            &self.typedefs,
+            &self.builtins,
+            0,
+            &mut self.unsupported_dts_count,
+        )
+    }
+
     fn infer_function(
         &mut self,
         func: &FunctionData,
         env: &FlowEnv,
         contextual_sig: Option<&FnSig>,
+        jsdoc: Option<&JsDocInfo>,
     ) -> TypeId {
         let mut fn_env = self.closure_env(env);
         let mut params = Vec::new();
         let mut rest_param = None;
 
         for (i, p) in func.params.iter().enumerate() {
-            let ctx_ty = contextual_sig
-                .and_then(|s| s.params.get(i).map(|cp| cp.ty))
+            let param_name = p
+                .binding
+                .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                .unwrap_or_else(|| "_".into());
+            let doc_param = jsdoc.and_then(|j| {
+                j.params
+                    .iter()
+                    .find(|dp| dp.name == param_name)
+                    .or_else(|| j.params.get(i))
+            });
+            let doc_ty = doc_param
+                .and_then(|dp| dp.ty.as_ref())
+                .map(|expr| self.eval_type(expr));
+
+            let ctx_ty = doc_ty
+                .or_else(|| contextual_sig.and_then(|s| s.params.get(i).map(|cp| cp.ty)))
                 .or_else(|| contextual_sig.and_then(|s| s.rest_param));
             let base_ty = ctx_ty.unwrap_or_else(|| self.unannotated_param_ty());
+            let is_optional = p.default.is_some() || doc_param.is_some_and(|dp| dp.optional);
             let param_ty = if let Some(def_expr) = p.default {
                 let def_ty = self.infer_expr(def_expr, &mut fn_env, None);
                 let widened = self.store.widen_union_literals(def_ty);
@@ -941,30 +1046,48 @@ impl<'a> InferCtx<'a> {
             if p.is_rest {
                 rest_param = Some(param_ty);
             } else {
-                let name = p
-                    .binding
-                    .map(|b| self.hir.bindings[b.0 as usize].name.clone())
-                    .unwrap_or_else(|| "_".into());
                 params.push(ParamTy {
-                    name,
+                    name: param_name,
                     ty: param_ty,
-                    optional: p.default.is_some(),
+                    optional: is_optional,
                 });
             }
         }
 
+        let expected_ret = jsdoc
+            .and_then(|j| j.returns.as_ref())
+            .map(|expr| self.eval_type(expr));
+
         self.return_stack.push(Vec::new());
+        self.return_expected_stack.push(expected_ret);
         if let Some(expr_body) = func.expr_body {
             let ty = self.infer_expr(expr_body, &mut fn_env, None);
+            if let Some(exp) = expected_ret
+                && !self.store.is_assignable(ty, exp)
+            {
+                self.emit(
+                    TypeDiagCode::TypeMismatch,
+                    expr_body,
+                    format!(
+                        "Type `{}` is not assignable to return type `{}`",
+                        self.store.display(ty),
+                        self.store.display(exp)
+                    ),
+                    None,
+                );
+            }
             if let Some(frame) = self.return_stack.last_mut() {
                 frame.push(ty);
             }
         } else {
             self.infer_stmt_list(&func.body, &mut fn_env);
         }
+        self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
 
-        let raw_ret = if returns.is_empty() {
+        let raw_ret = if let Some(exp) = expected_ret {
+            exp
+        } else if returns.is_empty() {
             TypeStore::VOID
         } else {
             let widened: Vec<TypeId> = returns
@@ -1126,11 +1249,11 @@ impl<'a> InferCtx<'a> {
 
         for method in &class.methods {
             if method.is_static {
-                let m_ty = self.infer_function(&method.func, env, None);
+                let m_ty = self.infer_function(&method.func, env, None, None);
                 static_props.insert(method.name.clone(), m_ty);
             } else {
                 self.this_stack.push(current_inst);
-                let m_ty = self.infer_function(&method.func, env, None);
+                let m_ty = self.infer_function(&method.func, env, None, None);
                 self.this_stack.pop();
                 instance_props.insert(method.name.clone(), m_ty);
             }
@@ -1344,7 +1467,7 @@ impl<'a> InferCtx<'a> {
                     Ty::Function(s) => Some(s.clone()),
                     _ => None,
                 });
-                self.infer_function(&func, env, ctx_sig.as_ref())
+                self.infer_function(&func, env, ctx_sig.as_ref(), None)
             }
             Expr::Class(class) => self.infer_class(&class, env),
             Expr::JsxElement => TypeStore::UNKNOWN,

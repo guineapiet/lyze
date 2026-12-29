@@ -1,16 +1,17 @@
 use std::collections::HashMap;
 
-use lyze_syntax::{JsParseMode, TextSpan};
+use lyze_syntax::{JsParseMode, TextSpan, extract_all_typedefs, extract_leading_jsdoc};
 use oxc_ast::ast::{
     Argument, ArrayAssignmentTargetElement, ArrayExpressionElement, ArrowFunctionBody,
     AssignmentOperator, AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty,
     BinaryOperator, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
-    ClassElement, Declaration, ExportDefaultDeclarationKind, ExportNamedDeclaration, Expression,
-    ForStatementInit, ForStatementLeft, FormalParameters, Function, ImportDeclarationSpecifier,
-    JSXAttributeItem, JSXAttributeValue, JSXChild, JSXElement, JSXElementName, JSXExpression,
-    JSXMemberExpressionObject, LogicalOperator, MemberExpression, MethodDefinitionKind,
-    ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget, Statement, StringLiteral,
-    TemplateLiteral, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+    ClassElement, Comment, Declaration, ExportDefaultDeclarationKind, ExportNamedDeclaration,
+    Expression, ForStatementInit, ForStatementLeft, FormalParameters, Function,
+    ImportDeclarationSpecifier, JSXAttributeItem, JSXAttributeValue, JSXChild, JSXElement,
+    JSXElementName, JSXExpression, JSXMemberExpressionObject, LogicalOperator, MemberExpression,
+    MethodDefinitionKind, ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget,
+    Statement, StringLiteral, TemplateLiteral, UnaryOperator, VariableDeclaration,
+    VariableDeclarationKind,
 };
 use oxc_span::GetSpan;
 
@@ -24,6 +25,7 @@ use crate::hir::{
 
 pub(crate) fn lower_program(
     program: &Program<'_>,
+    source: &str,
     mode: JsParseMode,
     has_syntax_errors: bool,
 ) -> (HirUnit, HirSourceMap) {
@@ -34,7 +36,20 @@ pub(crate) fn lower_program(
             .iter()
             .any(|d| d.directive.as_str() == "use strict");
 
-    let mut lowerer = Lowerer::new(is_module, has_syntax_errors, root_strict);
+    let mut lowerer = Lowerer::new(
+        is_module,
+        has_syntax_errors,
+        root_strict,
+        source,
+        &program.comments,
+    );
+    if mode == JsParseMode::Dts {
+        let (typedefs, dts_exports) = crate::dts::lower_dts_program(program);
+        lowerer.hir.typedefs = typedefs;
+        lowerer.hir.dts_exports = dts_exports;
+    } else {
+        lowerer.hir.typedefs = extract_all_typedefs(source, &program.comments);
+    }
     lowerer.hoist_stmt_list(&program.body, lowerer.root_scope, true);
     let root_stmts = lowerer.visit_stmt_list(&program.body);
     lowerer.hir.root_stmts = root_stmts;
@@ -190,7 +205,7 @@ fn property_key_static_name(key: &PropertyKey<'_>) -> Option<Box<str>> {
     }
 }
 
-struct Lowerer {
+struct Lowerer<'src> {
     hir: HirUnit,
     source_map: HirSourceMap,
     root_scope: ScopeId,
@@ -198,10 +213,18 @@ struct Lowerer {
     scope_bindings: Vec<HashMap<Box<str>, BindingId>>,
     predeclared: HashMap<(u32, u32), BindingId>,
     order: u32,
+    source: &'src str,
+    comments: &'src [Comment],
 }
 
-impl Lowerer {
-    fn new(is_module: bool, has_syntax_errors: bool, root_strict: bool) -> Self {
+impl<'src> Lowerer<'src> {
+    fn new(
+        is_module: bool,
+        has_syntax_errors: bool,
+        root_strict: bool,
+        source: &'src str,
+        comments: &'src [Comment],
+    ) -> Self {
         let root_scope = ScopeId(0);
         let hir = HirUnit {
             scopes: vec![ScopeData {
@@ -222,6 +245,22 @@ impl Lowerer {
             scope_bindings: vec![HashMap::new()],
             predeclared: HashMap::new(),
             order: 0,
+            source,
+            comments,
+        }
+    }
+
+    fn attach_jsdoc(&mut self, binding: BindingId, target_start: u32) {
+        if let Some(parsed) = extract_leading_jsdoc(self.source, self.comments, target_start) {
+            let info = parsed.info;
+            if info.summary.is_some()
+                || info.type_ann.is_some()
+                || !info.params.is_empty()
+                || info.returns.is_some()
+                || info.deprecated.is_some()
+            {
+                self.hir.binding_jsdoc.push((binding, info));
+            }
         }
     }
 
@@ -881,13 +920,23 @@ impl Lowerer {
                 Stmt::Block(stmts)
             }
             Statement::VariableDeclaration(decl) => {
-                let (declarators, kind) = self.visit_var_decl(decl);
+                let (declarators, kind) = self.visit_var_decl(decl, Some(decl.span.start));
                 Stmt::VarDecl { declarators, kind }
             }
             Statement::FunctionDeclaration(func) => {
-                Stmt::FunctionDecl(self.visit_function(func, false))
+                let data = self.visit_function(func, false);
+                if let Some(b) = data.name {
+                    self.attach_jsdoc(b, func.span.start);
+                }
+                Stmt::FunctionDecl(data)
             }
-            Statement::ClassDeclaration(class) => Stmt::ClassDecl(self.visit_class(class, false)),
+            Statement::ClassDeclaration(class) => {
+                let data = self.visit_class(class, false);
+                if let Some(b) = data.name {
+                    self.attach_jsdoc(b, class.span.start);
+                }
+                Stmt::ClassDecl(data)
+            }
             Statement::ExpressionStatement(expr_stmt) => {
                 let expr = self.visit_expr(&expr_stmt.expression);
                 Stmt::Expr(expr)
@@ -975,7 +1024,7 @@ impl Lowerer {
                         let fn_scope = self.scope_data(scope).fn_scope;
                         self.hoist_var_decl(decl, scope, fn_scope);
                         let init_span = TextSpan::from(decl.span);
-                        let (declarators, kind) = self.visit_var_decl(decl);
+                        let (declarators, kind) = self.visit_var_decl(decl, None);
                         Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, init_span))
                     } else {
                         None
@@ -984,7 +1033,7 @@ impl Lowerer {
                     match init {
                         ForStatementInit::VariableDeclaration(decl) => {
                             let init_span = TextSpan::from(decl.span);
-                            let (declarators, kind) = self.visit_var_decl(decl);
+                            let (declarators, kind) = self.visit_var_decl(decl, None);
                             Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, init_span))
                         }
                         _ => init.as_expression().map(|expr| {
@@ -1125,7 +1174,7 @@ impl Lowerer {
                 Stmt::ImportDecl { source, specifiers }
             }
             Statement::ExportDeclaration(export) => {
-                let decl = self.visit_export_declaration(&export.declaration);
+                let decl = self.visit_export_declaration(&export.declaration, export.span.start);
                 Stmt::ExportNamed {
                     source: None,
                     specifiers: Vec::new(),
@@ -1154,6 +1203,9 @@ impl Lowerer {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
                     let decl_span = TextSpan::from(func.span);
                     let data = self.visit_function(func, false);
+                    if let Some(b) = data.name {
+                        self.attach_jsdoc(b, export.span.start);
+                    }
                     let decl_id = self.alloc_stmt(Stmt::FunctionDecl(data), decl_span);
                     Stmt::ExportDefault {
                         expr: None,
@@ -1163,6 +1215,9 @@ impl Lowerer {
                 ExportDefaultDeclarationKind::ClassDeclaration(class) => {
                     let decl_span = TextSpan::from(class.span);
                     let data = self.visit_class(class, false);
+                    if let Some(b) = data.name {
+                        self.attach_jsdoc(b, export.span.start);
+                    }
                     let decl_id = self.alloc_stmt(Stmt::ClassDecl(data), decl_span);
                     Stmt::ExportDefault {
                         expr: None,
@@ -1198,7 +1253,7 @@ impl Lowerer {
                     .declarations
                     .first()
                     .and_then(|d| self.first_binding_in_pattern(&d.id));
-                self.visit_var_decl(decl);
+                self.visit_var_decl(decl, None);
                 first
             }
             _ => {
@@ -1217,33 +1272,50 @@ impl Lowerer {
     fn visit_var_decl(
         &mut self,
         decl: &VariableDeclaration<'_>,
+        jsdoc_anchor: Option<u32>,
     ) -> (Vec<VarDeclarator>, BindingKind) {
         let kind = binding_kind_from_var_decl(decl.kind);
         let mut declarators = Vec::with_capacity(decl.declarations.len());
-        for declarator in &decl.declarations {
+        for (idx, declarator) in decl.declarations.iter().enumerate() {
             let init = declarator.init.as_ref().map(|i| self.visit_expr(i));
             let pattern = self.lower_pattern_with_defaults(&declarator.id);
             self.finish_pattern_init(&declarator.id, declarator.init.is_some());
+            if idx == 0
+                && let Some(anchor) = jsdoc_anchor
+                && let Pattern::Ident(b) = pattern
+            {
+                self.attach_jsdoc(b, anchor);
+            }
             declarators.push(VarDeclarator { pattern, init });
         }
         (declarators, kind)
     }
 
-    fn visit_export_declaration(&mut self, decl: &Declaration<'_>) -> Option<StmtId> {
+    fn visit_export_declaration(
+        &mut self,
+        decl: &Declaration<'_>,
+        export_start: u32,
+    ) -> Option<StmtId> {
         match decl {
             Declaration::VariableDeclaration(var_decl) => {
                 let span = TextSpan::from(var_decl.span);
-                let (declarators, kind) = self.visit_var_decl(var_decl);
+                let (declarators, kind) = self.visit_var_decl(var_decl, Some(export_start));
                 Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, span))
             }
             Declaration::FunctionDeclaration(func) => {
                 let span = TextSpan::from(func.span);
                 let data = self.visit_function(func, false);
+                if let Some(b) = data.name {
+                    self.attach_jsdoc(b, export_start);
+                }
                 Some(self.alloc_stmt(Stmt::FunctionDecl(data), span))
             }
             Declaration::ClassDeclaration(class) => {
                 let span = TextSpan::from(class.span);
                 let data = self.visit_class(class, false);
+                if let Some(b) = data.name {
+                    self.attach_jsdoc(b, export_start);
+                }
                 Some(self.alloc_stmt(Stmt::ClassDecl(data), span))
             }
             _ => None,

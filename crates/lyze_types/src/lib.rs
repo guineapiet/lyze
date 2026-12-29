@@ -1,6 +1,7 @@
 mod builtins;
 mod infer;
 mod ty;
+mod type_expr;
 
 pub use crate::builtins::{EnvKind, builtin_globals, list_properties};
 pub use crate::infer::{
@@ -10,6 +11,7 @@ pub use crate::ty::{
     DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy,
     FnSig, NominalId, ObjectTy, ParamTy, PropTy, Ty, TypeId, TypeStore, export_ty, import_ty,
 };
+pub use crate::type_expr::infer_dts_exports;
 
 #[cfg(test)]
 mod tests {

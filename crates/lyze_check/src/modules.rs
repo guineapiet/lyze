@@ -8,7 +8,8 @@ use lyze_hir::{
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
 use lyze_types::{
-    DynamicReason, EnvKind, ExportedObjectTy, ExportedPropTy, ExportedTy, InferOptions, infer_unit,
+    DynamicReason, EnvKind, ExportedObjectTy, ExportedPropTy, ExportedTy, InferOptions,
+    infer_dts_exports, infer_unit,
 };
 
 use crate::{Diagnostic, Severity, standalone_env_kind};
@@ -89,6 +90,57 @@ fn module_summary_cycle_fn<'db>(
     value
 }
 
+fn find_sibling_dts(db: &dyn Db, path: &std::path::Path) -> Option<SourceFile> {
+    let ext = path.extension()?.to_str()?;
+    let dts_ext = match ext.to_ascii_lowercase().as_str() {
+        "js" | "jsx" => "d.ts",
+        "mjs" => "d.mts",
+        "cjs" => "d.cts",
+        _ => return None,
+    };
+    let candidate = path.with_extension(dts_ext);
+    db.file_for_path(&candidate)
+}
+
+fn resolve_module_target(
+    db: &dyn Db,
+    from_file: SourceFile,
+    source: &str,
+    html_host: Option<SourceFile>,
+) -> ResolutionResult {
+    let res = resolve_specifier(db, from_file, source, ResolveMode::Types, html_host);
+    if matches!(res, ResolutionResult::LocalFile(_)) {
+        return res;
+    }
+    let esm = resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host);
+    if matches!(esm, ResolutionResult::LocalFile(_)) {
+        return esm;
+    }
+    if let Some(stem) = source
+        .strip_suffix(".js")
+        .or_else(|| source.strip_suffix(".jsx"))
+        .or_else(|| source.strip_suffix(".mjs"))
+        .or_else(|| source.strip_suffix(".cjs"))
+    {
+        for ext in [".d.ts", ".d.mts", ".d.cts"] {
+            let candidate = format!("{stem}{ext}");
+            let dts_res =
+                resolve_specifier(db, from_file, &candidate, ResolveMode::Types, html_host);
+            if matches!(dts_res, ResolutionResult::LocalFile(_)) {
+                return dts_res;
+            }
+        }
+    }
+    esm
+}
+
+fn target_file_preferring_dts(db: &dyn Db, path: &std::path::Path) -> Option<SourceFile> {
+    if let Some(dts) = find_sibling_dts(db, path) {
+        return Some(dts);
+    }
+    db.file_for_path(path)
+}
+
 #[salsa::tracked(
     cycle_fn = module_summary_cycle_fn,
     cycle_initial = module_summary_cycle_initial
@@ -100,6 +152,11 @@ pub fn module_summary<'db>(
 ) -> Arc<ModuleSummary> {
     let unit = JsUnit::Standalone(file);
     let hir = unit_hir(db, unit);
+    if file.kind(db) == FileKind::Dts {
+        let mut exports = infer_dts_exports(&hir);
+        exports.sort_by(|a, b| a.0.cmp(&b.0));
+        return Arc::new(ModuleSummary { exports });
+    }
     let html_host = html_host_of(db, host_ctx);
 
     let imported_types = resolve_unit_imports(db, file, &hir, None, 0, host_ctx, None);
@@ -127,9 +184,9 @@ pub fn module_summary<'db>(
                 source: Some(source),
                 specifiers,
                 ..
-            } => match resolve_specifier(db, file, source, ResolveMode::Esm, html_host) {
+            } => match resolve_module_target(db, file, source, html_host) {
                 ResolutionResult::LocalFile(path) => {
-                    if let Some(target) = db.file_for_path(&path) {
+                    if let Some(target) = target_file_preferring_dts(db, &path) {
                         let target_summary = module_summary(db, target, host_ctx);
                         for (local, exported, _) in specifiers {
                             let ty = lookup_export(&target_summary.exports, local)
@@ -161,9 +218,9 @@ pub fn module_summary<'db>(
                 }
             },
             Stmt::ExportAll { source, exported } => {
-                match resolve_specifier(db, file, source, ResolveMode::Esm, html_host) {
+                match resolve_module_target(db, file, source, html_host) {
                     ResolutionResult::LocalFile(path) => {
-                        if let Some(target) = db.file_for_path(&path) {
+                        if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
                             if let Some(ns_name) = exported {
                                 exports.insert(
@@ -261,14 +318,15 @@ pub(crate) fn resolve_unit_imports<'db>(
     for &stmt_id in &hir.root_stmts {
         match &hir.stmts[stmt_id.0 as usize] {
             Stmt::ImportDecl { source, specifiers } => {
-                let res = resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host);
+                let res = resolve_module_target(db, from_file, source, html_host);
                 match res {
                     ResolutionResult::LocalFile(path) => {
-                        if let Some(target) = db.file_for_path(&path) {
+                        if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
                             let check_exports = if diagnostics.is_some() {
                                 let target_hir = unit_hir(db, JsUnit::Standalone(target));
-                                !target_hir.has_syntax_errors && target_hir.is_module
+                                !target_hir.has_syntax_errors
+                                    && (target_hir.is_module || target.kind(db) == FileKind::Dts)
                             } else {
                                 false
                             };
@@ -343,14 +401,16 @@ pub(crate) fn resolve_unit_imports<'db>(
                 specifiers,
                 ..
             } => {
-                let res = resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host);
+                let res = resolve_module_target(db, from_file, source, html_host);
                 match res {
                     ResolutionResult::LocalFile(path) => {
-                        if let Some(target) = db.file_for_path(&path) {
+                        if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
                             if diagnostics.is_some() {
                                 let target_hir = unit_hir(db, JsUnit::Standalone(target));
-                                if !target_hir.has_syntax_errors && target_hir.is_module {
+                                if !target_hir.has_syntax_errors
+                                    && (target_hir.is_module || target.kind(db) == FileKind::Dts)
+                                {
                                     for (local, _, _) in specifiers {
                                         if lookup_export(&target_summary.exports, local).is_none()
                                             && let Some(diags) = diagnostics.as_deref_mut()

@@ -1,3 +1,4 @@
+mod dts;
 mod hir;
 mod html;
 mod js;
@@ -16,7 +17,8 @@ pub use crate::html::{
 };
 pub use crate::js::{unit_hir, unit_parse_mode, unit_source_map, unit_syntax_diagnostics};
 pub use lyze_syntax::{
-    BaseHref, DiagnosticLabel, HtmlSourceMap, HtmlStructure, ImportMapData, ImportMapDiagnostic,
-    ImportMapDiagnosticSeverity, ImportMapSourceMap, JsParseMode, ScriptDescriptor, ScriptKind,
-    ScriptSpans, SyntaxDiagnostic, TextSpan,
+    BaseHref, DiagnosticLabel, DtsExport, HtmlSourceMap, HtmlStructure, ImportMapData,
+    ImportMapDiagnostic, ImportMapDiagnosticSeverity, ImportMapSourceMap, JsDocInfo, JsDocParam,
+    JsParseMode, ScriptDescriptor, ScriptKind, ScriptSpans, SyntaxDiagnostic, TextSpan,
+    TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp,
 };
