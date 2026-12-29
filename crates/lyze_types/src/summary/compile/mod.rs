@@ -1,6 +1,6 @@
 mod slice;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use lyze_hir::{AssignTarget, BinaryOp, BindingId, Expr, ExprId, FunctionData, LogicalOp, UnaryOp};
 
@@ -9,7 +9,7 @@ use crate::ty::{ExportedTy, TypeId, TypeStore};
 
 use super::ir::{
     BddArena, CallbackTemporal, ErrShape, EscapeKind, ExportedFnSummary, GuardAtom, GuardId,
-    GuardedThrow, MAX_SYM_NODES, ParamContract, ParamMutation, SymBinOp, SymId, SymNode,
+    GuardedThrow, HeapDelta, MAX_SYM_NODES, ParamContract, ParamMutation, SymBinOp, SymId, SymNode,
     SymUnaryOp, ThrowKind,
 };
 
@@ -29,7 +29,9 @@ pub(super) struct SummaryCompiler<'a> {
     bdd: BddArena,
     param_bindings: HashMap<BindingId, u16>,
     local_syms: HashMap<BindingId, SymId>,
-    returns: Vec<(GuardId, SymId)>,
+    this_field_syms: BTreeMap<Box<str>, SymId>,
+    this_field_deltas: HeapDelta,
+    returns: Vec<(GuardId, SymId, HeapDelta)>,
     can_return: GuardId,
     throws: Vec<GuardedThrow>,
     throw_messages: Vec<(Box<str>, Box<str>)>,
@@ -71,6 +73,8 @@ impl<'a> SummaryCompiler<'a> {
             bdd: BddArena::new(),
             param_bindings,
             local_syms,
+            this_field_syms: BTreeMap::new(),
+            this_field_deltas: Vec::new(),
             returns: Vec::new(),
             can_return: GuardId::FALSE,
             throws: Vec::new(),
@@ -166,6 +170,11 @@ impl<'a> SummaryCompiler<'a> {
                     && &*self.hir.references[ref_id.0 as usize].name == "console"
                 {
                     return self.intern_const(ExportedTy::Undefined);
+                }
+                if matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                    && let Some(&sym) = self.this_field_syms.get(&prop)
+                {
+                    return sym;
                 }
                 let base = self.compile_expr(object, path_guard);
                 if let Some(pidx) = self.sym_param_index(base) {
@@ -341,7 +350,7 @@ impl<'a> SummaryCompiler<'a> {
                 self.intern_const(ExportedTy::Unknown)
             }
             Expr::Assign {
-                target: AssignTarget::Member { object, .. },
+                target: AssignTarget::Member { object, prop },
                 value,
                 ..
             } => {
@@ -352,7 +361,20 @@ impl<'a> SummaryCompiler<'a> {
                         other => other,
                     };
                 }
-                self.compile_expr(value, path_guard)
+                let val = self.compile_expr(value, path_guard);
+                if matches!(self.hir.exprs[object.0 as usize], Expr::This) {
+                    self.this_field_syms.insert(prop.clone(), val);
+                    if let Some(SymNode::Const(exp_ty)) = self.nodes.get(val.0 as usize).cloned() {
+                        if let Some(slot) =
+                            self.this_field_deltas.iter_mut().find(|(k, _)| k == &prop)
+                        {
+                            slot.1 = exp_ty;
+                        } else if self.this_field_deltas.len() < 8 {
+                            self.this_field_deltas.push((prop, exp_ty));
+                        }
+                    }
+                }
+                val
             }
             Expr::Assign {
                 target:
@@ -543,10 +565,16 @@ pub fn compile_fn_summary(
         if let Some(pidx) = compiler.sym_param_index(sym) {
             compiler.contracts[pidx].escape = EscapeKind::ReturnAlias;
         }
-        compiler.returns.push((GuardId::TRUE, sym));
+        compiler.returns.push((GuardId::TRUE, sym, Vec::new()));
         compiler.can_return = GuardId::TRUE;
     } else {
-        let _ = compiler.compile_stmt_list(&func.body, GuardId::TRUE);
+        let fallthrough = compiler.compile_stmt_list(&func.body, GuardId::TRUE);
+        if !compiler.bdd.is_false(fallthrough) {
+            let void_sym = compiler.intern_const(ExportedTy::Void);
+            let deltas = compiler.this_field_deltas.clone();
+            compiler.returns.push((fallthrough, void_sym, deltas));
+            compiler.can_return = compiler.bdd.or(compiler.can_return, fallthrough);
+        }
     }
     compiler.finish(jsdoc_throws)
 }

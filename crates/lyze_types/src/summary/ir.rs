@@ -1,6 +1,8 @@
 use crate::domain::{BigIntDomain, CmpMask, NumDomain, StrDomain};
 use crate::ty::ExportedTy;
 
+pub type HeapDelta = Vec<(Box<str>, ExportedTy)>;
+
 pub(crate) const MAX_SYM_NODES: usize = 64;
 pub(crate) const MAX_BDD_NODES: usize = 32;
 pub(crate) const MAX_INSTANTIATION_DEPTH: u8 = 6;
@@ -284,7 +286,7 @@ pub struct BddArena {
 pub struct ExportedFnSummary {
     pub nodes: Vec<SymNode>,
     pub bdd: BddArena,
-    pub returns: Vec<(GuardId, SymId)>,
+    pub returns: Vec<(GuardId, SymId, HeapDelta)>,
     pub can_return: GuardId,
     pub throws: Vec<GuardedThrow>,
     pub post_guard: GuardId,

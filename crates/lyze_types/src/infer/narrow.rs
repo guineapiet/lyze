@@ -222,12 +222,33 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Expr::Binary { op, left, right } => {
-                self.apply_binary_narrowing(op, left, right, truthy, env);
+                self.apply_binary_narrowing(expr_id, op, left, right, truthy, env);
             }
             Expr::Call { callee, args, .. } => {
+                self.apply_return_arm_delta_narrowing(expr_id, truthy, env);
                 if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
                     && let Some(&arg0) = args.first()
                 {
+                    if &*prop == "has"
+                        && truthy
+                        && let Some(alloc) = self.expr_alloc_id(object, env)
+                        && let Some(kw) = self.key_witness_from_expr(arg0, env)
+                        && let Some(crate::heap::HeapFact::Collection(cf)) = env.heap.get_mut(alloc)
+                    {
+                        cf.add_key(kw);
+                        return;
+                    }
+                    if &*prop == "hasOwn"
+                        && truthy
+                        && args.len() >= 2
+                        && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                        && &*self.hir.references[ref_id.0 as usize].name == "Object"
+                        && let Some(alloc) = self.expr_alloc_id(arg0, env)
+                        && let Some(kw) = self.key_witness_from_expr(args[1], env)
+                    {
+                        env.heap.record_has_key(alloc, kw);
+                        return;
+                    }
                     if &*prop == "isArray"
                         && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
                         && &*self.hir.references[ref_id.0 as usize].name == "Array"
@@ -360,6 +381,7 @@ impl<'a> InferCtx<'a> {
 
     fn apply_binary_narrowing(
         &mut self,
+        expr_id: ExprId,
         op: BinaryOp,
         left: ExprId,
         right: ExprId,
@@ -388,6 +410,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
+                self.record_upper_bound_from_condition(expr_id, truthy, env);
                 let raw_mask = match op {
                     BinaryOp::Lt => CmpMask::lt(),
                     BinaryOp::Lte => CmpMask::lte(),
@@ -847,7 +870,10 @@ impl<'a> InferCtx<'a> {
 
     fn set_target_type(&mut self, target: &NarrowTarget, ty: TypeId, env: &mut FlowEnv) {
         match target {
-            NarrowTarget::Binding(b) => env.narrow_binding(*b, ty),
+            NarrowTarget::Binding(b) => {
+                env.narrow_binding(*b, ty);
+                self.apply_tuple_correlation_narrowing(*b, ty, env);
+            }
             NarrowTarget::Member(b, prop) => env.narrow_member(*b, prop.clone(), ty),
         }
     }

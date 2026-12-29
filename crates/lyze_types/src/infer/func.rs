@@ -39,6 +39,32 @@ impl<'a> InferCtx<'a> {
         captured
     }
 
+    pub(super) fn infer_sync_callback(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+    ) -> TypeId {
+        self.infer_function_inner(func, env, contextual_sig, None, true, false)
+    }
+
+    pub(super) fn infer_deferred_callback(
+        &mut self,
+        expr_id: lyze_hir::ExprId,
+        func: &FunctionData,
+        env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+    ) -> TypeId {
+        let saved_suppress = self.suppress_diagnostics;
+        self.suppress_diagnostics = true;
+        let ty = self.infer_function_inner(func, env, contextual_sig, None, true, true);
+        self.suppress_diagnostics = saved_suppress;
+        if !saved_suppress && let Ty::Function(sig) = self.store.get(ty).clone() {
+            self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig);
+        }
+        ty
+    }
+
     pub(super) fn infer_function(
         &mut self,
         func: &FunctionData,
@@ -46,16 +72,7 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         jsdoc: Option<&JsDocInfo>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, jsdoc, false)
-    }
-
-    pub(super) fn infer_sync_callback(
-        &mut self,
-        func: &FunctionData,
-        env: &FlowEnv,
-        contextual_sig: Option<&FnSig>,
-    ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, None, true)
+        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false)
     }
 
     fn infer_function_inner(
@@ -65,6 +82,7 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         jsdoc: Option<&JsDocInfo>,
         is_sync: bool,
+        skip_temporal_drain: bool,
     ) -> TypeId {
         let fn_name = func
             .name
@@ -145,6 +163,8 @@ impl<'a> InferCtx<'a> {
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
         self.throws_stack.push((Vec::new(), false));
+        self.temporal_stack
+            .push(super::temporal::TemporalFrame::default());
         if let Some(expr_body) = func.expr_body {
             let ty = self.infer_expr(expr_body, &mut fn_env, None);
             if let Some(exp) = body_expected_ret
@@ -166,6 +186,11 @@ impl<'a> InferCtx<'a> {
             }
         } else {
             self.infer_stmt_list(&func.body, &mut fn_env);
+        }
+        if skip_temporal_drain {
+            let _ = self.temporal_stack.pop();
+        } else {
+            self.drain_temporal_frame();
         }
         let _ = self.throws_stack.pop();
         self.return_expected_stack.pop();
@@ -271,9 +296,13 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        let mut literal_init_fields: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
         for field in &class.fields {
             let field_ty = if let Some(init) = field.init {
                 let raw = self.infer_expr(init, env, None);
+                if !field.is_static && field.name.starts_with('#') {
+                    literal_init_fields.insert(field.name.clone(), raw);
+                }
                 self.store.widen_union_literals(raw)
             } else {
                 TypeStore::UNDEFINED
@@ -283,6 +312,11 @@ impl<'a> InferCtx<'a> {
             } else {
                 instance_props.insert(field.name.clone(), field_ty);
             }
+        }
+        if let Some(b) = class.name
+            && !literal_init_fields.is_empty()
+        {
+            self.class_init_fields.insert(b, literal_init_fields);
         }
 
         let seed_inst = self.store.build_object_from_map(

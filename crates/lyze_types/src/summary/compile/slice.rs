@@ -54,8 +54,14 @@ impl<'a> SummaryCompiler<'a> {
                 let else_in = self.bdd.and(path_guard, ncond);
 
                 let saved = self.local_syms.clone();
+                let saved_field_syms = self.this_field_syms.clone();
+                let saved_field_deltas = self.this_field_deltas.clone();
                 let then_out = self.compile_stmt(consequent, then_in);
                 let then_locals = std::mem::replace(&mut self.local_syms, saved);
+                let then_field_syms =
+                    std::mem::replace(&mut self.this_field_syms, saved_field_syms);
+                let then_field_deltas =
+                    std::mem::replace(&mut self.this_field_deltas, saved_field_deltas);
 
                 let else_out = if let Some(alt) = alternate {
                     self.compile_stmt(alt, else_in)
@@ -63,6 +69,8 @@ impl<'a> SummaryCompiler<'a> {
                     else_in
                 };
                 let else_locals = self.local_syms.clone();
+                let else_field_syms = self.this_field_syms.clone();
+                let else_field_deltas = self.this_field_deltas.clone();
 
                 let mut merged = HashMap::new();
                 for (b, &es) in &else_locals {
@@ -81,6 +89,33 @@ impl<'a> SummaryCompiler<'a> {
                     }
                 }
                 self.local_syms = merged;
+                if !self.bdd.is_false(then_out) && self.bdd.is_false(else_out) {
+                    self.this_field_syms = then_field_syms;
+                    self.this_field_deltas = then_field_deltas;
+                } else if self.bdd.is_false(then_out) && !self.bdd.is_false(else_out) {
+                    self.this_field_syms = else_field_syms;
+                    self.this_field_deltas = else_field_deltas;
+                } else {
+                    let mut merged_fields = BTreeMap::new();
+                    for (k, &vs) in &else_field_syms {
+                        if let Some(&ts) = then_field_syms.get(k) {
+                            if ts == vs {
+                                merged_fields.insert(k.clone(), vs);
+                            } else {
+                                let phi = self.intern_node(SymNode::Phi(vec![
+                                    (then_out, ts),
+                                    (else_out, vs),
+                                ]));
+                                merged_fields.insert(k.clone(), phi);
+                            }
+                        }
+                    }
+                    self.this_field_syms = merged_fields;
+                    self.this_field_deltas = then_field_deltas
+                        .into_iter()
+                        .filter(|d| else_field_deltas.contains(d))
+                        .collect();
+                }
                 self.bdd.or(then_out, else_out)
             }
             Stmt::Return(expr_opt) => {
@@ -92,7 +127,8 @@ impl<'a> SummaryCompiler<'a> {
                 if let Some(pidx) = self.sym_param_index(sym) {
                     self.contracts[pidx].escape = EscapeKind::ReturnAlias;
                 }
-                self.returns.push((path_guard, sym));
+                self.returns
+                    .push((path_guard, sym, self.this_field_deltas.clone()));
                 self.can_return = self.bdd.or(self.can_return, path_guard);
                 GuardId::FALSE
             }
@@ -296,7 +332,7 @@ impl<'a> SummaryCompiler<'a> {
         let mut when_true = GuardId::FALSE;
         let mut when_false = GuardId::FALSE;
         let returns = self.returns.clone();
-        for (g, s) in returns {
+        for (g, s, _) in returns {
             match self.nodes.get(s.0 as usize).cloned() {
                 Some(SymNode::Const(ExportedTy::BoolLiteral(true))) => {
                     when_true = self.bdd.or(when_true, g);
@@ -368,7 +404,7 @@ impl<'a> SummaryCompiler<'a> {
         let post_guard = self.can_return;
 
         let mut roots: Vec<GuardId> = vec![self.can_return, post_guard];
-        for &(g, _) in &self.returns {
+        for &(g, _, _) in &self.returns {
             roots.push(g);
         }
         for gt in &self.throws {
@@ -381,7 +417,7 @@ impl<'a> SummaryCompiler<'a> {
 
         let mut reachable: HashSet<SymId> = HashSet::new();
         let mut worklist: Vec<SymId> = Vec::new();
-        for &(_, s) in &self.returns {
+        for &(_, s, _) in &self.returns {
             if reachable.insert(s) {
                 worklist.push(s);
             }
@@ -500,7 +536,7 @@ impl<'a> SummaryCompiler<'a> {
         let returns = self
             .returns
             .into_iter()
-            .map(|(g, s)| (remap_g(g), remap_sym(s)))
+            .map(|(g, s, delta)| (remap_g(g), remap_sym(s), delta))
             .collect();
         let can_return = remap_g(self.can_return);
         let post_guard = remap_g(post_guard);

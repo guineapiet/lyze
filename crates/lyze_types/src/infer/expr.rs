@@ -91,6 +91,8 @@ impl<'a> InferCtx<'a> {
                 .unwrap_or(TypeStore::UNKNOWN),
             Expr::Array(items) => {
                 let mut elem_tys = Vec::new();
+                let mut has_spread = false;
+                let count = items.len();
                 for item in items {
                     match item {
                         ArrayItem::Expr(e) => {
@@ -98,6 +100,7 @@ impl<'a> InferCtx<'a> {
                             elem_tys.push(self.store.widen_union_literals(t));
                         }
                         ArrayItem::Spread(e) => {
+                            has_spread = true;
                             let t = self.infer_expr(e, env, None);
                             match self.store.get(t).clone() {
                                 Ty::Array(et) => elem_tys.push(et),
@@ -112,9 +115,22 @@ impl<'a> InferCtx<'a> {
                 } else {
                     self.store.union(elem_tys)
                 };
+                let fact = if has_spread {
+                    crate::heap::ArrayFact::unknown()
+                } else {
+                    crate::heap::ArrayFact::literal(count)
+                };
+                self.pending_expr_fact = Some((expr_id, crate::heap::HeapFact::Array(fact)));
                 self.store.array(elem)
             }
-            Expr::Object(props) => self.infer_object_literal(props, env),
+            Expr::Object(props) => {
+                let ty = self.infer_object_literal(props, env);
+                self.pending_expr_fact = Some((
+                    expr_id,
+                    crate::heap::HeapFact::Shape(crate::heap::ShapeFact::default()),
+                ));
+                ty
+            }
             Expr::Member {
                 object,
                 prop,
@@ -127,9 +143,15 @@ impl<'a> InferCtx<'a> {
             } => {
                 let obj_ty = self.infer_expr(object, env, None);
                 let idx_ty = self.infer_expr(index, env, None);
+                let in_bounds = self.is_array_index_proven_in_bounds(object, index, idx_ty, env);
                 if optional && self.store.is_nullable(obj_ty) {
                     let non_null = self.store.remove_nullish(obj_ty);
-                    let res = self.infer_index_access(non_null, idx_ty, index);
+                    let res = if in_bounds && let Ty::Array(elem) = self.store.get(non_null).clone()
+                    {
+                        elem
+                    } else {
+                        self.infer_index_access(non_null, idx_ty, index)
+                    };
                     self.store.union([res, TypeStore::UNDEFINED])
                 } else {
                     if !optional && self.is_strict_nullish_deref(obj_ty) {
@@ -148,7 +170,11 @@ impl<'a> InferCtx<'a> {
                     } else {
                         obj_ty
                     };
-                    self.infer_index_access(base, idx_ty, index)
+                    if in_bounds && let Ty::Array(elem) = self.store.get(base).clone() {
+                        elem
+                    } else {
+                        self.infer_index_access(base, idx_ty, index)
+                    }
                 }
             }
             Expr::Call {
@@ -157,7 +183,7 @@ impl<'a> InferCtx<'a> {
                 optional,
             } => self.infer_call(expr_id, callee, &args, optional, env),
             Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env),
-            Expr::Unary { op, arg } => self.infer_unary(op, arg, env),
+            Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
             Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
             Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
             Expr::Conditional {
@@ -174,7 +200,9 @@ impl<'a> InferCtx<'a> {
                 let e_ty = self.infer_expr(alternate, &mut else_env, contextual);
                 self.store.union([t_ty, e_ty])
             }
-            Expr::Assign { target, op, value } => self.infer_assign(target, op, value, env),
+            Expr::Assign { target, op, value } => {
+                self.infer_assign(expr_id, target, op, value, env)
+            }
             Expr::Update { target, is_inc } => {
                 let delta = if is_inc { 1.0 } else { -1.0 };
                 if let Some(b) = target {
@@ -292,11 +320,49 @@ impl<'a> InferCtx<'a> {
         self.store.object_full(props_vec, index_sig, None)
     }
 
-    fn infer_unary(&mut self, op: UnaryOp, arg: ExprId, env: &mut FlowEnv) -> TypeId {
+    fn infer_unary(
+        &mut self,
+        expr_id: ExprId,
+        op: UnaryOp,
+        arg: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
         let arg_ty = self.infer_expr(arg, env, None);
         match op {
             UnaryOp::Typeof => TypeStore::STRING,
-            UnaryOp::Not | UnaryOp::Delete => TypeStore::BOOLEAN,
+            UnaryOp::Not => TypeStore::BOOLEAN,
+            UnaryOp::Delete => {
+                match self.hir.exprs[arg.0 as usize].clone() {
+                    Expr::Member { object, prop, .. } => {
+                        if !self.check_frozen_mutation(
+                            expr_id,
+                            object,
+                            &format!("delete property `{prop}`"),
+                            env,
+                        ) && let Some(alloc) = self.expr_alloc_id(object, env)
+                        {
+                            if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc)
+                            {
+                                sf.delete_prop(&prop);
+                            }
+                            env.heap.bump_rev(alloc);
+                        }
+                    }
+                    Expr::Index { object, .. } => {
+                        if !self.check_frozen_mutation(expr_id, object, "delete element", env)
+                            && let Some(alloc) = self.expr_alloc_id(object, env)
+                        {
+                            if let Some(crate::heap::HeapFact::Array(af)) = env.heap.get_mut(alloc)
+                            {
+                                af.dense = false;
+                            }
+                            env.heap.bump_rev(alloc);
+                        }
+                    }
+                    _ => {}
+                }
+                TypeStore::BOOLEAN
+            }
             UnaryOp::Neg => {
                 if let Some(nd) = self.store.as_num_domain(arg_ty) {
                     self.store.refined_number(nd.neg())
@@ -673,6 +739,7 @@ impl<'a> InferCtx<'a> {
 
     fn infer_assign(
         &mut self,
+        expr_id: ExprId,
         target: AssignTarget,
         op: AssignOp,
         value: ExprId,
@@ -693,6 +760,16 @@ impl<'a> InferCtx<'a> {
                     };
                     self.assign_binding_both(env, b, result_ty);
                     if matches!(op, AssignOp::Assign) {
+                        if let Some((pid, fact)) = self.pending_expr_fact.take()
+                            && pid == value
+                        {
+                            let alloc = env.heap.alloc(fact);
+                            env.heap.set_binding_alloc(b, Some(alloc));
+                        } else if let Some(src_alloc) = self.expr_alloc_id(value, env) {
+                            env.heap.set_binding_alloc(b, Some(src_alloc));
+                        } else {
+                            env.heap.set_binding_alloc(b, None);
+                        }
                         self.capture_predicate_alias(b, value, env);
                     }
                     return result_ty;
@@ -700,9 +777,23 @@ impl<'a> InferCtx<'a> {
                 val_ty
             }
             AssignTarget::Member { object, prop } => {
+                if self.check_frozen_mutation(
+                    expr_id,
+                    object,
+                    &format!("assign property `{prop}`"),
+                    env,
+                ) {
+                    return TypeStore::NEVER;
+                }
                 if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                     && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
                 {
+                    if let Some(alloc) = env.heap.binding_alloc(b) {
+                        if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc) {
+                            sf.set_prop(prop.clone(), widened);
+                        }
+                        env.heap.bump_rev(alloc);
+                    }
                     if let Some(map) = self.empty_obj_bindings.get_mut(&b) {
                         map.entry(prop.clone())
                             .and_modify(|old| {
@@ -729,8 +820,14 @@ impl<'a> InferCtx<'a> {
                 val_ty
             }
             AssignTarget::Index { object, index } => {
+                if self.check_frozen_mutation(expr_id, object, "assign index", env) {
+                    return TypeStore::NEVER;
+                }
                 let _ = self.infer_expr(object, env, None);
                 let _ = self.infer_expr(index, env, None);
+                if let Some(alloc) = self.expr_alloc_id(object, env) {
+                    env.heap.bump_rev(alloc);
+                }
                 val_ty
             }
             AssignTarget::Other => val_ty,

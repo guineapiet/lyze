@@ -1,5 +1,6 @@
 mod builtins;
 mod domain;
+mod heap;
 mod infer;
 mod summary;
 mod ty;
@@ -11,15 +12,19 @@ pub use crate::domain::{
     CHAR_IDENT_EXTRA, CHAR_LOWER, CHAR_NON_ASCII, CHAR_UPPER, CmpMask, Interval, NanState,
     NumDomain, StrDomain, SymbolDomain, ZeroSign,
 };
+pub use crate::heap::{
+    AllocId, ArrayFact, CollectionFact, HasKeyWitness, HeapFact, HeapOverlay, InstanceTypestate,
+    KeyLit, KeyWitness, MutabilityTier, ReduceThrow, ShapeFact, TupleCorrelation, UpperBoundEdge,
+};
 pub use crate::infer::{
     InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
 };
 pub use crate::summary::{
     BddArena, BddNode, CallEvalResult, CallThrowInfo, CallbackTemporal, CompiledSummary, ErrShape,
-    EscapeKind, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, ParamContract, ParamMutation,
-    SymBinOp, SymId, SymNode, SymUnaryOp, ThrowKind, ThrowState, Truth3, compile_fn_summary,
-    eval_fn_summary, eval_guard, eval_inline_add_throw, eval_inline_bigint_op_throw,
-    eval_inline_template_throw,
+    EscapeKind, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, HeapDelta, ParamContract,
+    ParamMutation, SymBinOp, SymId, SymNode, SymUnaryOp, ThrowKind, ThrowState, Truth3,
+    compile_fn_summary, eval_fn_summary, eval_fn_summary_with_this, eval_guard,
+    eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw,
 };
 pub use crate::ty::{
     DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy,
@@ -705,5 +710,186 @@ mod tests {
         let caught_disp = binding_display(&hir_try, &res_try, "caught");
         assert!(caught_disp.contains("RangeError"), "got {caught_disp}");
         assert!(caught_disp.contains("TypeError"), "got {caught_disp}");
+    }
+
+    #[test]
+    fn slice4_temporal_closures_and_loop_cells() {
+        let (_, res_prior) = infer_js(
+            "let db = null;\ndb = { close() {} };\nwindow.addEventListener('unload', () => db.close());\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_prior.diagnostics.is_empty(),
+            "prior null write should not trigger nullable-access: {:?}",
+            res_prior.diagnostics
+        );
+
+        let (_, res_post) = infer_js(
+            "let tok = 'ok';\nsetTimeout(() => tok.trim(), 0);\ntok = null;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_post), vec![TypeDiagCode::NullableAccess]);
+
+        let (_, res_let_loop) = infer_js(
+            "const items = ['a', 'b', 'c'];\nfor (let i = 0; i < items.length; i++) {\n  setTimeout(() => items[i].trim(), 0);\n}\n",
+            InferOptions {
+                strict: true,
+                ..InferOptions::default()
+            },
+        );
+        assert!(
+            res_let_loop.diagnostics.is_empty(),
+            "for-let per-iteration cell should keep items[i] in-bounds: {:?}",
+            res_let_loop.diagnostics
+        );
+
+        let (_, res_var_loop) = infer_js(
+            "const items = ['a', 'b', 'c'];\nfor (var i = 0; i < items.length; i++) {\n  setTimeout(() => items[i].trim(), 0);\n}\n",
+            InferOptions {
+                strict: true,
+                ..InferOptions::default()
+            },
+        );
+        assert_eq!(
+            diag_codes(&res_var_loop),
+            vec![TypeDiagCode::NullableAccess],
+            "for-var shared cell should widen i and catch possibly undefined items[i]"
+        );
+    }
+
+    #[test]
+    fn slice4_array_facts_bounds_reduce_split_and_alias_invalidation() {
+        let strict = InferOptions {
+            strict: true,
+            ..InferOptions::default()
+        };
+
+        let (hir_loop, res_loop) = infer_js(
+            "const arr = ['a', 'b'];\nfor (let i = 0; i < arr.length; i++) {\n  const item = arr[i];\n}\n",
+            strict.clone(),
+        );
+        assert_eq!(binding_display(&hir_loop, &res_loop, "item"), "string");
+
+        let (hir_float, res_float) = infer_js(
+            "const arr = ['a', 'b'];\nconst item = arr[Math.random() * arr.length];\n",
+            strict.clone(),
+        );
+        assert_eq!(
+            binding_display(&hir_float, &res_float, "item"),
+            "string | undefined"
+        );
+
+        let (hir_alias, res_alias) = infer_js(
+            "const arr = ['a', 'b'];\nconst alias = arr;\nalias.pop();\nconst afterPop = arr[1];\n",
+            strict.clone(),
+        );
+        assert_eq!(
+            binding_display(&hir_alias, &res_alias, "afterPop"),
+            "string | undefined"
+        );
+
+        let (_, res_empty_reduce) = infer_js(
+            "const empty = [];\nempty.reduce((a, b) => a + b);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            diag_codes(&res_empty_reduce),
+            vec![TypeDiagCode::AlwaysThrows]
+        );
+
+        let (_, res_one_reduce) = infer_js(
+            "const one = [1];\none.reduce((a, b) => a + b);\n",
+            InferOptions::default(),
+        );
+        assert!(res_one_reduce.diagnostics.is_empty());
+        assert!(
+            res_one_reduce
+                .call_throws
+                .values()
+                .any(|t| matches!(t, CallThrowInfo::Never))
+        );
+
+        let (hir_split, res_split) = infer_js(
+            "function parse(addr) {\n  if (typeof addr !== 'string' || !addr.includes(':')) return;\n  const [host, portStr] = addr.split(':');\n}\n",
+            strict,
+        );
+        assert_eq!(binding_display(&hir_split, &res_split, "host"), "string");
+        assert_eq!(binding_display(&hir_split, &res_split, "portStr"), "string");
+    }
+
+    #[test]
+    fn slice4_freeze_map_has_and_fresh_obj_key() {
+        let (_, res_freeze) = infer_js(
+            "const cfg = { a: 1 };\nObject.freeze(cfg);\ncfg.a = 2;\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_freeze), vec![TypeDiagCode::AlwaysThrows]);
+
+        let (hir_map, res_map) = infer_js(
+            "function lookup(cache, key) {\n  const m = new Map();\n  m.set('ok', 'ping');\n  const hit = m.get('ok');\n  if (!m.has(key)) m.set(key, 'pong');\n  const after = m.get(key);\n  const fresh = m.get({ id: 1 });\n}\n",
+            InferOptions::default(),
+        );
+        let hit_disp = binding_display(&hir_map, &res_map, "hit");
+        assert!(
+            !hit_disp.contains("undefined"),
+            "expected non-undefined hit, got {hit_disp}"
+        );
+        let after_disp = binding_display(&hir_map, &res_map, "after");
+        assert!(
+            !after_disp.contains("undefined"),
+            "expected non-undefined after, got {after_disp}"
+        );
+        assert_eq!(binding_display(&hir_map, &res_map, "fresh"), "undefined");
+    }
+
+    #[test]
+    fn slice4_class_private_typestate_and_tuple_correlation() {
+        let (hir_ts, res_ts) = infer_js(
+            "class Session {\n  #state = 'closed';\n  tryOpen(tok) {\n    if (!tok) return false;\n    this.#state = 'open';\n    return true;\n  }\n  send(msg) {\n    if (this.#state !== 'open') throw new Error('Session closed');\n    return msg.length;\n  }\n  close() { this.#state = 'closed'; }\n}\nfunction flow(tok, unknownHook) {\n  const s = new Session();\n  if (!s.tryOpen(tok)) return 0;\n  console.log(s);\n  s.send('hi');\n  unknownHook(s);\n  s.send('after-hook');\n  s.close();\n  s.send('after-close');\n}\n",
+            InferOptions::default(),
+        );
+        let _ = hir_ts;
+        let always_count = res_ts
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == TypeDiagCode::AlwaysThrows)
+            .count();
+        assert!(
+            always_count >= 1,
+            "expected AlwaysThrows after close(), got {:?}",
+            res_ts.diagnostics
+        );
+        assert!(
+            res_ts
+                .call_throws
+                .values()
+                .any(|t| matches!(t, CallThrowInfo::Never)),
+            "expected s.send('hi') after tryOpen to be Never: {:?}",
+            res_ts.call_throws
+        );
+        assert!(
+            res_ts
+                .call_throws
+                .values()
+                .any(|t| matches!(t, CallThrowInfo::May(_))),
+            "expected s.send('after-hook') after opaque hook to be May: {:?}",
+            res_ts.call_throws
+        );
+
+        let (_, res_before_open) = infer_js(
+            "class Session {\n  #state = 'closed';\n  send(msg) {\n    if (this.#state !== 'open') throw new Error('Session closed');\n    return msg.length;\n  }\n}\nconst s = new Session();\ns.send('boom');\n",
+            InferOptions::default(),
+        );
+        assert_eq!(
+            diag_codes(&res_before_open),
+            vec![TypeDiagCode::AlwaysThrows]
+        );
+
+        let (hir_tup, res_tup) = infer_js(
+            "const res = Math.random() > 0.5 ? [{ id: 1 }, null] : [null, new Error('fail')];\n",
+            InferOptions::default(),
+        );
+        let _ = hir_tup;
+        assert!(res_tup.diagnostics.is_empty());
     }
 }

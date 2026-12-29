@@ -1,8 +1,10 @@
 mod call;
 mod expr;
 mod func;
+mod heap_ops;
 mod narrow;
 mod stmt;
+mod temporal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -12,9 +14,11 @@ use lyze_hir::{
 };
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
-use crate::summary::{CallThrowInfo, ExportedFnSummary};
+use crate::heap::HeapOverlay;
+use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::ty::{ExportedTy, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty};
 use crate::type_expr::eval_type_expr;
+use temporal::{TemporalFrame, WriteLogEntry};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeDiagCode {
@@ -104,6 +108,7 @@ pub(super) struct FlowEnv {
     pub(super) bind_rev: Vec<u32>,
     pub(super) member_narrowings: HashMap<(BindingId, Box<str>), TypeId>,
     pub(super) predicate_aliases: HashMap<BindingId, StoredPredicate>,
+    pub(super) heap: HeapOverlay,
     pub(super) terminated: bool,
 }
 
@@ -114,6 +119,7 @@ impl FlowEnv {
             bind_rev: vec![0; binding_count],
             member_narrowings: HashMap::new(),
             predicate_aliases: HashMap::new(),
+            heap: HeapOverlay::new(binding_count),
             terminated: false,
         }
     }
@@ -203,11 +209,13 @@ impl FlowEnv {
                 predicate_aliases.insert(*k, pa.clone());
             }
         }
+        let heap = self.heap.join(&other.heap, store);
         FlowEnv {
             bindings,
             bind_rev,
             member_narrowings,
             predicate_aliases,
+            heap,
             terminated,
         }
     }
@@ -246,6 +254,14 @@ pub(super) struct InferCtx<'a> {
     pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
     pub(super) in_expected_throw: bool,
+    pub(super) write_log: Vec<WriteLogEntry>,
+    pub(super) temporal_stack: Vec<TemporalFrame>,
+    pub(super) active_loop_vars: Vec<(BindingId, bool)>,
+    pub(super) in_for_let_update: bool,
+    pub(super) pending_expr_fact: Option<(ExprId, crate::heap::HeapFact)>,
+    pub(super) pending_arm_deltas:
+        HashMap<ExprId, (crate::heap::AllocId, Vec<(TypeId, HeapDelta)>)>,
+    pub(super) class_init_fields: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -307,6 +323,13 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         throw_messages: HashMap::new(),
         throws_stack: Vec::new(),
         in_expected_throw: false,
+        write_log: Vec::new(),
+        temporal_stack: vec![TemporalFrame::default()],
+        active_loop_vars: Vec::new(),
+        in_for_let_update: false,
+        pending_expr_fact: None,
+        pending_arm_deltas: HashMap::new(),
+        class_init_fields: HashMap::new(),
     };
 
     let init_ty = if options.strict {
@@ -324,6 +347,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
 
     ctx.predeclare_hoisted(&mut env);
     ctx.infer_stmt_list(&hir.root_stmts, &mut env);
+    ctx.drain_temporal_frame();
 
     for i in 0..bind_len {
         if ctx.base_binding_types[i] == TypeStore::UNKNOWN {
@@ -585,6 +609,7 @@ impl<'a> InferCtx<'a> {
 
     pub(super) fn define_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
         env.set_binding(id, ty);
+        self.record_write(id, ty, false);
         let idx = id.0 as usize;
         if let Some(slot) = self.base_binding_types.get_mut(idx) {
             *slot = ty;
@@ -596,6 +621,7 @@ impl<'a> InferCtx<'a> {
 
     pub(super) fn assign_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
         env.set_binding(id, ty);
+        self.record_write(id, ty, self.in_for_let_update);
         let idx = id.0 as usize;
         if let Some(slot) = self.base_binding_types.get_mut(idx) {
             if *slot == TypeStore::UNKNOWN {
@@ -681,11 +707,16 @@ impl<'a> InferCtx<'a> {
                 predicate_aliases.insert(*k, pa.clone());
             }
         }
+        let heap =
+            entry
+                .heap
+                .join_loop_backedge(&back.heap, &mut self.store, &self.loop_thresholds);
         FlowEnv {
             bindings,
             bind_rev,
             member_narrowings,
             predicate_aliases,
+            heap,
             terminated: false,
         }
     }

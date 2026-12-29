@@ -176,7 +176,7 @@ impl<'a> InferCtx<'a> {
             optional: mem_opt,
         } = self.hir.exprs[callee.0 as usize].clone()
             && let Some(special_ret) =
-                self.try_infer_special_method(callee, receiver, &prop, args, env)
+                self.try_infer_special_method(expr_id, callee, receiver, &prop, args, env)
         {
             return if mem_opt && self.store.is_nullable(self.expr_types[receiver.0 as usize]) {
                 self.store.union([special_ret, TypeStore::UNDEFINED])
@@ -222,12 +222,29 @@ impl<'a> InferCtx<'a> {
         } else {
             self.infer_expr(callee, env, None)
         };
+        let (callee_prop, callee_name) = match &self.hir.exprs[callee.0 as usize] {
+            Expr::Member { prop, .. } => (Some(prop.as_ref()), None),
+            Expr::Ident { ref_id } => (
+                None,
+                Some(self.hir.references[ref_id.0 as usize].name.as_ref()),
+            ),
+            _ => (None, None),
+        };
+        let is_deferred_call = super::temporal::is_deferred_callback_call(callee_prop, callee_name);
         if optional && self.store.is_nullable(callee_ty) {
             let non_null = self.store.remove_nullish(callee_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
                 return TypeStore::UNDEFINED;
             }
-            let inner = self.check_and_call(expr_id, non_null, args, allow_fewer_args, env);
+            let inner = self.check_and_call(
+                expr_id,
+                callee,
+                non_null,
+                args,
+                allow_fewer_args,
+                is_deferred_call,
+                env,
+            );
             return self.store.union([inner, TypeStore::UNDEFINED]);
         }
         if !optional && self.is_strict_nullish_deref(callee_ty) {
@@ -241,9 +258,25 @@ impl<'a> InferCtx<'a> {
             if matches!(self.store.get(non_null), Ty::Never) {
                 return TypeStore::UNDEFINED;
             }
-            return self.check_and_call(expr_id, non_null, args, allow_fewer_args, env);
+            return self.check_and_call(
+                expr_id,
+                callee,
+                non_null,
+                args,
+                allow_fewer_args,
+                is_deferred_call,
+                env,
+            );
         }
-        self.check_and_call(expr_id, callee_ty, args, allow_fewer_args, env)
+        self.check_and_call(
+            expr_id,
+            callee,
+            callee_ty,
+            args,
+            allow_fewer_args,
+            is_deferred_call,
+            env,
+        )
     }
 
     fn is_unannotated_user_callee(&self, callee: ExprId) -> bool {
@@ -257,6 +290,7 @@ impl<'a> InferCtx<'a> {
 
     fn try_infer_special_method(
         &mut self,
+        expr_id: ExprId,
         callee: ExprId,
         receiver: ExprId,
         prop: &str,
@@ -269,6 +303,9 @@ impl<'a> InferCtx<'a> {
             && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
             && self.empty_arr_bindings.contains_key(&b)
         {
+            if self.check_frozen_mutation(expr_id, receiver, prop, env) {
+                return Some(TypeStore::NEVER);
+            }
             let mut added = Vec::new();
             for &arg in args {
                 let at = self.infer_expr(arg, env, None);
@@ -284,10 +321,21 @@ impl<'a> InferCtx<'a> {
             let new_arr = self.store.array(merged_elem);
             self.define_binding_both(env, b, new_arr);
             self.record_expr(receiver, new_arr);
+            if let Some(alloc) = env.heap.binding_alloc(b) {
+                if let Some(crate::heap::HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                    af.push(args.len());
+                }
+                env.heap.bump_rev(alloc);
+            }
             if let Some(mty) = lookup_member_on_type(&mut self.store, new_arr, prop) {
                 self.record_expr(callee, mty);
             }
             return Some(TypeStore::NUMBER);
+        }
+        if let Some(heap_ret) =
+            self.try_infer_heap_special_call(expr_id, callee, receiver, prop, args, env)
+        {
+            return Some(heap_ret);
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
@@ -438,7 +486,9 @@ impl<'a> InferCtx<'a> {
             if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
                 self.record_expr(callee, mty);
             }
-            let ret = self.infer_array_hof(recv_ty, elem_ty, prop, cb_expr, args, env);
+            let ret = self.infer_array_hof(
+                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env,
+            );
             return Some(ret);
         }
 
@@ -475,8 +525,11 @@ impl<'a> InferCtx<'a> {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn infer_array_hof(
         &mut self,
+        expr_id: ExprId,
+        receiver: ExprId,
         arr_ty: TypeId,
         elem_ty: TypeId,
         prop: &str,
@@ -485,6 +538,7 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
     ) -> TypeId {
         if prop == "reduce" {
+            self.check_reduce_no_init(expr_id, receiver, args, env);
             let init_ty = args
                 .get(1)
                 .map(|&e| {
@@ -564,12 +618,28 @@ impl<'a> InferCtx<'a> {
             _ => TypeStore::UNKNOWN,
         };
         match prop {
-            "map" => self.store.array(cb_ret),
+            "map" => {
+                if let Some(alloc) = self.expr_alloc_id(receiver, env)
+                    && let Some(crate::heap::HeapFact::Array(af)) = env.heap.get(alloc)
+                {
+                    self.pending_expr_fact =
+                        Some((expr_id, crate::heap::HeapFact::Array(af.mapped())));
+                }
+                self.store.array(cb_ret)
+            }
             "flatMap" => match self.store.get(cb_ret).clone() {
                 Ty::Array(inner) => self.store.array(inner),
                 _ => self.store.array(cb_ret),
             },
-            "filter" => self.store.array(elem_ty),
+            "filter" => {
+                if let Some(alloc) = self.expr_alloc_id(receiver, env)
+                    && let Some(crate::heap::HeapFact::Array(af)) = env.heap.get(alloc)
+                {
+                    self.pending_expr_fact =
+                        Some((expr_id, crate::heap::HeapFact::Array(af.filtered())));
+                }
+                self.store.array(elem_ty)
+            }
             "forEach" => TypeStore::VOID,
             "find" | "findLast" => self.store.union([elem_ty, TypeStore::UNDEFINED]),
             "some" | "every" => TypeStore::BOOLEAN,
@@ -577,24 +647,43 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_and_call(
         &mut self,
         expr_id: ExprId,
+        callee: ExprId,
         callee_ty: TypeId,
         args: &[ExprId],
         allow_fewer_args: bool,
+        is_deferred_call: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
         if self.store.is_gradual(callee_ty) {
             for &a in args {
-                let _ = self.infer_expr(a, env, None);
+                if is_deferred_call
+                    && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                {
+                    let ty = self.infer_deferred_callback(a, &func, env, None);
+                    self.record_expr(a, ty);
+                } else {
+                    let _ = self.infer_expr(a, env, None);
+                }
             }
+            self.apply_reentrancy_widening_on_call(callee, args, None, env);
             return callee_ty;
         }
         if matches!(self.store.get(callee_ty), Ty::Unknown) {
             for &a in args {
-                let _ = self.infer_expr(a, env, None);
+                if is_deferred_call
+                    && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                {
+                    let ty = self.infer_deferred_callback(a, &func, env, None);
+                    self.record_expr(a, ty);
+                } else {
+                    let _ = self.infer_expr(a, env, None);
+                }
             }
+            self.apply_reentrancy_widening_on_call(callee, args, None, env);
             return TypeStore::UNKNOWN;
         }
 
@@ -610,11 +699,27 @@ impl<'a> InferCtx<'a> {
                     .enumerate()
                     .map(|(i, &a)| {
                         let ctx = sig.params.get(i).map(|p| p.ty).or(sig.rest_param);
+                        if is_deferred_call
+                            && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                        {
+                            let ctx_sig = ctx.and_then(|c| {
+                                super::temporal::extract_fn_param_sig_hint(c, &self.store)
+                            });
+                            let ty = self.infer_deferred_callback(a, &func, env, ctx_sig.as_ref());
+                            return self.record_expr(a, ty);
+                        }
                         self.infer_expr(a, env, ctx)
                     })
                     .collect();
                 self.in_expected_throw = prev_exp;
                 self.check_call_sig(expr_id, &sig, args, &arg_tys, allow_fewer_args);
+                self.apply_reentrancy_widening_on_call(callee, args, Some(&sig), env);
+                if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+                    && let Some(ret) =
+                        self.apply_method_call_with_typestate(expr_id, recv, &sig, &arg_tys, env)
+                {
+                    return ret;
+                }
                 if let Some(summary) = &sig.summary {
                     let eval_res = eval_fn_summary(&mut self.store, summary, &arg_tys, 0);
                     let info = CallThrowInfo::from_state(&eval_res.throw_state);
@@ -671,8 +776,17 @@ impl<'a> InferCtx<'a> {
             Ty::Overloaded(sigs) => {
                 let arg_tys: Vec<TypeId> = args
                     .iter()
-                    .map(|&a| self.infer_expr(a, env, None))
+                    .map(|&a| {
+                        if is_deferred_call
+                            && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                        {
+                            let ty = self.infer_deferred_callback(a, &func, env, None);
+                            return self.record_expr(a, ty);
+                        }
+                        self.infer_expr(a, env, None)
+                    })
                     .collect();
+                self.apply_reentrancy_widening_on_call(callee, args, None, env);
                 for sig in &sigs {
                     if self.sig_matches_args(sig, &arg_tys) {
                         return sig.ret;
@@ -879,11 +993,23 @@ impl<'a> InferCtx<'a> {
             if let Some(b) = r.resolved
                 && let Some(&inst) = self.class_instances.get(&b)
             {
+                let nom_name = r.name.clone();
+                let init_fields = self.class_init_fields.get(&b).cloned().unwrap_or_default();
+                self.pending_expr_fact = Some((
+                    expr_id,
+                    crate::heap::HeapFact::Instance(crate::heap::InstanceTypestate::new(
+                        nom_name,
+                        init_fields,
+                    )),
+                ));
                 return inst;
             }
             if r.resolved.is_none()
                 && let Some(&inst) = self.builtins.ctor_instances.get(&r.name)
             {
+                if let Some(fact) = self.alloc_new_collection(&r.name, args, env) {
+                    self.pending_expr_fact = Some((expr_id, fact));
+                }
                 return inst;
             }
         }

@@ -343,12 +343,55 @@ impl<'a> InferCtx<'a> {
 
             self.bind_pattern(&decl.pattern, final_ty, env);
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
+                if let Some((pid, fact)) = self.pending_expr_fact.take()
+                    && pid == init_expr
+                {
+                    let alloc = env.heap.alloc(fact);
+                    env.heap.set_binding_alloc(*b, Some(alloc));
+                } else if let Some(src_alloc) = self.expr_alloc_id(init_expr, env) {
+                    env.heap.set_binding_alloc(*b, Some(src_alloc));
+                } else if matches!(self.store.get(final_ty), Ty::Array(_)) {
+                    let alloc = env.heap.alloc(crate::heap::HeapFact::Array(
+                        crate::heap::ArrayFact::unknown(),
+                    ));
+                    env.heap.set_binding_alloc(*b, Some(alloc));
+                } else if matches!(self.store.get(final_ty), Ty::Map(_, _)) {
+                    let alloc = env.heap.alloc(crate::heap::HeapFact::Collection(
+                        crate::heap::CollectionFact::new_map(),
+                    ));
+                    env.heap.set_binding_alloc(*b, Some(alloc));
+                } else if matches!(self.store.get(final_ty), Ty::Set(_)) {
+                    let alloc = env.heap.alloc(crate::heap::HeapFact::Collection(
+                        crate::heap::CollectionFact::new_set(),
+                    ));
+                    env.heap.set_binding_alloc(*b, Some(alloc));
+                }
                 if let Ty::Function(sig) = self.store.get(final_ty)
                     && sig.summary.is_some()
                 {
                     self.fn_summaries.insert(*b, sig.summary.clone());
                 }
                 self.capture_predicate_alias(*b, init_expr, env);
+            } else if let (Pattern::Array { elements, rest }, Some(init_expr)) =
+                (&decl.pattern, decl.init)
+            {
+                if rest.is_none()
+                    && let Some((pid, crate::heap::HeapFact::Array(arr_fact))) =
+                        self.pending_expr_fact.take()
+                    && pid == init_expr
+                    && arr_fact.dense
+                    && let Some(min_l) = arr_fact.min_len()
+                    && min_l >= elements.len() as f64
+                    && let Ty::Array(elem_ty) = self.store.get(final_ty).clone()
+                {
+                    for (sub_pat_opt, _) in elements {
+                        if let Some(sub_pat) = sub_pat_opt {
+                            self.bind_pattern(sub_pat, elem_ty, env);
+                        }
+                    }
+                } else {
+                    self.capture_tuple_correlation(final_ty, elements, env);
+                }
             }
         }
     }
@@ -504,6 +547,16 @@ impl<'a> InferCtx<'a> {
         let mut loop_env = env.clone();
         let saved_suppress = self.suppress_diagnostics;
 
+        let for_let_bindings = self.collect_for_let_bindings(init);
+        let for_var_bindings = self.collect_for_var_bindings(init);
+        let prev_loop_vars_len = self.active_loop_vars.len();
+        for &b in &for_let_bindings {
+            self.active_loop_vars.push((b, true));
+        }
+        for &b in &for_var_bindings {
+            self.active_loop_vars.push((b, false));
+        }
+
         self.suppress_diagnostics = true;
         for _ in 0..3 {
             self.loop_break_envs.push(Vec::new());
@@ -516,7 +569,10 @@ impl<'a> InferCtx<'a> {
             }
             self.infer_stmt(body, &mut body_env);
             if let Some(u) = update {
+                let prev_flag = self.in_for_let_update;
+                self.in_for_let_update = !for_let_bindings.is_empty();
                 let _ = self.infer_expr(u, &mut body_env, None);
+                self.in_for_let_update = prev_flag;
             }
             let _ = self.loop_break_envs.pop();
             let next_env = self.join_loop_backedge(&loop_env, &body_env);
@@ -537,9 +593,13 @@ impl<'a> InferCtx<'a> {
         }
         self.infer_stmt(body, &mut body_env);
         if let Some(u) = update {
+            let prev_flag = self.in_for_let_update;
+            self.in_for_let_update = !for_let_bindings.is_empty();
             let _ = self.infer_expr(u, &mut body_env, None);
+            self.in_for_let_update = prev_flag;
         }
         let break_envs = self.loop_break_envs.pop().unwrap_or_default();
+        self.active_loop_vars.truncate(prev_loop_vars_len);
         loop_env = self.join_loop_backedge(&loop_env, &body_env);
 
         let is_infinite =

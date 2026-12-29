@@ -7,8 +7,8 @@ use crate::domain::{CmpMask, NanState, NumDomain};
 use crate::ty::{Ty, TypeId, TypeStore, import_ty};
 
 use super::ir::{
-    ErrShape, ExportedFnSummary, GuardAtom, GuardId, MAX_INSTANTIATION_DEPTH, SymId, SymNode,
-    SymUnaryOp, ThrowState,
+    ErrShape, ExportedFnSummary, GuardAtom, GuardId, HeapDelta, MAX_INSTANTIATION_DEPTH, SymId,
+    SymNode, SymUnaryOp, ThrowState,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub struct CallEvalResult {
     pub ret: TypeId,
     pub throw_state: ThrowState,
     pub post_narrowings: Vec<(usize, GuardAtom)>,
+    pub heap_delta: HeapDelta,
+    pub return_arm_deltas: Vec<(TypeId, HeapDelta)>,
 }
 
 pub fn eval_fn_summary(
@@ -40,11 +42,23 @@ pub fn eval_fn_summary(
     args: &[TypeId],
     depth: u8,
 ) -> CallEvalResult {
+    eval_fn_summary_with_this(store, summary, args, None, depth)
+}
+
+pub fn eval_fn_summary_with_this(
+    store: &mut TypeStore,
+    summary: &ExportedFnSummary,
+    args: &[TypeId],
+    this_ty: Option<TypeId>,
+    depth: u8,
+) -> CallEvalResult {
     if depth >= MAX_INSTANTIATION_DEPTH {
         return CallEvalResult {
             ret: TypeStore::UNKNOWN,
             throw_state: ThrowState::Never,
             post_narrowings: Vec::new(),
+            heap_delta: Vec::new(),
+            return_arm_deltas: Vec::new(),
         };
     }
 
@@ -59,6 +73,7 @@ pub fn eval_fn_summary(
             node,
             &vals,
             args,
+            this_ty,
             depth,
             &mut implicit_throws,
             &mut implicit_always,
@@ -84,18 +99,24 @@ pub fn eval_fn_summary(
         ThrowState::May(active_throws)
     };
 
+    let mut return_arm_deltas: Vec<(TypeId, HeapDelta)> = Vec::new();
+    let mut active_deltas: Vec<&HeapDelta> = Vec::new();
     let ret = if matches!(throw_state, ThrowState::Always(_)) {
         TypeStore::NEVER
     } else if summary.returns.is_empty() {
         TypeStore::VOID
     } else {
         let mut ret_tys = Vec::new();
-        for &(g, s) in &summary.returns {
-            if eval_guard(store, summary, g, &vals) != Truth3::False
+        for (g, s, delta) in &summary.returns {
+            if eval_guard(store, summary, *g, &vals) != Truth3::False
                 && let Some(&v) = vals.get(s.0 as usize)
             {
-                let refined = refine_sym_under_guard(store, summary, g, s, v);
+                let refined = refine_sym_under_guard(store, summary, *g, *s, v);
                 ret_tys.push(refined);
+                active_deltas.push(delta);
+                if !delta.is_empty() {
+                    return_arm_deltas.push((refined, delta.clone()));
+                }
             }
         }
         if ret_tys.is_empty() {
@@ -111,6 +132,16 @@ pub fn eval_fn_summary(
         }
     };
 
+    let heap_delta = if active_deltas.len() == 1 {
+        active_deltas[0].clone()
+    } else if active_deltas.len() > 1 {
+        let mut common = active_deltas[0].clone();
+        common.retain(|d| active_deltas[1..].iter().all(|other| other.contains(d)));
+        common
+    } else {
+        Vec::new()
+    };
+
     let mut post_narrowings = Vec::new();
     if !matches!(throw_state, ThrowState::Always(_)) && summary.post_guard.0 >= 2 {
         for atom in summary.bdd.extract_conjuncts(summary.post_guard) {
@@ -124,6 +155,8 @@ pub fn eval_fn_summary(
         ret,
         throw_state,
         post_narrowings,
+        heap_delta,
+        return_arm_deltas,
     }
 }
 
@@ -134,6 +167,7 @@ fn eval_node(
     node: &SymNode,
     vals: &[TypeId],
     args: &[TypeId],
+    this_ty: Option<TypeId>,
     depth: u8,
     implicit_throws: &mut Vec<ErrShape>,
     implicit_always: &mut bool,
@@ -144,7 +178,7 @@ fn eval_node(
             .get(*i as usize)
             .copied()
             .unwrap_or(TypeStore::UNDEFINED),
-        SymNode::This => TypeStore::UNKNOWN,
+        SymNode::This => this_ty.unwrap_or(TypeStore::UNKNOWN),
         SymNode::Prop { base, key } => {
             let b_ty = vals
                 .get(base.0 as usize)
@@ -554,6 +588,22 @@ fn eval_rel_cmp(store: &TypeStore, mask: CmpMask, l: TypeId, r: TypeId) -> Truth
             (false, true) => Truth3::False,
             _ => Truth3::Maybe,
         };
+    }
+    if mask == CmpMask::eq() || mask == CmpMask::eq().complement() {
+        let want_eq = mask == CmpMask::eq();
+        if let (Some(ls), Some(rs)) = (store.as_str_domain(l), store.as_str_domain(r))
+            && let (Some(l_lit), Some(r_lit)) = (ls.singleton_str(), rs.singleton_str())
+        {
+            let is_eq = l_lit == r_lit;
+            return if is_eq == want_eq {
+                Truth3::True
+            } else {
+                Truth3::False
+            };
+        }
+        if store.is_disjoint(l, r) {
+            return if want_eq { Truth3::False } else { Truth3::True };
+        }
     }
     Truth3::Maybe
 }
