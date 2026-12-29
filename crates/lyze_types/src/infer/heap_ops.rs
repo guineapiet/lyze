@@ -234,7 +234,18 @@ impl<'a> InferCtx<'a> {
                 let ty = self.infer_expr(arg0, env, None);
                 if let Some(alloc) = self.expr_alloc_id(arg0, env) {
                     env.heap.mark_frozen(alloc);
-                    env.heap.bump_rev(alloc);
+                    self.bump_heap_rev(env, alloc);
+                } else if let Some((pid, mut fact)) = self.pending_expr_fact.take()
+                    && pid == arg0
+                {
+                    if let HeapFact::Shape(sf) = &mut fact {
+                        sf.freeze();
+                    } else {
+                        let mut sf = ShapeFact::default();
+                        sf.freeze();
+                        fact = HeapFact::Shape(sf);
+                    }
+                    self.pending_expr_fact = Some((expr_id, fact));
                 } else if let Expr::Ident { ref_id: r } = self.hir.exprs[arg0.0 as usize]
                     && let Some(b) = self.hir.references[r.0 as usize].resolved
                 {
@@ -242,6 +253,10 @@ impl<'a> InferCtx<'a> {
                     sf.freeze();
                     let alloc = env.heap.alloc(HeapFact::Shape(sf));
                     env.heap.set_binding_alloc(b, Some(alloc));
+                } else if matches!(self.store.get(ty), Ty::Object(_) | Ty::Array(_)) {
+                    let mut sf = ShapeFact::default();
+                    sf.freeze();
+                    self.pending_expr_fact = Some((expr_id, HeapFact::Shape(sf)));
                 }
                 let _ = callee;
                 return Some(ty);
@@ -272,7 +287,7 @@ impl<'a> InferCtx<'a> {
                     if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
                         guaranteed = af.pop_or_shift();
                     }
-                    env.heap.bump_rev(alloc);
+                    self.bump_heap_rev(env, alloc);
                     return Some(if guaranteed || !self.options.strict {
                         elem
                     } else {
@@ -286,13 +301,13 @@ impl<'a> InferCtx<'a> {
                     if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
                         af.push(args.len());
                     }
-                    env.heap.bump_rev(alloc);
+                    self.bump_heap_rev(env, alloc);
                     return Some(TypeStore::NUMBER);
                 }
                 if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
                     af.invalidate_len();
                 }
-                env.heap.bump_rev(alloc);
+                self.bump_heap_rev(env, alloc);
             }
         }
 
@@ -304,14 +319,19 @@ impl<'a> InferCtx<'a> {
             match prop {
                 "set" if args.len() >= 2 => {
                     let _ = self.infer_expr(args[0], env, None);
-                    let _ = self.infer_expr(args[1], env, None);
+                    let set_val_ty = self.infer_expr(args[1], env, None);
+                    let widened_val = self.store.widen_union_literals(set_val_ty);
                     if let Some(a) = alloc {
-                        if let Some(kw) = self.key_witness_from_expr(args[0], env)
-                            && let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a)
-                        {
-                            cf.add_key(kw);
+                        let kw = self.key_witness_from_expr(args[0], env);
+                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                            if let Some(kw) = kw {
+                                cf.add_key(kw);
+                            }
+                            cf.record_val_ty(widened_val, &mut self.store);
                         }
                         env.heap.bump_rev(a);
+                        self.heap_mut_log
+                            .push(super::temporal::HeapMutLogEntry { alloc: a });
                     }
                     return Some(recv_ty);
                 }
@@ -320,24 +340,36 @@ impl<'a> InferCtx<'a> {
                     if matches!(self.hir.exprs[args[0].0 as usize], Expr::Object(_)) {
                         return Some(TypeStore::UNDEFINED);
                     }
+                    let mut eff_val_ty = val_ty;
                     if let Some(a) = alloc
-                        && let Some(kw) = self.key_witness_from_expr(args[0], env)
                         && let Some(HeapFact::Collection(cf)) = env.heap.get(a)
-                        && cf.has_key(&kw)
                     {
-                        return Some(val_ty);
+                        if self.store.is_gradual(eff_val_ty)
+                            && let Some(iv) = cf.inferred_val
+                        {
+                            eff_val_ty = iv;
+                        }
+                        if let Some(kw) = self.key_witness_from_expr(args[0], env)
+                            && cf.has_key(&kw)
+                        {
+                            return Some(eff_val_ty);
+                        }
                     }
-                    return Some(self.store.union([val_ty, TypeStore::UNDEFINED]));
+                    return Some(self.store.union([eff_val_ty, TypeStore::UNDEFINED]));
                 }
                 "delete" if !args.is_empty() => {
-                    let _ = self.infer_expr(args[0], env, None);
+                    let key_ty = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc {
-                        if let Some(kw) = self.key_witness_from_expr(args[0], env)
-                            && let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a)
-                        {
-                            cf.remove_key(&kw);
+                        let kw = self.key_witness_from_expr(args[0], env);
+                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                            cf.remove_key_overlapping(
+                                kw.as_ref(),
+                                key_ty,
+                                &self.store,
+                                &env.bindings,
+                            );
                         }
-                        env.heap.bump_rev(a);
+                        self.bump_heap_rev(env, a);
                     }
                     return Some(TypeStore::BOOLEAN);
                 }
@@ -346,7 +378,7 @@ impl<'a> InferCtx<'a> {
                         if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
                             cf.clear();
                         }
-                        env.heap.bump_rev(a);
+                        self.bump_heap_rev(env, a);
                     }
                     return Some(TypeStore::VOID);
                 }
@@ -365,19 +397,23 @@ impl<'a> InferCtx<'a> {
                         {
                             cf.add_key(kw);
                         }
-                        env.heap.bump_rev(a);
+                        self.bump_heap_rev(env, a);
                     }
                     return Some(recv_ty);
                 }
                 "delete" if !args.is_empty() => {
-                    let _ = self.infer_expr(args[0], env, None);
+                    let key_ty = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc {
-                        if let Some(kw) = self.key_witness_from_expr(args[0], env)
-                            && let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a)
-                        {
-                            cf.remove_key(&kw);
+                        let kw = self.key_witness_from_expr(args[0], env);
+                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                            cf.remove_key_overlapping(
+                                kw.as_ref(),
+                                key_ty,
+                                &self.store,
+                                &env.bindings,
+                            );
                         }
-                        env.heap.bump_rev(a);
+                        self.bump_heap_rev(env, a);
                     }
                     return Some(TypeStore::BOOLEAN);
                 }
@@ -386,7 +422,7 @@ impl<'a> InferCtx<'a> {
                         if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
                             cf.clear();
                         }
-                        env.heap.bump_rev(a);
+                        self.bump_heap_rev(env, a);
                     }
                     return Some(TypeStore::VOID);
                 }
@@ -419,10 +455,30 @@ impl<'a> InferCtx<'a> {
         if args.len() >= 2 {
             return;
         }
-        let Some(alloc) = self.expr_alloc_id(receiver, env) else {
-            return;
+        let inline_fact = if let Some((pid, HeapFact::Array(af))) = &self.pending_expr_fact
+            && *pid == receiver
+        {
+            Some(af.clone())
+        } else if let Expr::Array(items) = &self.hir.exprs[receiver.0 as usize] {
+            if items
+                .iter()
+                .all(|i| matches!(i, lyze_hir::ArrayItem::Expr(_)))
+            {
+                Some(ArrayFact::literal(items.len()))
+            } else {
+                None
+            }
+        } else {
+            None
         };
-        let Some(HeapFact::Array(arr_fact)) = env.heap.get(alloc) else {
+        let arr_fact = if let Some(alloc) = self.expr_alloc_id(receiver, env) {
+            match env.heap.get(alloc) {
+                Some(HeapFact::Array(af)) => af,
+                _ => return,
+            }
+        } else if let Some(af) = &inline_fact {
+            af
+        } else {
             return;
         };
         match arr_fact.reduce_no_init_throw() {
@@ -509,7 +565,7 @@ impl<'a> InferCtx<'a> {
                 && let Some(HeapFact::Instance(inst)) = env.heap.get_mut(alloc)
                 && inst.apply_delta(&mut self.store, &eval_res.heap_delta)
             {
-                env.heap.bump_rev(alloc);
+                self.bump_heap_rev(env, alloc);
             }
         }
 
@@ -540,7 +596,7 @@ impl<'a> InferCtx<'a> {
                 && let Some(HeapFact::Instance(inst)) = env.heap.get_mut(alloc)
                 && inst.apply_delta(&mut self.store, &delta)
             {
-                env.heap.bump_rev(alloc);
+                self.bump_heap_rev(env, alloc);
             }
         }
     }
@@ -579,6 +635,8 @@ impl<'a> InferCtx<'a> {
                 });
             if !is_safe_readonly {
                 env.heap.invalidate_alloc(alloc, &self.store);
+                self.heap_mut_log
+                    .push(super::temporal::HeapMutLogEntry { alloc });
             }
         }
     }

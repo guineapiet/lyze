@@ -128,12 +128,13 @@ impl<'a> InferCtx<'a> {
                 *env = merged;
             }
             Stmt::Return(expr_opt) => {
+                let expected_opt = self.return_expected_stack.last().copied().flatten();
                 let ty = if let Some(expr_id) = expr_opt {
-                    self.infer_expr(expr_id, env, None)
+                    self.infer_expr(expr_id, env, expected_opt)
                 } else {
                     TypeStore::VOID
                 };
-                if let Some(Some(expected)) = self.return_expected_stack.last().copied()
+                if let Some(expected) = expected_opt
                     && !self.store.is_assignable(ty, expected)
                     && let Some(expr_id) = expr_opt
                 {

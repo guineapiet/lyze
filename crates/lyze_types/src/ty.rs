@@ -58,6 +58,7 @@ pub struct ObjectTy {
     pub index_signature: Option<TypeId>,
     pub nominal: Option<NominalId>,
     pub ctor_sig: Option<Box<FnSig>>,
+    pub init_fields: Vec<(Box<str>, TypeId)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -123,6 +124,7 @@ pub struct ExportedObjectTy {
     pub index_signature: Option<Box<ExportedTy>>,
     pub nominal_name: Option<Box<str>>,
     pub ctor_sig: Option<Box<ExportedFnSig>>,
+    pub init_fields: Vec<(Box<str>, ExportedTy)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -306,10 +308,21 @@ impl TypeStore {
 
     pub fn object_with_ctor(
         &mut self,
+        properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+        ctor_sig: Option<Box<FnSig>>,
+    ) -> TypeId {
+        self.object_with_ctor_and_init(properties, index_signature, nominal, ctor_sig, Vec::new())
+    }
+
+    pub fn object_with_ctor_and_init(
+        &mut self,
         mut properties: Vec<PropTy>,
         index_signature: Option<TypeId>,
         nominal: Option<NominalId>,
         ctor_sig: Option<Box<FnSig>>,
+        init_fields: Vec<(Box<str>, TypeId)>,
     ) -> TypeId {
         properties.sort_by(|a, b| a.name.cmp(&b.name));
         properties.dedup_by(|a, b| a.name == b.name);
@@ -318,7 +331,21 @@ impl TypeStore {
             index_signature,
             nominal,
             ctor_sig,
+            init_fields,
         }))
+    }
+
+    pub fn set_object_init_fields(
+        &mut self,
+        obj_id: TypeId,
+        init_fields: Vec<(Box<str>, TypeId)>,
+    ) -> TypeId {
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            obj.init_fields = init_fields;
+            self.intern(Ty::Object(obj))
+        } else {
+            obj_id
+        }
     }
 
     pub fn array(&mut self, elem: TypeId) -> TypeId {
@@ -1255,6 +1282,11 @@ fn export_ty_inner(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
                 .ctor_sig
                 .as_deref()
                 .map(|s| Box::new(export_fn_sig(store, s, depth + 1))),
+            init_fields: obj
+                .init_fields
+                .iter()
+                .map(|(k, v)| (k.clone(), export_ty_inner(store, *v, depth + 1)))
+                .collect(),
         }),
         Ty::Function(sig) => ExportedTy::Function(export_fn_sig(store, sig, depth + 1)),
         Ty::Overloaded(sigs) => ExportedTy::Overloaded(
@@ -1353,7 +1385,18 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
                 .ctor_sig
                 .as_deref()
                 .map(|s| Box::new(import_fn_sig(store, s)));
-            store.object_with_ctor(properties, index_signature, nominal, ctor_sig)
+            let init_fields = obj
+                .init_fields
+                .iter()
+                .map(|(k, v)| (k.clone(), import_ty(store, v)))
+                .collect();
+            store.object_with_ctor_and_init(
+                properties,
+                index_signature,
+                nominal,
+                ctor_sig,
+                init_fields,
+            )
         }
         ExportedTy::Function(sig) => {
             let imported = import_fn_sig(store, sig);

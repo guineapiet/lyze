@@ -347,6 +347,9 @@ impl StrDomain {
     }
 
     pub fn trim(&self) -> Self {
+        if let Some(s) = self.singleton_str() {
+            return Self::from_literal(s.trim());
+        }
         let hi = self.len.max_bound().unwrap_or(Bound::pos_inf(false));
         let mut d = Self {
             len: NumDomain::range(Bound::finite(0.0, true), hi, true, NanState::Absent),
@@ -444,8 +447,8 @@ impl StrDomain {
         self.narrow_length_cmp(CmpMask::gt(), 0.0)
     }
 
-    pub fn narrow_regex_test(&self, pattern: &str, _flags: &str, truthy: bool) -> Self {
-        if !truthy {
+    pub fn narrow_regex_test(&self, pattern: &str, flags: &str, truthy: bool) -> Self {
+        if !truthy || flags.contains('m') {
             return self.clone();
         }
         let Some(parsed) = parse_simple_anchored_regex(pattern) else {

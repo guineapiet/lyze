@@ -910,8 +910,10 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     globals.insert("atob".into(), str_fn_1);
     globals.insert("btoa".into(), str_fn_1);
     globals.insert("undefined".into(), undef);
-    globals.insert("NaN".into(), num);
-    globals.insert("Infinity".into(), num);
+    let nan_ty = store.refined_number(crate::domain::NumDomain::explicit_nan());
+    let inf_ty = store.refined_number(crate::domain::NumDomain::pos_inf());
+    globals.insert("NaN".into(), nan_ty);
+    globals.insert("Infinity".into(), inf_ty);
     globals.insert("arguments".into(), any_arr);
 
     let err_ctor = fn_ty(store, vec![opt_param("message", str_)], error_ty);

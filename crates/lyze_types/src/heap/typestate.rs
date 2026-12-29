@@ -48,7 +48,13 @@ impl InstanceTypestate {
                 });
             }
         }
-        store.object_with_ctor(props, obj.index_signature, obj.nominal, obj.ctor_sig)
+        store.object_with_ctor_and_init(
+            props,
+            obj.index_signature,
+            obj.nominal,
+            obj.ctor_sig,
+            obj.init_fields,
+        )
     }
 
     pub fn widen_to_lifecycle(&mut self, store: &TypeStore) {

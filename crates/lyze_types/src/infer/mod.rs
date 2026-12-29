@@ -18,7 +18,7 @@ use crate::heap::HeapOverlay;
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::ty::{ExportedTy, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty};
 use crate::type_expr::eval_type_expr;
-use temporal::{TemporalFrame, WriteLogEntry};
+use temporal::{HeapMutLogEntry, TemporalFrame, WriteLogEntry};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeDiagCode {
@@ -255,6 +255,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
     pub(super) in_expected_throw: bool,
     pub(super) write_log: Vec<WriteLogEntry>,
+    pub(super) heap_mut_log: Vec<HeapMutLogEntry>,
     pub(super) temporal_stack: Vec<TemporalFrame>,
     pub(super) active_loop_vars: Vec<(BindingId, bool)>,
     pub(super) in_for_let_update: bool,
@@ -324,6 +325,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         throws_stack: Vec::new(),
         in_expected_throw: false,
         write_log: Vec::new(),
+        heap_mut_log: Vec::new(),
         temporal_stack: vec![TemporalFrame::default()],
         active_loop_vars: Vec::new(),
         in_for_let_update: false,

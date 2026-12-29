@@ -164,6 +164,20 @@ impl NumDomain {
         if self.intervals.is_empty() {
             return "NaN".to_string();
         }
+        if self.intervals.len() == 1
+            && matches!(self.intervals[0].lo.val, BoundVal::PosInf)
+            && matches!(self.intervals[0].hi.val, BoundVal::PosInf)
+            && !show_nan
+        {
+            return "+∞".to_string();
+        }
+        if self.intervals.len() == 1
+            && matches!(self.intervals[0].lo.val, BoundVal::NegInf)
+            && matches!(self.intervals[0].hi.val, BoundVal::NegInf)
+            && !show_nan
+        {
+            return "-∞".to_string();
+        }
         if let Some(bits) = self.singleton_f64() {
             return format_num(f64::from_bits(bits));
         }

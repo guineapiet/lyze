@@ -926,3 +926,80 @@ fn slice3_hover_and_signature_help_throw_display() {
         "expected may throw in signatureHelp doc, got: {doc}"
     );
 }
+
+#[test]
+fn wave_a_user_scenario_hover_add_divide_another_scale() {
+    let f_add = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function ad$0d(a, b) {\n",
+        "  if (typeof a !== 'string' || typeof b !== 'string') throw new TypeError('str');\n",
+        "  return a + b;\n",
+        "}\n",
+    ));
+    let h_add = hover(&f_add.db, f_add.cursor_file, f_add.cursor_offset).unwrap();
+    assert_eq!(
+        h_add.contents,
+        "```js\n(function) add: (a: string, b: string) => string\n```"
+    );
+
+    let f_div = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function div$0ide(a, b) {\n",
+        "  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('num');\n",
+        "  if (b === 0) throw new RangeError('zero');\n",
+        "  return a / b;\n",
+        "}\n",
+    ));
+    let h_div = hover(&f_div.db, f_div.cursor_file, f_div.cursor_offset).unwrap();
+    assert_eq!(
+        h_div.contents,
+        "```js\n(function) divide: (a: number, b: number (!= 0)) => number\n// may throw: RangeError\n```"
+    );
+
+    let f_other = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function divide(a, b) {\n",
+        "  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('num');\n",
+        "  if (b === 0) throw new RangeError('zero');\n",
+        "  return a / b;\n",
+        "}\n",
+        "function another$0Function(a, b) {\n",
+        "  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('num');\n",
+        "  if (b === 0) return 0;\n",
+        "  return divide(a, b);\n",
+        "}\n",
+    ));
+    let h_other = hover(&f_other.db, f_other.cursor_file, f_other.cursor_offset).unwrap();
+    assert!(
+        !h_other.contents.contains("RangeError"),
+        "anotherFunction should discharge RangeError, got: {}",
+        h_other.contents
+    );
+    assert!(
+        !h_other.contents.contains("TypeError"),
+        "anotherFunction should omit GuardCheck TypeError, got: {}",
+        h_other.contents
+    );
+
+    let f_scale = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function sc$0ale(b) {\n",
+        "  if (b > 10 || b < 0) throw new RangeError('range');\n",
+        "  b = b * 10;\n",
+        "  return b;\n",
+        "}\n",
+    ));
+    let h_scale = hover(&f_scale.db, f_scale.cursor_file, f_scale.cursor_offset).unwrap();
+    assert_eq!(
+        h_scale.contents,
+        "```js\n(function) scale: (b: number ([0, 10])) => number ([0, 100])\n// may throw: RangeError\n```"
+    );
+}

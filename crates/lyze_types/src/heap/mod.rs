@@ -30,7 +30,7 @@ impl HeapFact {
         match (self, other) {
             (Self::Array(a), Self::Array(b)) => Some(Self::Array(a.join(b))),
             (Self::Shape(a), Self::Shape(b)) => Some(Self::Shape(a.join(b, store))),
-            (Self::Collection(a), Self::Collection(b)) => Some(Self::Collection(a.join(b))),
+            (Self::Collection(a), Self::Collection(b)) => Some(Self::Collection(a.join(b, store))),
             (Self::Instance(a), Self::Instance(b)) if a.nominal_name == b.nominal_name => {
                 Some(Self::Instance(a.join(b, store)))
             }
@@ -47,7 +47,7 @@ impl HeapFact {
         match (self, other) {
             (Self::Array(a), Self::Array(b)) => Some(Self::Array(a.widen(b, thresholds))),
             (Self::Shape(a), Self::Shape(b)) => Some(Self::Shape(a.join(b, store))),
-            (Self::Collection(a), Self::Collection(b)) => Some(Self::Collection(a.join(b))),
+            (Self::Collection(a), Self::Collection(b)) => Some(Self::Collection(a.join(b, store))),
             (Self::Instance(a), Self::Instance(b)) if a.nominal_name == b.nominal_name => {
                 Some(Self::Instance(a.join(b, store)))
             }

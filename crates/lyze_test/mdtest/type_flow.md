@@ -97,3 +97,70 @@ s.send("hi"); // error[always-throws]: Error
   }
 </script>
 ```
+
+## Wave B — Conditional `#state`, Map.delete aliasing, inline freeze/reduce, temporal heap invalidation, contextual tuple
+
+```js
+class Session {
+  #state = "closed";
+  maybeOpen(cond) {
+    if (cond) {
+      this.#state = "open";
+    }
+  }
+  send(msg) {
+    if (this.#state !== "open") throw new Error("closed");
+    return msg;
+  }
+}
+
+const s1 = new Session();
+s1.maybeOpen(true);
+s1.send("ok");
+
+const s2 = new Session();
+s2.maybeOpen(Math.random() > 0.5);
+s2.send("maybe");
+
+const m = new Map();
+const k = "a";
+m.set(k, "hello");
+m.delete("a");
+m.get(k).toUpperCase(); // error[nullable-access]: undefined
+
+const o1 = Object.freeze({ x: 1 });
+o1.x = 2; // error[always-throws]: frozen object
+
+const a2 = Object.freeze([1]);
+a2.push(2); // error[always-throws]: frozen object
+
+[].reduce((a, b) => a + b); // error[always-throws]: empty array
+
+/** @returns {[{id: number}, null] | [null, {msg: string}]} */
+function getRes() {
+  return [{ id: 1 }, null];
+}
+const [resData, resErr] = getRes();
+if (resErr === null) {
+  resData.id; // revealed: number
+}
+export { getRes };
+```
+
+## Wave B — Cross-module class `#private` typestate
+
+```js path=session.js
+export class Session {
+  #state = "closed";
+  send(msg) {
+    if (this.#state !== "open") throw new Error("closed");
+    return msg;
+  }
+}
+```
+
+```js path=main.js
+import { Session } from "./session.js";
+const s = new Session();
+s.send("before open"); // error[always-throws]: Error
+```

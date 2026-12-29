@@ -90,17 +90,34 @@ impl<'a> InferCtx<'a> {
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN),
             Expr::Array(items) => {
-                let mut elem_tys = Vec::new();
-                let mut has_spread = false;
+                let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
                 let count = items.len();
-                for item in items {
+                let tuple_candidates: Vec<Vec<TypeId>> =
+                    if !has_spread && let Some(ctx_ty) = contextual {
+                        match self.store.get(ctx_ty).clone() {
+                            Ty::Tuple(ts) if ts.len() == count => vec![ts],
+                            Ty::Union(members) => members
+                                .into_iter()
+                                .filter_map(|m| match self.store.get(m).clone() {
+                                    Ty::Tuple(ts) if ts.len() == count => Some(ts),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                let unique_tuple = (tuple_candidates.len() == 1).then(|| &tuple_candidates[0]);
+                let mut elem_tys = Vec::new();
+                for (idx, item) in items.into_iter().enumerate() {
                     match item {
                         ArrayItem::Expr(e) => {
-                            let t = self.infer_expr(e, env, None);
+                            let item_ctx = unique_tuple.and_then(|ts| ts.get(idx).copied());
+                            let t = self.infer_expr(e, env, item_ctx);
                             elem_tys.push(self.store.widen_union_literals(t));
                         }
                         ArrayItem::Spread(e) => {
-                            has_spread = true;
                             let t = self.infer_expr(e, env, None);
                             match self.store.get(t).clone() {
                                 Ty::Array(et) => elem_tys.push(et),
@@ -110,18 +127,34 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 }
-                let elem = if elem_tys.is_empty() {
-                    TypeStore::NEVER
-                } else {
-                    self.store.union(elem_tys)
-                };
                 let fact = if has_spread {
                     crate::heap::ArrayFact::unknown()
                 } else {
                     crate::heap::ArrayFact::literal(count)
                 };
                 self.pending_expr_fact = Some((expr_id, crate::heap::HeapFact::Array(fact)));
-                self.store.array(elem)
+                if !tuple_candidates.is_empty() && elem_tys.len() == count {
+                    let cand_tuple = self.store.intern(Ty::Tuple(elem_tys.clone()));
+                    if let Some(ctx_ty) = contextual
+                        && self.store.is_assignable(cand_tuple, ctx_ty)
+                    {
+                        cand_tuple
+                    } else {
+                        let elem = if elem_tys.is_empty() {
+                            TypeStore::NEVER
+                        } else {
+                            self.store.union(elem_tys)
+                        };
+                        self.store.array(elem)
+                    }
+                } else {
+                    let elem = if elem_tys.is_empty() {
+                        TypeStore::NEVER
+                    } else {
+                        self.store.union(elem_tys)
+                    };
+                    self.store.array(elem)
+                }
             }
             Expr::Object(props) => {
                 let ty = self.infer_object_literal(props, env);
@@ -345,7 +378,7 @@ impl<'a> InferCtx<'a> {
                             {
                                 sf.delete_prop(&prop);
                             }
-                            env.heap.bump_rev(alloc);
+                            self.bump_heap_rev(env, alloc);
                         }
                     }
                     Expr::Index { object, .. } => {
@@ -356,7 +389,7 @@ impl<'a> InferCtx<'a> {
                             {
                                 af.dense = false;
                             }
-                            env.heap.bump_rev(alloc);
+                            self.bump_heap_rev(env, alloc);
                         }
                     }
                     _ => {}
@@ -792,7 +825,7 @@ impl<'a> InferCtx<'a> {
                         if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc) {
                             sf.set_prop(prop.clone(), widened);
                         }
-                        env.heap.bump_rev(alloc);
+                        self.bump_heap_rev(env, alloc);
                     }
                     if let Some(map) = self.empty_obj_bindings.get_mut(&b) {
                         map.entry(prop.clone())
@@ -826,7 +859,7 @@ impl<'a> InferCtx<'a> {
                 let _ = self.infer_expr(object, env, None);
                 let _ = self.infer_expr(index, env, None);
                 if let Some(alloc) = self.expr_alloc_id(object, env) {
-                    env.heap.bump_rev(alloc);
+                    self.bump_heap_rev(env, alloc);
                 }
                 val_ty
             }

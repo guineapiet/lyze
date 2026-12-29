@@ -231,7 +231,26 @@ impl<'a> InferCtx<'a> {
         } else {
             let widened: Vec<TypeId> = returns
                 .into_iter()
-                .map(|r| self.store.widen_union_literals(r))
+                .map(|r| match self.store.get(r) {
+                    Ty::RefinedNumber(nd)
+                        if !nd.is_bottom()
+                            && !(nd.intervals.len() == 1
+                                && matches!(
+                                    nd.intervals[0].lo.val,
+                                    crate::domain::BoundVal::NegInf
+                                )
+                                && matches!(
+                                    nd.intervals[0].hi.val,
+                                    crate::domain::BoundVal::PosInf
+                                )
+                                && !nd.is_int) =>
+                    {
+                        r
+                    }
+                    Ty::RefinedString(sd) if !sd.is_top() => r,
+                    Ty::RefinedBigInt(_) => r,
+                    _ => self.store.widen_union_literals(r),
+                })
                 .collect();
             self.store.union(widened)
         };
@@ -441,13 +460,22 @@ impl<'a> InferCtx<'a> {
             instance_props.insert(method.name.clone(), prop_ty);
         }
 
-        let final_inst = self.store.build_object_from_map(
+        let final_inst_base = self.store.build_object_from_map(
             instance_props
                 .into_iter()
                 .map(|(k, v)| (k, (v, false)))
                 .collect(),
             Some(nom),
         );
+        let final_inst = if let Some(b) = class.name
+            && let Some(init_map) = self.class_init_fields.get(&b)
+            && !init_map.is_empty()
+        {
+            let init_vec = init_map.iter().map(|(k, &v)| (k.clone(), v)).collect();
+            self.store.set_object_init_fields(final_inst_base, init_vec)
+        } else {
+            final_inst_base
+        };
         self.store.set_nominal_instance_ty(nom, final_inst);
 
         if let Some(b) = class.name {

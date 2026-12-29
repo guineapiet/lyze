@@ -103,6 +103,17 @@ impl BddArena {
     }
 
     fn apply_bin(&mut self, a: GuardId, b: GuardId, is_or: bool) -> GuardId {
+        let mut memo = HashMap::new();
+        self.apply_bin_memo(a, b, is_or, &mut memo)
+    }
+
+    fn apply_bin_memo(
+        &mut self,
+        a: GuardId,
+        b: GuardId,
+        is_or: bool,
+        memo: &mut HashMap<(bool, GuardId, GuardId), GuardId>,
+    ) -> GuardId {
         if !is_or {
             if a == GuardId::FALSE || b == GuardId::FALSE {
                 return GuardId::FALSE;
@@ -131,6 +142,11 @@ impl BddArena {
             }
         }
 
+        let key = if a <= b { (is_or, a, b) } else { (is_or, b, a) };
+        if let Some(&cached) = memo.get(&key) {
+            return cached;
+        }
+
         let Some(na) = self.node(a).cloned() else {
             return b;
         };
@@ -141,19 +157,21 @@ impl BddArena {
         let ka = self.atom_key(na.atom_idx);
         let kb = self.atom_key(nb.atom_idx);
 
-        if na.atom_idx == nb.atom_idx {
-            let low = self.apply_bin(na.low, nb.low, is_or);
-            let high = self.apply_bin(na.high, nb.high, is_or);
+        let res = if na.atom_idx == nb.atom_idx {
+            let low = self.apply_bin_memo(na.low, nb.low, is_or, memo);
+            let high = self.apply_bin_memo(na.high, nb.high, is_or, memo);
             self.mk_node(na.atom_idx, low, high)
         } else if ka < kb {
-            let low = self.apply_bin(na.low, b, is_or);
-            let high = self.apply_bin(na.high, b, is_or);
+            let low = self.apply_bin_memo(na.low, b, is_or, memo);
+            let high = self.apply_bin_memo(na.high, b, is_or, memo);
             self.mk_node(na.atom_idx, low, high)
         } else {
-            let low = self.apply_bin(a, nb.low, is_or);
-            let high = self.apply_bin(a, nb.high, is_or);
+            let low = self.apply_bin_memo(a, nb.low, is_or, memo);
+            let high = self.apply_bin_memo(a, nb.high, is_or, memo);
             self.mk_node(nb.atom_idx, low, high)
-        }
+        };
+        memo.insert(key, res);
+        res
     }
 
     pub fn collect_atoms(&self, g: GuardId, out: &mut Vec<u16>) {
@@ -235,7 +253,11 @@ impl BddArena {
             };
             let low = rebuild_node(old_bdd, new_bdd, atom_map, guard_map, node.low);
             let high = rebuild_node(old_bdd, new_bdd, atom_map, guard_map, node.high);
-            let res = new_bdd.mk_node(new_atom, low, high);
+            let a_g = new_bdd.mk_node(new_atom, GuardId::FALSE, GuardId::TRUE);
+            let na_g = new_bdd.not(a_g);
+            let t = new_bdd.and(a_g, high);
+            let f = new_bdd.and(na_g, low);
+            let res = new_bdd.or(t, f);
             guard_map.insert(g, res);
             res
         }
@@ -264,6 +286,35 @@ impl BddArena {
                     out.push(atom.clone());
                 }
                 cur = node.high;
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn extract_signed_conjuncts(&self, g: GuardId) -> Vec<(GuardAtom, bool)> {
+        let mut out = Vec::new();
+        if g.0 < 2 {
+            return out;
+        }
+        let mut cur = g;
+        let mut seen = Vec::new();
+        while let Some(node) = self.node(cur) {
+            if seen.contains(&cur) {
+                break;
+            }
+            seen.push(cur);
+            if node.low == GuardId::FALSE && node.high != GuardId::FALSE {
+                if let Some(atom) = self.atoms.get(node.atom_idx as usize) {
+                    out.push((atom.clone(), false));
+                }
+                cur = node.high;
+            } else if node.high == GuardId::FALSE && node.low != GuardId::FALSE {
+                if let Some(atom) = self.atoms.get(node.atom_idx as usize) {
+                    out.push((atom.clone(), true));
+                }
+                cur = node.low;
             } else {
                 break;
             }

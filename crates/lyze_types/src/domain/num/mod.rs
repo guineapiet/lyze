@@ -108,6 +108,19 @@ impl NumDomain {
         }
     }
 
+    pub fn explicit_nan() -> Self {
+        Self::nan_only()
+    }
+
+    pub fn pos_inf() -> Self {
+        Self {
+            intervals: vec![Interval::singleton(f64::INFINITY)],
+            is_int: false,
+            nan: NanState::Absent,
+            zero_sign: ZeroSign::Both,
+        }
+    }
+
     pub fn bottom() -> Self {
         Self {
             intervals: Vec::new(),

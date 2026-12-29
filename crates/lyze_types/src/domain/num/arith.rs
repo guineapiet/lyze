@@ -31,6 +31,14 @@ impl NumDomain {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
         }
+        if self.is_pure_nan() || other.is_pure_nan() {
+            return Self::explicit_nan();
+        }
+        if (self.is_only_pos_inf() && other.is_only_neg_inf())
+            || (self.is_only_neg_inf() && other.is_only_pos_inf())
+        {
+            return Self::explicit_nan();
+        }
         let mut out = Vec::new();
         for &a in &self.intervals {
             for &b in &other.intervals {
@@ -69,6 +77,14 @@ impl NumDomain {
     pub fn mul(&self, other: &Self) -> Self {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
+        }
+        if self.is_pure_nan() || other.is_pure_nan() {
+            return Self::explicit_nan();
+        }
+        if (self.is_only_inf() && other.is_only_zero())
+            || (self.is_only_zero() && other.is_only_inf())
+        {
+            return Self::explicit_nan();
         }
         let mut out = Vec::new();
         let mut nan = self.nan.max(other.nan);
@@ -152,6 +168,14 @@ impl NumDomain {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
         }
+        if self.is_pure_nan() || other.is_pure_nan() {
+            return Self::explicit_nan();
+        }
+        if (self.is_only_zero() && other.is_only_zero())
+            || (self.is_only_inf() && other.is_only_inf())
+        {
+            return Self::explicit_nan();
+        }
         let mut nan = self.nan.max(other.nan);
         if other.contains_finite(0.0) {
             if self.contains_finite(0.0) {
@@ -205,8 +229,14 @@ impl NumDomain {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
         }
+        if self.is_pure_nan() || other.is_pure_nan() {
+            return Self::explicit_nan();
+        }
+        if self.is_only_inf() || other.is_only_zero() {
+            return Self::explicit_nan();
+        }
         let mut nan = self.nan.max(other.nan);
-        if other.contains_finite(0.0) {
+        if self.has_pos_inf() || self.has_neg_inf() || other.contains_finite(0.0) {
             nan = NanState::Explicit;
         }
         if let (Some(a_lo), Some(a_hi), Some(b_lo), Some(b_hi)) = (
@@ -292,6 +322,9 @@ impl NumDomain {
     }
 
     pub fn math_floor(&self) -> Self {
+        if self.is_pure_nan() {
+            return Self::explicit_nan();
+        }
         let out = self
             .intervals
             .iter()
@@ -321,6 +354,9 @@ impl NumDomain {
     }
 
     pub fn math_ceil(&self) -> Self {
+        if self.is_pure_nan() {
+            return Self::explicit_nan();
+        }
         let out = self
             .intervals
             .iter()
@@ -350,6 +386,9 @@ impl NumDomain {
     }
 
     pub fn math_trunc(&self) -> Self {
+        if self.is_pure_nan() {
+            return Self::explicit_nan();
+        }
         let out = self
             .intervals
             .iter()
@@ -373,6 +412,9 @@ impl NumDomain {
     }
 
     pub fn math_round(&self) -> Self {
+        if self.is_pure_nan() {
+            return Self::explicit_nan();
+        }
         let out = self
             .intervals
             .iter()
@@ -396,6 +438,9 @@ impl NumDomain {
     }
 
     pub fn math_abs(&self) -> Self {
+        if self.is_pure_nan() {
+            return Self::explicit_nan();
+        }
         let mut out = Vec::new();
         for &iv in &self.intervals {
             let lo = iv.lo.val.as_f64();
@@ -531,5 +576,34 @@ impl NumDomain {
         self.intervals
             .iter()
             .all(|iv| iv.lo.val.is_finite() && iv.hi.val.is_finite())
+    }
+
+    fn is_pure_nan(&self) -> bool {
+        self.intervals.is_empty() && self.nan != NanState::Absent
+    }
+
+    fn is_only_zero(&self) -> bool {
+        self.nan == NanState::Absent
+            && self
+                .singleton_f64()
+                .is_some_and(|b| f64::from_bits(b) == 0.0)
+    }
+
+    fn is_only_pos_inf(&self) -> bool {
+        self.nan == NanState::Absent
+            && self.intervals.len() == 1
+            && matches!(self.intervals[0].lo.val, BoundVal::PosInf)
+            && matches!(self.intervals[0].hi.val, BoundVal::PosInf)
+    }
+
+    fn is_only_neg_inf(&self) -> bool {
+        self.nan == NanState::Absent
+            && self.intervals.len() == 1
+            && matches!(self.intervals[0].lo.val, BoundVal::NegInf)
+            && matches!(self.intervals[0].hi.val, BoundVal::NegInf)
+    }
+
+    fn is_only_inf(&self) -> bool {
+        self.is_only_pos_inf() || self.is_only_neg_inf()
     }
 }

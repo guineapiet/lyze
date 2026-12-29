@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use lyze_hir::BindingId;
 
-use crate::ty::{TypeId, TypeStore};
+use crate::ty::{Ty, TypeId, TypeStore};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MutabilityTier {
@@ -98,6 +98,7 @@ pub enum KeyWitness {
 pub struct CollectionFact {
     pub is_map: bool,
     pub must_have: Vec<KeyWitness>,
+    pub inferred_val: Option<TypeId>,
 }
 
 impl CollectionFact {
@@ -105,6 +106,7 @@ impl CollectionFact {
         Self {
             is_map: true,
             must_have: Vec::new(),
+            inferred_val: None,
         }
     }
 
@@ -112,7 +114,16 @@ impl CollectionFact {
         Self {
             is_map: false,
             must_have: Vec::new(),
+            inferred_val: None,
         }
+    }
+
+    pub fn record_val_ty(&mut self, ty: TypeId, store: &mut TypeStore) {
+        self.inferred_val = Some(match self.inferred_val {
+            Some(prev) if prev != ty => store.union([prev, ty]),
+            Some(prev) => prev,
+            None => ty,
+        });
     }
 
     pub fn has_key(&self, key: &KeyWitness) -> bool {
@@ -128,24 +139,79 @@ impl CollectionFact {
         }
     }
 
-    pub fn remove_key(&mut self, key: &KeyWitness) {
-        self.must_have.retain(|k| k != key);
+    pub fn remove_key_overlapping(
+        &mut self,
+        key: Option<&KeyWitness>,
+        key_ty: TypeId,
+        store: &TypeStore,
+        binding_types: &[TypeId],
+    ) {
+        self.must_have.retain(|w| {
+            if let Some(k) = key
+                && w == k
+            {
+                return false;
+            }
+            match w {
+                KeyWitness::Lit(lit) => key_lit_disjoint(lit, key_ty, store),
+                KeyWitness::Var(b, _) => binding_types
+                    .get(b.0 as usize)
+                    .is_some_and(|&b_ty| store.is_disjoint(b_ty, key_ty)),
+            }
+        });
     }
 
     pub fn clear(&mut self) {
         self.must_have.clear();
     }
 
-    pub fn join(&self, other: &Self) -> Self {
+    pub fn join(&self, other: &Self, store: &mut TypeStore) -> Self {
         let must_have = self
             .must_have
             .iter()
             .filter(|k| other.must_have.contains(k))
             .cloned()
             .collect();
+        let inferred_val = match (self.inferred_val, other.inferred_val) {
+            (Some(a), Some(b)) if a != b => Some(store.union([a, b])),
+            (Some(a), Some(_)) => Some(a),
+            (a, b) => a.or(b),
+        };
         Self {
             is_map: self.is_map && other.is_map,
             must_have,
+            inferred_val,
         }
+    }
+}
+
+fn key_lit_disjoint(lit: &KeyLit, ty: TypeId, store: &TypeStore) -> bool {
+    match store.get(ty) {
+        Ty::Union(members) => members.iter().all(|&m| key_lit_disjoint(lit, m, store)),
+        Ty::StringLiteral(s) => match lit {
+            KeyLit::Str(ls) => ls.as_ref() != s.as_ref(),
+            _ => true,
+        },
+        Ty::RefinedString(sd) => match lit {
+            KeyLit::Str(ls) => sd.singleton_str().is_some_and(|s| s != ls.as_ref()),
+            _ => true,
+        },
+        Ty::NumberLiteral(bits) => match lit {
+            KeyLit::Num(ln) => *ln != *bits,
+            _ => true,
+        },
+        Ty::RefinedNumber(nd) => match lit {
+            KeyLit::Num(ln) => nd.singleton_f64().is_some_and(|b| b != *ln),
+            _ => true,
+        },
+        Ty::BoolLiteral(b) => match lit {
+            KeyLit::Bool(lb) => *lb != *b,
+            _ => true,
+        },
+        Ty::String => !matches!(lit, KeyLit::Str(_)),
+        Ty::Number => !matches!(lit, KeyLit::Num(_)),
+        Ty::Boolean => !matches!(lit, KeyLit::Bool(_)),
+        Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error => false,
+        _ => true,
     }
 }

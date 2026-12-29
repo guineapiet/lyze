@@ -4,7 +4,7 @@ use crate::ty::ExportedTy;
 pub type HeapDelta = Vec<(Box<str>, ExportedTy)>;
 
 pub(crate) const MAX_SYM_NODES: usize = 64;
-pub(crate) const MAX_BDD_NODES: usize = 32;
+pub(crate) const MAX_BDD_NODES: usize = 128;
 pub(crate) const MAX_INSTANTIATION_DEPTH: u8 = 6;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -292,6 +292,7 @@ pub struct ExportedFnSummary {
     pub post_guard: GuardId,
     pub pred_corr: Option<(GuardId, GuardId)>,
     pub params: Vec<ParamContract>,
+    pub inferred_params: Vec<Option<ExportedTy>>,
     pub is_async: bool,
 }
 

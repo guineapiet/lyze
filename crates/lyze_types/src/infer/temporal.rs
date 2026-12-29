@@ -15,11 +15,17 @@ pub(crate) struct WriteLogEntry {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct HeapMutLogEntry {
+    pub(super) alloc: crate::heap::AllocId,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct DeferredClosure {
     pub(super) expr_id: ExprId,
     pub(super) func: FunctionData,
     pub(super) def_env: FlowEnv,
     pub(super) capture_mark: usize,
+    pub(super) heap_mut_mark: usize,
     pub(super) contextual_sig: Option<FnSig>,
     pub(super) param_tys: Vec<TypeId>,
     pub(super) rest_param_ty: Option<TypeId>,
@@ -40,6 +46,11 @@ impl<'a> InferCtx<'a> {
             ty,
             is_for_let_update,
         });
+    }
+
+    pub(super) fn bump_heap_rev(&mut self, env: &mut FlowEnv, alloc: crate::heap::AllocId) {
+        env.heap.bump_rev(alloc);
+        self.heap_mut_log.push(HeapMutLogEntry { alloc });
     }
 
     pub(super) fn collect_for_let_bindings(&self, init: Option<StmtId>) -> Vec<BindingId> {
@@ -125,6 +136,13 @@ impl<'a> InferCtx<'a> {
                 }
             }
             env.heap.upper_bounds.retain(|edge| edge.var != lb);
+        }
+
+        for entry in self.heap_mut_log.iter().skip(dc.heap_mut_mark) {
+            if entry.alloc.0 as usize >= env.heap.facts.len() {
+                continue;
+            }
+            env.heap.invalidate_alloc(entry.alloc, &self.store);
         }
 
         if !mutated_after.is_empty() {
@@ -225,6 +243,7 @@ impl<'a> InferCtx<'a> {
                 func: func.clone(),
                 def_env: def_env.clone(),
                 capture_mark: self.write_log.len(),
+                heap_mut_mark: self.heap_mut_log.len(),
                 contextual_sig: contextual_sig.cloned(),
                 param_tys: sig.params.iter().map(|p| p.ty).collect(),
                 rest_param_ty: sig.rest_param,

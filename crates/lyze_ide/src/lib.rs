@@ -11,8 +11,8 @@ use lyze_hir::{
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
 use lyze_types::{
-    CallThrowInfo, EnvKind, FnSig, InferOptions, Ty, TypeId, TypeStore, builtin_globals,
-    infer_unit, list_properties,
+    CallThrowInfo, EnvKind, ExportedTy, FnSig, InferOptions, ThrowKind, Ty, TypeId, TypeStore,
+    builtin_globals, infer_unit, list_properties,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -513,15 +513,66 @@ fn format_importmap_target(db: &dyn Db, html_file: SourceFile, raw_val: &str) ->
     }
 }
 
-fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
-    let Ty::Function(sig) = store.get(ty) else {
-        return None;
-    };
-    if sig.throws.is_empty() {
-        return None;
+fn format_exported_param_ty(store: &TypeStore, exp: &ExportedTy) -> String {
+    match exp {
+        ExportedTy::String => "string".to_string(),
+        ExportedTy::Number => "number".to_string(),
+        ExportedTy::Boolean => "boolean".to_string(),
+        ExportedTy::BigInt => "bigint".to_string(),
+        ExportedTy::Symbol => "symbol".to_string(),
+        ExportedTy::Undefined => "undefined".to_string(),
+        ExportedTy::Null => "null".to_string(),
+        ExportedTy::RefinedNumber(nd) => nd.display(false),
+        ExportedTy::RefinedString(sd) => sd.display(),
+        ExportedTy::RefinedBigInt(bd) => bd.display(),
+        _ => {
+            let mut tmp = store.clone();
+            let id = lyze_types::import_ty(&mut tmp, exp);
+            tmp.display(id)
+        }
     }
-    let names: Vec<String> = sig
-        .throws
+}
+
+fn format_fn_sig_param_ty(store: &TypeStore, sig: &FnSig, idx: usize, ty: TypeId) -> String {
+    if matches!(store.get(ty), Ty::Dynamic(_))
+        && let Some(summary) = &sig.summary
+        && let Some(Some(exp)) = summary.inferred_params.get(idx)
+    {
+        return format_exported_param_ty(store, exp);
+    }
+    store.display(ty)
+}
+
+fn format_fn_display(store: &TypeStore, sig: &FnSig) -> String {
+    let mut parts: Vec<String> = sig
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let opt = if p.optional { "?" } else { "" };
+            let pty = format_fn_sig_param_ty(store, sig, i, p.ty);
+            format!("{}{opt}: {pty}", p.name)
+        })
+        .collect();
+    if let Some(rest) = sig.rest_param {
+        parts.push(format!("...rest: {}[]", store.display(rest)));
+    }
+    format!("({}) => {}", parts.join(", "), store.display(sig.ret))
+}
+
+fn fn_domain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {
+    if let Some(summary) = &sig.summary {
+        let mut names: Vec<String> = summary
+            .throws
+            .iter()
+            .filter(|gt| matches!(gt.kind, ThrowKind::DomainFailure))
+            .map(|gt| gt.err_shape.display_name().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        return names;
+    }
+    sig.throws
         .iter()
         .map(|&t| {
             if let Ty::Object(obj) = store.get(t)
@@ -531,8 +582,25 @@ fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
             }
             store.display(t)
         })
-        .collect();
+        .collect()
+}
+
+fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
+    let Ty::Function(sig) = store.get(ty) else {
+        return None;
+    };
+    let names = fn_domain_throw_names(store, sig);
+    if names.is_empty() {
+        return None;
+    }
     Some(format!("// may throw: {}", names.join(" | ")))
+}
+
+fn display_ty_for_hover(store: &TypeStore, ty: TypeId) -> String {
+    if let Ty::Function(sig) = store.get(ty) {
+        return format_fn_display(store, sig);
+    }
+    store.display(ty)
 }
 
 fn format_binding_hover(
@@ -543,8 +611,8 @@ fn format_binding_hover(
     life_ty: TypeId,
 ) -> String {
     let kind = binding_kind_label(binding_kind);
-    let flow_display = store.display(flow_ty);
-    let life_display = store.display(life_ty);
+    let flow_display = display_ty_for_hover(store, flow_ty);
+    let life_display = display_ty_for_hover(store, life_ty);
     let throw_line = fn_throw_suffix(store, flow_ty)
         .or_else(|| fn_throw_suffix(store, life_ty))
         .map(|s| format!("\n{s}"))
@@ -1097,9 +1165,10 @@ fn format_fn_sig_info(
 ) -> SignatureInfo {
     let mut params = Vec::with_capacity(sig.params.len() + usize::from(sig.rest_param.is_some()));
     let mut param_labels = Vec::with_capacity(params.capacity());
-    for p in &sig.params {
+    for (i, p) in sig.params.iter().enumerate() {
         let opt = if p.optional { "?" } else { "" };
-        let label = format!("{}{opt}: {}", p.name, store.display(p.ty));
+        let pty = format_fn_sig_param_ty(store, sig, i, p.ty);
+        let label = format!("{}{opt}: {pty}", p.name);
         param_labels.push(label.clone());
         params.push(ParamInfo { label });
     }
@@ -1110,20 +1179,9 @@ fn format_fn_sig_info(
     }
     let ret = store.display(sig.ret);
     let label = format!("({}) => {ret}", param_labels.join(", "));
-    let throw_doc = if !sig.throws.is_empty() {
-        let names: Vec<String> = sig
-            .throws
-            .iter()
-            .map(|&t| {
-                if let Ty::Object(obj) = store.get(t)
-                    && let Some(nom) = obj.nominal
-                {
-                    return store.nominal_name(nom).to_string();
-                }
-                store.display(t)
-            })
-            .collect();
-        Some(format!("may throw: {}", names.join(" | ")))
+    let throw_names = fn_domain_throw_names(store, sig);
+    let throw_doc = if !throw_names.is_empty() {
+        Some(format!("may throw: {}", throw_names.join(" | ")))
     } else {
         None
     };
