@@ -412,4 +412,305 @@ mod tests {
         assert_eq!(count_after, 1);
         assert_eq!(DOWNSTREAM_CALLS.load(Ordering::SeqCst), 1);
     }
+
+    fn assert_span_lengths(db: &RootDatabase, file: SourceFile) {
+        let unit = JsUnit::Standalone(file);
+        let hir = unit_hir(db, unit);
+        let sm = unit_source_map(db, unit);
+        assert_eq!(sm.expr_spans.len(), hir.exprs.len());
+        assert_eq!(sm.stmt_spans.len(), hir.stmts.len());
+    }
+
+    #[test]
+    fn arena_literals_and_operators() {
+        use crate::hir::{BinaryOp, Expr, LogicalOp, Stmt, UnaryOp};
+
+        let db = RootDatabase::default();
+        let file = make_file(
+            &db,
+            "/ops.js",
+            FileKind::Js,
+            "const n = null;\nconst u = undefined;\nconst b = true;\nconst x = 42;\nconst z = -0.0;\nconst s = 'hi';\nconst bi = 1n;\nconst r = /abc/g;\nconst t = `a${x}b`;\nconst bin = 1 + 2 * 3;\nconst log = (b && u) || (n ?? s);\nconst un = !b;\nconst cond = b ? x : 0;\n",
+        );
+        let hir = unit_hir(&db, JsUnit::Standalone(file));
+        assert_span_lengths(&db, file);
+        assert!(!hir.has_syntax_errors);
+        assert_eq!(hir.root_stmts.len(), 13);
+
+        let init_of = |idx: usize| -> &Expr {
+            let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[idx].0 as usize]
+            else {
+                panic!("expected VarDecl at stmt {idx}");
+            };
+            let init = declarators[0].init.expect("expected init");
+            &hir.exprs[init.0 as usize]
+        };
+
+        assert_eq!(init_of(0), &Expr::Null);
+        assert_eq!(init_of(1), &Expr::Undefined);
+        assert_eq!(init_of(2), &Expr::Bool(true));
+        assert_eq!(init_of(3), &Expr::Number(42.0f64.to_bits()));
+        assert_eq!(init_of(5), &Expr::Str("hi".into()));
+        assert_eq!(init_of(6), &Expr::BigInt);
+        assert_eq!(init_of(7), &Expr::RegExp);
+        assert!(matches!(init_of(8), Expr::Template(parts) if parts.len() == 1));
+        assert!(matches!(
+            init_of(9),
+            Expr::Binary {
+                op: BinaryOp::Add,
+                ..
+            }
+        ));
+        assert!(matches!(
+            init_of(10),
+            Expr::Logical {
+                op: LogicalOp::Or,
+                ..
+            }
+        ));
+        assert!(matches!(
+            init_of(11),
+            Expr::Unary {
+                op: UnaryOp::Not,
+                ..
+            }
+        ));
+        assert!(matches!(init_of(12), Expr::Conditional { .. }));
+
+        assert!(matches!(
+            init_of(4),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn arena_optional_chaining_objects_arrays() {
+        use crate::hir::{ArrayItem, Expr, ObjectProp, Stmt};
+
+        let db = RootDatabase::default();
+        let file = make_file(
+            &db,
+            "/chain.js",
+            FileKind::Js,
+            "const a = {};\nconst r = a?.b?.c();\nconst i = a?.[0];\nconst arr = [1, ...[2]];\nconst obj = { k: 1, [r]: 2, ...a };\n",
+        );
+        let hir = unit_hir(&db, JsUnit::Standalone(file));
+        assert_span_lengths(&db, file);
+        assert!(!hir.has_syntax_errors);
+
+        let init_of = |idx: usize| -> &Expr {
+            let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[idx].0 as usize]
+            else {
+                panic!("expected VarDecl at stmt {idx}");
+            };
+            &hir.exprs[declarators[0].init.unwrap().0 as usize]
+        };
+
+        let Expr::Call {
+            callee, optional, ..
+        } = init_of(1)
+        else {
+            panic!("expected Call expr");
+        };
+        assert!(!optional);
+        let Expr::Member {
+            object,
+            prop,
+            optional: opt_c,
+        } = &hir.exprs[callee.0 as usize]
+        else {
+            panic!("expected Member c");
+        };
+        assert_eq!(&**prop, "c");
+        assert!(*opt_c);
+        assert!(matches!(
+            &hir.exprs[object.0 as usize],
+            Expr::Member {
+                prop,
+                optional: true,
+                ..
+            } if &**prop == "b"
+        ));
+
+        assert!(matches!(init_of(2), Expr::Index { optional: true, .. }));
+        assert!(matches!(
+            init_of(3),
+            Expr::Array(items) if matches!(items.as_slice(), [ArrayItem::Expr(_), ArrayItem::Spread(_)])
+        ));
+        assert!(matches!(
+            init_of(4),
+            Expr::Object(props)
+                if props.len() == 3
+                    && matches!(&props[0], ObjectProp::Prop { key, .. } if &**key == "k")
+                    && matches!(&props[1], ObjectProp::Computed { .. })
+                    && matches!(&props[2], ObjectProp::Spread(_))
+        ));
+    }
+
+    #[test]
+    fn arena_destructuring_patterns_with_defaults() {
+        use crate::hir::{Expr, Pattern, Stmt};
+
+        let db = RootDatabase::default();
+        let file = make_file(
+            &db,
+            "/pat.js",
+            FileKind::Js,
+            "const obj = {};\nconst { a = 1, b } = obj;\nconst [x, , y = 2] = [10, 20, 30];\n",
+        );
+        let hir = unit_hir(&db, JsUnit::Standalone(file));
+        assert_span_lengths(&db, file);
+
+        let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[1].0 as usize] else {
+            panic!("expected obj VarDecl");
+        };
+        let Pattern::Object(entries) = &declarators[0].pattern else {
+            panic!("expected Pattern::Object");
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(&*entries[0].0, "a");
+        assert!(matches!(entries[0].1, Pattern::Ident(_)));
+        assert!(matches!(
+            &hir.exprs[entries[0].2.unwrap().0 as usize],
+            Expr::Number(_)
+        ));
+        assert_eq!(&*entries[1].0, "b");
+        assert!(entries[1].2.is_none());
+
+        let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[2].0 as usize] else {
+            panic!("expected arr VarDecl");
+        };
+        let Pattern::Array(items) = &declarators[0].pattern else {
+            panic!("expected Pattern::Array");
+        };
+        assert_eq!(items.len(), 3);
+        assert!(matches!(items[0], (Some(Pattern::Ident(_)), None)));
+        assert!(matches!(items[1], (None, None)));
+        assert!(matches!(items[2], (Some(Pattern::Ident(_)), Some(_))));
+    }
+
+    #[test]
+    fn arena_functions_and_classes() {
+        use crate::hir::{Expr, Stmt};
+
+        let db = RootDatabase::default();
+        let file = make_file(
+            &db,
+            "/fn_class.js",
+            FileKind::Js,
+            "const inc = (x = 0) => x + 1;\nasync function load(...args) { return await args[0]; }\nclass Base {}\nclass Sub extends Base {\n  count = 0;\n  constructor(v) { super(); this.count = v; }\n  get() { return this.count; }\n  static make() { return new Sub(1); }\n}\n",
+        );
+        let hir = unit_hir(&db, JsUnit::Standalone(file));
+        assert_span_lengths(&db, file);
+        assert!(!hir.has_syntax_errors);
+
+        let Stmt::VarDecl { declarators, .. } = &hir.stmts[hir.root_stmts[0].0 as usize] else {
+            panic!("expected arrow VarDecl");
+        };
+        let Expr::Function(arrow) = &hir.exprs[declarators[0].init.unwrap().0 as usize] else {
+            panic!("expected Expr::Function");
+        };
+        assert!(arrow.is_arrow);
+        assert!(!arrow.is_async);
+        assert!(arrow.expr_body.is_some());
+        assert!(arrow.body.is_empty());
+        assert_eq!(arrow.params.len(), 1);
+        assert!(arrow.params[0].default.is_some());
+
+        let Stmt::FunctionDecl(load_fn) = &hir.stmts[hir.root_stmts[1].0 as usize] else {
+            panic!("expected FunctionDecl");
+        };
+        assert!(load_fn.is_async);
+        assert!(!load_fn.is_arrow);
+        assert_eq!(load_fn.params.len(), 1);
+        assert!(load_fn.params[0].is_rest);
+        assert_eq!(load_fn.body.len(), 1);
+
+        let Stmt::ClassDecl(sub) = &hir.stmts[hir.root_stmts[3].0 as usize] else {
+            panic!("expected ClassDecl");
+        };
+        assert!(sub.super_class.is_some());
+        assert!(sub.constructor.is_some());
+        assert_eq!(sub.fields.len(), 1);
+        assert_eq!(&*sub.fields[0].name, "count");
+        assert!(sub.fields[0].init.is_some());
+        assert_eq!(sub.methods.len(), 2);
+        assert_eq!(&*sub.methods[0].name, "get");
+        assert!(!sub.methods[0].is_static);
+        assert_eq!(&*sub.methods[1].name, "make");
+        assert!(sub.methods[1].is_static);
+    }
+
+    #[test]
+    fn arena_imports_and_exports() {
+        use crate::hir::Stmt;
+
+        let db = RootDatabase::default();
+        let file = make_file(
+            &db,
+            "/esm.js",
+            FileKind::Js,
+            "import def, { foo as bar } from './a.js';\nimport * as ns from './b.js';\nexport const v = 1;\nexport { bar as baz };\nexport { q } from './c.js';\nexport * as all from './d.js';\nexport default def;\n",
+        );
+        let hir = unit_hir(&db, JsUnit::Standalone(file));
+        assert_span_lengths(&db, file);
+        assert!(hir.is_module);
+
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[0].0 as usize],
+            Stmt::ImportDecl { source, specifiers }
+                if &**source == "./a.js"
+                    && specifiers.len() == 2
+                    && &*specifiers[0].imported == "default"
+                    && &*specifiers[1].imported == "foo"
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[1].0 as usize],
+            Stmt::ImportDecl { source, specifiers }
+                if &**source == "./b.js"
+                    && specifiers.len() == 1
+                    && &*specifiers[0].imported == "*"
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[2].0 as usize],
+            Stmt::ExportNamed {
+                source: None,
+                decl: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[3].0 as usize],
+            Stmt::ExportNamed {
+                source: None,
+                specifiers,
+                decl: None,
+            } if specifiers.len() == 1 && &*specifiers[0].0 == "bar" && &*specifiers[0].1 == "baz"
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[4].0 as usize],
+            Stmt::ExportNamed {
+                source: Some(src),
+                specifiers,
+                decl: None,
+            } if &**src == "./c.js" && specifiers.len() == 1
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[5].0 as usize],
+            Stmt::ExportAll {
+                source,
+                exported: Some(exp),
+            } if &**source == "./d.js" && &**exp == "all"
+        ));
+        assert!(matches!(
+            &hir.stmts[hir.root_stmts[6].0 as usize],
+            Stmt::ExportDefault {
+                expr: Some(_),
+                decl: None,
+            }
+        ));
+    }
 }

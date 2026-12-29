@@ -4,19 +4,22 @@ use lyze_syntax::{JsParseMode, TextSpan};
 use oxc_ast::ast::{
     Argument, ArrayAssignmentTargetElement, ArrayExpressionElement, ArrowFunctionBody,
     AssignmentOperator, AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty,
-    BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class, ClassElement,
-    Declaration, ExportDefaultDeclarationKind, ExportNamedDeclaration, Expression,
+    BinaryOperator, BindingIdentifier, BindingPattern, CallExpression, ChainElement, Class,
+    ClassElement, Declaration, ExportDefaultDeclarationKind, ExportNamedDeclaration, Expression,
     ForStatementInit, ForStatementLeft, FormalParameters, Function, ImportDeclarationSpecifier,
     JSXAttributeItem, JSXAttributeValue, JSXChild, JSXElement, JSXElementName, JSXExpression,
-    JSXMemberExpressionObject, MemberExpression, ObjectPropertyKind, Program, PropertyKey,
-    SimpleAssignmentTarget, Statement, TemplateLiteral, UnaryOperator, VariableDeclaration,
-    VariableDeclarationKind,
+    JSXMemberExpressionObject, LogicalOperator, MemberExpression, MethodDefinitionKind,
+    ObjectPropertyKind, Program, PropertyKey, SimpleAssignmentTarget, Statement, StringLiteral,
+    TemplateLiteral, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_span::GetSpan;
 
 use crate::hir::{
-    BindingData, BindingId, BindingKind, HirSourceMap, HirUnit, Redeclaration, RedeclarationSpan,
-    ReferenceData, ScopeData, ScopeId, ScopeKind, TopLevelDecl,
+    ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingData, BindingId, BindingKind, ClassData,
+    ClassField, ClassMethod, Expr, ExprId, FunctionData, HirSourceMap, HirUnit, ImportSpec,
+    LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
+    ReferenceData, ScopeData, ScopeId, ScopeKind, Stmt, StmtId, SwitchCase, TopLevelDecl, UnaryOp,
+    VarDeclarator,
 };
 
 pub(crate) fn lower_program(
@@ -33,7 +36,8 @@ pub(crate) fn lower_program(
 
     let mut lowerer = Lowerer::new(is_module, has_syntax_errors, root_strict);
     lowerer.hoist_stmt_list(&program.body, lowerer.root_scope, true);
-    lowerer.visit_stmt_list(&program.body);
+    let root_stmts = lowerer.visit_stmt_list(&program.body);
+    lowerer.hir.root_stmts = root_stmts;
     (lowerer.hir, lowerer.source_map)
 }
 
@@ -95,6 +99,97 @@ fn is_hoisted_or_noop(stmt: &Statement<'_>) -> bool {
     }
 }
 
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else if value == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+fn map_unary_op(op: UnaryOperator) -> UnaryOp {
+    match op {
+        UnaryOperator::Typeof => UnaryOp::Typeof,
+        UnaryOperator::LogicalNot => UnaryOp::Not,
+        UnaryOperator::UnaryNegation => UnaryOp::Neg,
+        UnaryOperator::UnaryPlus => UnaryOp::Plus,
+        UnaryOperator::BitwiseNot => UnaryOp::BitNot,
+        UnaryOperator::Void => UnaryOp::Void,
+        UnaryOperator::Delete => UnaryOp::Delete,
+    }
+}
+
+fn map_binary_op(op: BinaryOperator) -> BinaryOp {
+    match op {
+        BinaryOperator::Addition => BinaryOp::Add,
+        BinaryOperator::Subtraction => BinaryOp::Sub,
+        BinaryOperator::Multiplication => BinaryOp::Mul,
+        BinaryOperator::Division => BinaryOp::Div,
+        BinaryOperator::Remainder => BinaryOp::Mod,
+        BinaryOperator::Exponential => BinaryOp::Pow,
+        BinaryOperator::Equality => BinaryOp::Eq,
+        BinaryOperator::Inequality => BinaryOp::Neq,
+        BinaryOperator::StrictEquality => BinaryOp::StrictEq,
+        BinaryOperator::StrictInequality => BinaryOp::StrictNeq,
+        BinaryOperator::LessThan => BinaryOp::Lt,
+        BinaryOperator::LessEqualThan => BinaryOp::Lte,
+        BinaryOperator::GreaterThan => BinaryOp::Gt,
+        BinaryOperator::GreaterEqualThan => BinaryOp::Gte,
+        BinaryOperator::In => BinaryOp::In,
+        BinaryOperator::Instanceof => BinaryOp::Instanceof,
+        BinaryOperator::BitwiseAnd => BinaryOp::BitAnd,
+        BinaryOperator::BitwiseOR => BinaryOp::BitOr,
+        BinaryOperator::BitwiseXOR => BinaryOp::BitXor,
+        BinaryOperator::ShiftLeft => BinaryOp::Shl,
+        BinaryOperator::ShiftRight => BinaryOp::Shr,
+        BinaryOperator::ShiftRightZeroFill => BinaryOp::Ushr,
+    }
+}
+
+fn map_logical_op(op: LogicalOperator) -> LogicalOp {
+    match op {
+        LogicalOperator::And => LogicalOp::And,
+        LogicalOperator::Or => LogicalOp::Or,
+        LogicalOperator::Coalesce => LogicalOp::NullishCoalesce,
+    }
+}
+
+fn map_assign_op(op: AssignmentOperator) -> AssignOp {
+    match op {
+        AssignmentOperator::Assign => AssignOp::Assign,
+        AssignmentOperator::Addition => AssignOp::AddAssign,
+        _ => AssignOp::OtherAssign,
+    }
+}
+
+fn binding_kind_from_var_decl(kind: VariableDeclarationKind) -> BindingKind {
+    match kind {
+        VariableDeclarationKind::Var => BindingKind::Var,
+        VariableDeclarationKind::Let => BindingKind::Let,
+        VariableDeclarationKind::Const
+        | VariableDeclarationKind::Using
+        | VariableDeclarationKind::AwaitUsing => BindingKind::Const,
+    }
+}
+
+fn string_literal_value(lit: &StringLiteral<'_>) -> Box<str> {
+    lit.value.as_str().unwrap_or_default().into()
+}
+
+fn property_key_static_name(key: &PropertyKey<'_>) -> Option<Box<str>> {
+    match key {
+        PropertyKey::StaticIdentifier(id) => Some(id.name.as_str().into()),
+        PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name).into()),
+        _ => match key.as_expression()? {
+            Expression::StringLiteral(s) => Some(string_literal_value(s)),
+            Expression::NumericLiteral(n) => Some(n.value.to_string().into()),
+            _ => None,
+        },
+    }
+}
+
 struct Lowerer {
     hir: HirUnit,
     source_map: HirSourceMap,
@@ -128,6 +223,22 @@ impl Lowerer {
             predeclared: HashMap::new(),
             order: 0,
         }
+    }
+
+    #[inline]
+    fn alloc_expr(&mut self, expr: Expr, span: TextSpan) -> ExprId {
+        let id = ExprId(self.hir.exprs.len() as u32);
+        self.hir.exprs.push(expr);
+        self.source_map.expr_spans.push(span);
+        id
+    }
+
+    #[inline]
+    fn alloc_stmt(&mut self, stmt: Stmt, span: TextSpan) -> StmtId {
+        let id = StmtId(self.hir.stmts.len() as u32);
+        self.hir.stmts.push(stmt);
+        self.source_map.stmt_spans.push(span);
+        id
     }
 
     #[inline]
@@ -292,32 +403,61 @@ impl Lowerer {
         }
     }
 
-    fn visit_pattern_defaults(&mut self, pattern: &BindingPattern<'_>) {
+    fn lower_pattern_with_defaults(&mut self, pattern: &BindingPattern<'_>) -> Pattern {
         match pattern {
-            BindingPattern::BindingIdentifier(_) => {}
+            BindingPattern::BindingIdentifier(ident) => self
+                .predeclared
+                .get(&(ident.span.start, ident.span.end))
+                .copied()
+                .map_or(Pattern::Other, Pattern::Ident),
             BindingPattern::ObjectPattern(obj) => {
+                let mut entries = Vec::with_capacity(obj.properties.len());
                 for prop in &obj.properties {
                     self.visit_property_key(&prop.key);
-                    self.visit_pattern_defaults(&prop.value);
+                    let key_name = property_key_static_name(&prop.key).unwrap_or_default();
+                    let (inner_pat, default_expr) = self.lower_pattern_and_default(&prop.value);
+                    entries.push((key_name, inner_pat, default_expr));
                 }
                 if let Some(rest) = &obj.rest {
-                    self.visit_pattern_defaults(&rest.argument);
+                    let rest_pat = self.lower_pattern_with_defaults(&rest.argument);
+                    entries.push(("...".into(), rest_pat, None));
                 }
+                Pattern::Object(entries)
             }
             BindingPattern::ArrayPattern(arr) => {
+                let mut entries = Vec::with_capacity(arr.elements.len());
                 for elem in &arr.elements {
                     if let Some(p) = elem.as_binding_pattern() {
-                        self.visit_pattern_defaults(p);
+                        let (inner_pat, default_expr) = self.lower_pattern_and_default(p);
+                        entries.push((Some(inner_pat), default_expr));
+                    } else {
+                        entries.push((None, None));
                     }
                 }
                 if let Some(rest) = &arr.rest {
-                    self.visit_pattern_defaults(&rest.argument);
+                    let rest_pat = self.lower_pattern_with_defaults(&rest.argument);
+                    entries.push((Some(rest_pat), None));
                 }
+                Pattern::Array(entries)
             }
             BindingPattern::AssignmentPattern(assign) => {
-                self.visit_pattern_defaults(&assign.left);
+                let pat = self.lower_pattern_with_defaults(&assign.left);
                 self.visit_expr(&assign.right);
+                pat
             }
+        }
+    }
+
+    fn lower_pattern_and_default(
+        &mut self,
+        pattern: &BindingPattern<'_>,
+    ) -> (Pattern, Option<ExprId>) {
+        if let BindingPattern::AssignmentPattern(assign) = pattern {
+            let pat = self.lower_pattern_with_defaults(&assign.left);
+            let default_expr = self.visit_expr(&assign.right);
+            (pat, Some(default_expr))
+        } else {
+            (self.lower_pattern_with_defaults(pattern), None)
         }
     }
 
@@ -327,11 +467,12 @@ impl Lowerer {
         target_scope: ScopeId,
         kind: BindingKind,
         out: &mut Vec<BindingId>,
-    ) {
+    ) -> (Option<BindingId>, Option<ExprId>) {
         match pattern {
             BindingPattern::BindingIdentifier(ident) => {
                 let id = self.declare_binding(target_scope, ident, kind, 0);
                 out.push(id);
+                (Some(id), None)
             }
             BindingPattern::ObjectPattern(obj) => {
                 for prop in &obj.properties {
@@ -341,6 +482,7 @@ impl Lowerer {
                 if let Some(rest) = &obj.rest {
                     self.declare_pattern_immediate(&rest.argument, target_scope, kind, out);
                 }
+                (None, None)
             }
             BindingPattern::ArrayPattern(arr) => {
                 for elem in &arr.elements {
@@ -351,11 +493,27 @@ impl Lowerer {
                 if let Some(rest) = &arr.rest {
                     self.declare_pattern_immediate(&rest.argument, target_scope, kind, out);
                 }
+                (None, None)
             }
             BindingPattern::AssignmentPattern(assign) => {
-                self.declare_pattern_immediate(&assign.left, target_scope, kind, out);
-                self.visit_expr(&assign.right);
+                let (binding, _) =
+                    self.declare_pattern_immediate(&assign.left, target_scope, kind, out);
+                let default = self.visit_expr(&assign.right);
+                (binding, Some(default))
             }
+        }
+    }
+
+    fn first_binding_in_pattern(&self, pattern: &BindingPattern<'_>) -> Option<BindingId> {
+        match pattern {
+            BindingPattern::BindingIdentifier(ident) => self
+                .predeclared
+                .get(&(ident.span.start, ident.span.end))
+                .copied(),
+            BindingPattern::AssignmentPattern(assign) => {
+                self.first_binding_in_pattern(&assign.left)
+            }
+            _ => None,
         }
     }
 
@@ -377,7 +535,7 @@ impl Lowerer {
         is_read: bool,
         is_written: bool,
         in_typeof: bool,
-    ) -> Option<BindingId> {
+    ) -> (RefId, Option<BindingId>) {
         let scope = self.current_scope;
         let use_order = self.next_order();
         let resolved = self.resolve_name(name, scope);
@@ -402,6 +560,7 @@ impl Lowerer {
             }
         }
 
+        let ref_id = RefId(self.hir.references.len() as u32);
         self.hir.references.push(ReferenceData {
             name: name.into(),
             scope,
@@ -411,7 +570,7 @@ impl Lowerer {
             is_tdz,
         });
         self.source_map.reference_spans.push(span);
-        resolved
+        (ref_id, resolved)
     }
 
     fn hoist_stmt_list(&mut self, stmts: &[Statement<'_>], scope: ScopeId, is_fn_body: bool) {
@@ -688,9 +847,10 @@ impl Lowerer {
         }
     }
 
-    fn visit_stmt_list(&mut self, stmts: &[Statement<'_>]) {
+    fn visit_stmt_list(&mut self, stmts: &[Statement<'_>]) -> Vec<StmtId> {
         let mut terminated = false;
         let mut reported_unreachable = false;
+        let mut out = Vec::with_capacity(stmts.len());
 
         for stmt in stmts {
             if terminated && !reported_unreachable && !is_hoisted_or_noop(stmt) {
@@ -701,51 +861,57 @@ impl Lowerer {
                     .push(TextSpan::new(stmt.span().start, end));
                 self.hir.unreachable_count = self.hir.unreachable_count.saturating_add(1);
             }
-            self.visit_stmt(stmt);
+            out.push(self.visit_stmt(stmt));
             if !terminated && stmt_definitely_terminates(stmt) {
                 terminated = true;
             }
         }
+        out
     }
 
-    fn visit_stmt(&mut self, stmt: &Statement<'_>) {
-        match stmt {
+    fn visit_stmt(&mut self, stmt: &Statement<'_>) -> StmtId {
+        let span = TextSpan::from(stmt.span());
+        let lowered = match stmt {
             Statement::BlockStatement(block) => {
                 let prev = self.current_scope;
                 let scope = self.push_scope(ScopeKind::Block, false);
                 self.hoist_stmt_list(&block.body, scope, false);
-                self.visit_stmt_list(&block.body);
+                let stmts = self.visit_stmt_list(&block.body);
                 self.pop_scope(prev);
+                Stmt::Block(stmts)
             }
             Statement::VariableDeclaration(decl) => {
-                self.visit_var_decl(decl);
+                let (declarators, kind) = self.visit_var_decl(decl);
+                Stmt::VarDecl { declarators, kind }
             }
             Statement::FunctionDeclaration(func) => {
-                self.visit_function(func, false);
+                Stmt::FunctionDecl(self.visit_function(func, false))
             }
-            Statement::ClassDeclaration(class) => {
-                self.visit_class(class, false);
-            }
+            Statement::ClassDeclaration(class) => Stmt::ClassDecl(self.visit_class(class, false)),
             Statement::ExpressionStatement(expr_stmt) => {
-                self.visit_expr(&expr_stmt.expression);
+                let expr = self.visit_expr(&expr_stmt.expression);
+                Stmt::Expr(expr)
             }
             Statement::ReturnStatement(ret) => {
-                if let Some(arg) = &ret.argument {
-                    self.visit_expr(arg);
-                }
+                let arg = ret.argument.as_ref().map(|a| self.visit_expr(a));
+                Stmt::Return(arg)
             }
             Statement::ThrowStatement(throw) => {
-                self.visit_expr(&throw.argument);
+                let arg = self.visit_expr(&throw.argument);
+                Stmt::Throw(arg)
             }
             Statement::IfStatement(if_stmt) => {
-                self.visit_expr(&if_stmt.test);
-                self.visit_stmt(&if_stmt.consequent);
-                if let Some(alt) = &if_stmt.alternate {
-                    self.visit_stmt(alt);
+                let test = self.visit_expr(&if_stmt.test);
+                let consequent = self.visit_stmt(&if_stmt.consequent);
+                let alternate = if_stmt.alternate.as_ref().map(|alt| self.visit_stmt(alt));
+                Stmt::If {
+                    test,
+                    consequent,
+                    alternate,
                 }
             }
             Statement::SwitchStatement(switch) => {
-                self.visit_expr(&switch.discriminant);
+                let discriminant = self.visit_expr(&switch.discriminant);
                 let prev = self.current_scope;
                 let scope = self.push_scope(ScopeKind::Switch, false);
                 let all_stmts: Vec<&Statement<'_>> = switch
@@ -784,13 +950,17 @@ impl Lowerer {
                         _ => {}
                     }
                 }
+                let mut cases = Vec::with_capacity(switch.cases.len());
                 for case in &switch.cases {
-                    if let Some(test) = &case.test {
-                        self.visit_expr(test);
-                    }
-                    self.visit_stmt_list(&case.consequent);
+                    let test = case.test.as_ref().map(|t| self.visit_expr(t));
+                    let stmts = self.visit_stmt_list(&case.consequent);
+                    cases.push(SwitchCase { test, stmts });
                 }
                 self.pop_scope(prev);
+                Stmt::Switch {
+                    discriminant,
+                    cases,
+                }
             }
             Statement::ForStatement(for_stmt) => {
                 let prev = self.current_scope;
@@ -799,124 +969,224 @@ impl Lowerer {
                     Some(ForStatementInit::VariableDeclaration(d))
                         if d.kind != VariableDeclarationKind::Var
                 );
-                if has_lexical_init {
+                let init = if has_lexical_init {
                     let scope = self.push_scope(ScopeKind::For, false);
                     if let Some(ForStatementInit::VariableDeclaration(decl)) = &for_stmt.init {
                         let fn_scope = self.scope_data(scope).fn_scope;
                         self.hoist_var_decl(decl, scope, fn_scope);
-                        self.visit_var_decl(decl);
+                        let init_span = TextSpan::from(decl.span);
+                        let (declarators, kind) = self.visit_var_decl(decl);
+                        Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, init_span))
+                    } else {
+                        None
                     }
                 } else if let Some(init) = &for_stmt.init {
                     match init {
-                        ForStatementInit::VariableDeclaration(decl) => self.visit_var_decl(decl),
-                        _ => {
-                            if let Some(expr) = init.as_expression() {
-                                self.visit_expr(expr);
-                            }
+                        ForStatementInit::VariableDeclaration(decl) => {
+                            let init_span = TextSpan::from(decl.span);
+                            let (declarators, kind) = self.visit_var_decl(decl);
+                            Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, init_span))
                         }
+                        _ => init.as_expression().map(|expr| {
+                            let init_span = TextSpan::from(expr.span());
+                            let expr_id = self.visit_expr(expr);
+                            self.alloc_stmt(Stmt::Expr(expr_id), init_span)
+                        }),
                     }
-                }
-                if let Some(test) = &for_stmt.test {
-                    self.visit_expr(test);
-                }
-                if let Some(update) = &for_stmt.update {
-                    self.visit_expr(update);
-                }
-                self.visit_stmt(&for_stmt.body);
+                } else {
+                    None
+                };
+                let test = for_stmt.test.as_ref().map(|t| self.visit_expr(t));
+                let update = for_stmt.update.as_ref().map(|u| self.visit_expr(u));
+                let body = self.visit_stmt(&for_stmt.body);
                 self.pop_scope(prev);
+                Stmt::For {
+                    init,
+                    test,
+                    update,
+                    body,
+                }
             }
             Statement::ForInStatement(for_in) => {
                 let prev = self.current_scope;
-                self.visit_for_left(&for_in.left);
-                self.visit_expr(&for_in.right);
-                self.visit_stmt(&for_in.body);
+                let binding = self.visit_for_left(&for_in.left);
+                let right = self.visit_expr(&for_in.right);
+                let body = self.visit_stmt(&for_in.body);
                 self.pop_scope(prev);
+                Stmt::ForIn {
+                    binding,
+                    right,
+                    body,
+                }
             }
             Statement::ForOfStatement(for_of) => {
                 let prev = self.current_scope;
-                self.visit_for_left(&for_of.left);
-                self.visit_expr(&for_of.right);
-                self.visit_stmt(&for_of.body);
+                let binding = self.visit_for_left(&for_of.left);
+                let right = self.visit_expr(&for_of.right);
+                let body = self.visit_stmt(&for_of.body);
                 self.pop_scope(prev);
+                Stmt::ForOf {
+                    binding,
+                    right,
+                    is_await: for_of.r#await,
+                    body,
+                }
             }
             Statement::WhileStatement(w) => {
-                self.visit_expr(&w.test);
-                self.visit_stmt(&w.body);
+                let test = self.visit_expr(&w.test);
+                let body = self.visit_stmt(&w.body);
+                Stmt::While { test, body }
             }
             Statement::DoWhileStatement(dw) => {
-                self.visit_stmt(&dw.body);
-                self.visit_expr(&dw.test);
+                let body = self.visit_stmt(&dw.body);
+                let test = self.visit_expr(&dw.test);
+                Stmt::DoWhile { body, test }
             }
             Statement::LabeledStatement(l) => {
-                self.visit_stmt(&l.body);
+                return self.visit_stmt(&l.body);
             }
             Statement::WithStatement(w) => {
                 self.visit_expr(&w.object);
-                self.visit_stmt(&w.body);
+                return self.visit_stmt(&w.body);
             }
             Statement::TryStatement(t) => {
                 let prev = self.current_scope;
                 let block_scope = self.push_scope(ScopeKind::Block, false);
                 self.hoist_stmt_list(&t.block.body, block_scope, false);
-                self.visit_stmt_list(&t.block.body);
+                let block = self.visit_stmt_list(&t.block.body);
                 self.pop_scope(prev);
 
-                if let Some(handler) = &t.handler {
+                let (catch_param, catch_body) = if let Some(handler) = &t.handler {
                     let prev = self.current_scope;
                     let catch_scope = self.push_scope(ScopeKind::Catch, false);
-                    if let Some(param) = &handler.param {
+                    let param_binding = if let Some(param) = &handler.param {
                         let mut dummy = Vec::new();
-                        self.declare_pattern_immediate(
+                        let (b, _) = self.declare_pattern_immediate(
                             &param.pattern,
                             catch_scope,
                             BindingKind::CatchParam,
                             &mut dummy,
                         );
-                    }
+                        b
+                    } else {
+                        None
+                    };
                     self.hoist_stmt_list(&handler.body.body, catch_scope, false);
-                    self.visit_stmt_list(&handler.body.body);
+                    let body = self.visit_stmt_list(&handler.body.body);
                     self.pop_scope(prev);
-                }
+                    (param_binding, Some(body))
+                } else {
+                    (None, None)
+                };
 
-                if let Some(finalizer) = &t.finalizer {
+                let finally_body = if let Some(finalizer) = &t.finalizer {
                     let prev = self.current_scope;
                     let fin_scope = self.push_scope(ScopeKind::Block, false);
                     self.hoist_stmt_list(&finalizer.body, fin_scope, false);
-                    self.visit_stmt_list(&finalizer.body);
+                    let body = self.visit_stmt_list(&finalizer.body);
                     self.pop_scope(prev);
+                    Some(body)
+                } else {
+                    None
+                };
+
+                Stmt::Try {
+                    block,
+                    catch_param,
+                    catch_body,
+                    finally_body,
                 }
             }
-            Statement::ExportDeclaration(export) => {
-                self.visit_export_declaration(&export.declaration);
+            Statement::ImportDeclaration(import) => {
+                let source = string_literal_value(&import.source);
+                let mut specifiers = Vec::new();
+                if let Some(specs) = &import.specifiers {
+                    for spec in specs {
+                        let (imported, local_ident): (Box<str>, &BindingIdentifier<'_>) = match spec
+                        {
+                            ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                                (s.imported.name().as_str().into(), &s.local)
+                            }
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                                ("default".into(), &s.local)
+                            }
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                                ("*".into(), &s.local)
+                            }
+                        };
+                        if let Some(&local) = self
+                            .predeclared
+                            .get(&(local_ident.span.start, local_ident.span.end))
+                        {
+                            specifiers.push(ImportSpec { imported, local });
+                        }
+                    }
+                }
+                Stmt::ImportDecl { source, specifiers }
             }
-            Statement::ExportNamedDeclaration(export) => {
-                self.visit_export_named(export);
+            Statement::ExportDeclaration(export) => {
+                let decl = self.visit_export_declaration(&export.declaration);
+                Stmt::ExportNamed {
+                    source: None,
+                    specifiers: Vec::new(),
+                    decl,
+                }
+            }
+            Statement::ExportNamedDeclaration(export) => self.visit_export_named(export),
+            Statement::ExportFromDeclaration(export) => {
+                let source = string_literal_value(&export.source);
+                let specifiers = export
+                    .specifiers
+                    .iter()
+                    .map(|spec| {
+                        let local: Box<str> = spec.local.name().as_str().into();
+                        let exported: Box<str> = spec.exported.name().as_str().into();
+                        (local, exported, None)
+                    })
+                    .collect();
+                Stmt::ExportNamed {
+                    source: Some(source),
+                    specifiers,
+                    decl: None,
+                }
             }
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
-                    self.visit_function(func, false);
-                }
-                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                    self.visit_class(class, false);
-                }
-                other => {
-                    if let Some(expr) = other.as_expression() {
-                        self.visit_expr(expr);
+                    let decl_span = TextSpan::from(func.span);
+                    let data = self.visit_function(func, false);
+                    let decl_id = self.alloc_stmt(Stmt::FunctionDecl(data), decl_span);
+                    Stmt::ExportDefault {
+                        expr: None,
+                        decl: Some(decl_id),
                     }
                 }
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    let decl_span = TextSpan::from(class.span);
+                    let data = self.visit_class(class, false);
+                    let decl_id = self.alloc_stmt(Stmt::ClassDecl(data), decl_span);
+                    Stmt::ExportDefault {
+                        expr: None,
+                        decl: Some(decl_id),
+                    }
+                }
+                other => {
+                    let expr = other.as_expression().map(|e| self.visit_expr(e));
+                    Stmt::ExportDefault { expr, decl: None }
+                }
             },
-            Statement::ImportDeclaration(_)
-            | Statement::ExportAllDeclaration(_)
-            | Statement::ExportFromDeclaration(_)
-            | Statement::EmptyStatement(_)
-            | Statement::DebuggerStatement(_)
-            | Statement::BreakStatement(_)
-            | Statement::ContinueStatement(_) => {}
-            _ => {}
-        }
+            Statement::ExportAllDeclaration(export) => Stmt::ExportAll {
+                source: string_literal_value(&export.source),
+                exported: export.exported.as_ref().map(|e| e.name().as_str().into()),
+            },
+            Statement::BreakStatement(_) => Stmt::Break,
+            Statement::ContinueStatement(_) => Stmt::Continue,
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => Stmt::Empty,
+            _ => Stmt::Empty,
+        };
+        self.alloc_stmt(lowered, span)
     }
 
-    fn visit_for_left(&mut self, left: &ForStatementLeft<'_>) {
+    fn visit_for_left(&mut self, left: &ForStatementLeft<'_>) -> Option<BindingId> {
         match left {
             ForStatementLeft::VariableDeclaration(decl) => {
                 if decl.kind != VariableDeclarationKind::Var {
@@ -924,46 +1194,82 @@ impl Lowerer {
                     let fn_scope = self.scope_data(scope).fn_scope;
                     self.hoist_var_decl(decl, scope, fn_scope);
                 }
+                let first = decl
+                    .declarations
+                    .first()
+                    .and_then(|d| self.first_binding_in_pattern(&d.id));
                 self.visit_var_decl(decl);
+                first
             }
             _ => {
                 if let Some(target) = left.as_assignment_target() {
-                    self.visit_assignment_target(target, false, true);
+                    match self.visit_assignment_target(target, false, true) {
+                        AssignTarget::Binding { binding, .. } => binding,
+                        _ => None,
+                    }
+                } else {
+                    None
                 }
             }
         }
     }
 
-    fn visit_var_decl(&mut self, decl: &VariableDeclaration<'_>) {
+    fn visit_var_decl(
+        &mut self,
+        decl: &VariableDeclaration<'_>,
+    ) -> (Vec<VarDeclarator>, BindingKind) {
+        let kind = binding_kind_from_var_decl(decl.kind);
+        let mut declarators = Vec::with_capacity(decl.declarations.len());
         for declarator in &decl.declarations {
-            if let Some(init) = &declarator.init {
-                self.visit_expr(init);
-            }
-            self.visit_pattern_defaults(&declarator.id);
+            let init = declarator.init.as_ref().map(|i| self.visit_expr(i));
+            let pattern = self.lower_pattern_with_defaults(&declarator.id);
             self.finish_pattern_init(&declarator.id, declarator.init.is_some());
+            declarators.push(VarDeclarator { pattern, init });
         }
+        (declarators, kind)
     }
 
-    fn visit_export_declaration(&mut self, decl: &Declaration<'_>) {
+    fn visit_export_declaration(&mut self, decl: &Declaration<'_>) -> Option<StmtId> {
         match decl {
-            Declaration::VariableDeclaration(var_decl) => self.visit_var_decl(var_decl),
-            Declaration::FunctionDeclaration(func) => self.visit_function(func, false),
-            Declaration::ClassDeclaration(class) => self.visit_class(class, false),
-            _ => {}
+            Declaration::VariableDeclaration(var_decl) => {
+                let span = TextSpan::from(var_decl.span);
+                let (declarators, kind) = self.visit_var_decl(var_decl);
+                Some(self.alloc_stmt(Stmt::VarDecl { declarators, kind }, span))
+            }
+            Declaration::FunctionDeclaration(func) => {
+                let span = TextSpan::from(func.span);
+                let data = self.visit_function(func, false);
+                Some(self.alloc_stmt(Stmt::FunctionDecl(data), span))
+            }
+            Declaration::ClassDeclaration(class) => {
+                let span = TextSpan::from(class.span);
+                let data = self.visit_class(class, false);
+                Some(self.alloc_stmt(Stmt::ClassDecl(data), span))
+            }
+            _ => None,
         }
     }
 
-    fn visit_export_named(&mut self, export: &ExportNamedDeclaration<'_>) {
+    fn visit_export_named(&mut self, export: &ExportNamedDeclaration<'_>) -> Stmt {
+        let mut specifiers = Vec::with_capacity(export.specifiers.len());
         for spec in &export.specifiers {
             let name = spec.local.name();
+            let exported: Box<str> = spec.exported.name().as_str().into();
             let span = TextSpan::from(spec.local.span());
-            if let Some(id) = self.record_ref(name.as_str(), span, true, false, false) {
+            let (_, resolved) = self.record_ref(name.as_str(), span, true, false, false);
+            if let Some(id) = resolved {
                 self.hir.bindings[id.0 as usize].exported = true;
             }
+            specifiers.push((name.as_str().into(), exported, resolved));
+        }
+        Stmt::ExportNamed {
+            source: None,
+            specifiers,
+            decl: None,
         }
     }
 
-    fn visit_function(&mut self, func: &Function<'_>, is_expr: bool) {
+    fn visit_function(&mut self, func: &Function<'_>, is_expr: bool) -> FunctionData {
         let has_use_strict = func.body.as_ref().is_some_and(|b| {
             b.directives
                 .iter()
@@ -973,53 +1279,108 @@ impl Lowerer {
         let prev = self.current_scope;
         let fn_scope = self.push_scope(ScopeKind::Function, has_use_strict);
 
-        if is_expr && let Some(ident) = &func.id {
-            self.declare_binding(fn_scope, ident, BindingKind::Function, 0);
-        }
+        let name = if is_expr {
+            func.id
+                .as_ref()
+                .map(|ident| self.declare_binding(fn_scope, ident, BindingKind::Function, 0))
+        } else {
+            func.id.as_ref().and_then(|ident| {
+                self.predeclared
+                    .get(&(ident.span.start, ident.span.end))
+                    .copied()
+            })
+        };
 
-        self.visit_formal_params(&func.params, fn_scope);
+        let params = self.visit_formal_params(&func.params, fn_scope);
 
-        if let Some(body) = &func.body {
+        let body = if let Some(body) = &func.body {
             self.hoist_stmt_list(&body.statements, fn_scope, true);
-            self.visit_stmt_list(&body.statements);
-        }
+            self.visit_stmt_list(&body.statements)
+        } else {
+            Vec::new()
+        };
 
         self.pop_scope(prev);
+
+        FunctionData {
+            name,
+            params,
+            body,
+            expr_body: None,
+            is_async: func.r#async,
+            is_arrow: false,
+        }
     }
 
-    fn visit_formal_params(&mut self, params: &FormalParameters<'_>, fn_scope: ScopeId) {
+    fn visit_formal_params(
+        &mut self,
+        params: &FormalParameters<'_>,
+        fn_scope: ScopeId,
+    ) -> Vec<ParamData> {
         let mut group = Vec::new();
+        let mut param_data =
+            Vec::with_capacity(params.items.len() + usize::from(params.rest.is_some()));
         for param in &params.items {
-            self.declare_pattern_immediate(
+            let (binding, pattern_default) = self.declare_pattern_immediate(
                 &param.pattern,
                 fn_scope,
                 BindingKind::Param,
                 &mut group,
             );
+            let default = param
+                .initializer
+                .as_ref()
+                .map(|init| self.visit_expr(init))
+                .or(pattern_default);
+            param_data.push(ParamData {
+                binding,
+                default,
+                is_rest: false,
+            });
         }
         if let Some(rest) = &params.rest {
-            self.declare_pattern_immediate(
+            let (binding, default) = self.declare_pattern_immediate(
                 &rest.rest.argument,
                 fn_scope,
                 BindingKind::Param,
                 &mut group,
             );
+            param_data.push(ParamData {
+                binding,
+                default,
+                is_rest: true,
+            });
         }
         if !group.is_empty() {
             self.hir.param_groups.push(group);
         }
+        param_data
     }
 
-    fn visit_class(&mut self, class: &Class<'_>, is_expr: bool) {
-        if let Some(heritage) = &class.heritage {
-            self.visit_expr(&heritage.expression);
-        }
+    fn visit_class(&mut self, class: &Class<'_>, is_expr: bool) -> ClassData {
+        let super_class = class
+            .heritage
+            .as_ref()
+            .map(|h| self.visit_expr(&h.expression));
 
         let prev = self.current_scope;
         let class_scope = self.push_scope(ScopeKind::Class, true);
-        if is_expr && let Some(ident) = &class.id {
-            self.declare_binding(class_scope, ident, BindingKind::Class, 0);
-        }
+        let name = if is_expr {
+            class
+                .id
+                .as_ref()
+                .map(|ident| self.declare_binding(class_scope, ident, BindingKind::Class, 0))
+        } else {
+            class.id.as_ref().and_then(|ident| {
+                self.predeclared
+                    .get(&(ident.span.start, ident.span.end))
+                    .copied()
+            })
+        };
+
+        let mut constructor = None;
+        let mut methods = Vec::new();
+        let mut fields = Vec::new();
 
         for elem in &class.body.body {
             match elem {
@@ -1032,19 +1393,37 @@ impl Lowerer {
                 }
                 ClassElement::MethodDefinition(method) => {
                     self.visit_property_key(&method.key);
-                    self.visit_function(&method.value, false);
+                    let func = self.visit_function(&method.value, false);
+                    if method.kind == MethodDefinitionKind::Constructor {
+                        constructor = Some(func);
+                    } else {
+                        let method_name = property_key_static_name(&method.key).unwrap_or_default();
+                        methods.push(ClassMethod {
+                            name: method_name,
+                            func,
+                            is_static: method.r#static,
+                        });
+                    }
                 }
                 ClassElement::PropertyDefinition(prop) => {
                     self.visit_property_key(&prop.key);
-                    if let Some(val) = &prop.value {
-                        self.visit_expr(val);
-                    }
+                    let init = prop.value.as_ref().map(|val| self.visit_expr(val));
+                    let field_name = property_key_static_name(&prop.key).unwrap_or_default();
+                    fields.push(ClassField {
+                        name: field_name,
+                        init,
+                        is_static: prop.r#static,
+                    });
                 }
                 ClassElement::AccessorProperty(acc) => {
                     self.visit_property_key(&acc.key);
-                    if let Some(val) = &acc.value {
-                        self.visit_expr(val);
-                    }
+                    let init = acc.value.as_ref().map(|val| self.visit_expr(val));
+                    let field_name = property_key_static_name(&acc.key).unwrap_or_default();
+                    fields.push(ClassField {
+                        name: field_name,
+                        init,
+                        is_static: acc.r#static,
+                    });
                 }
                 _ => {}
             }
@@ -1059,116 +1438,225 @@ impl Lowerer {
             let end_order = self.next_order();
             self.hir.bindings[id.0 as usize].init_end_order = end_order;
         }
+
+        ClassData {
+            name,
+            super_class,
+            constructor,
+            methods,
+            fields,
+        }
     }
 
-    fn visit_expr(&mut self, expr: &Expression<'_>) {
-        match expr {
+    fn visit_expr(&mut self, expr: &Expression<'_>) -> ExprId {
+        let span = TextSpan::from(expr.span());
+        let lowered = match expr {
+            Expression::NullLiteral(_) => Expr::Null,
+            Expression::BooleanLiteral(b) => Expr::Bool(b.value),
+            Expression::NumericLiteral(n) => Expr::Number(canonical_f64_bits(n.value)),
+            Expression::StringLiteral(s) => Expr::Str(string_literal_value(s)),
+            Expression::BigIntLiteral(_) => Expr::BigInt,
+            Expression::RegExpLiteral(_) => Expr::RegExp,
+            Expression::ThisExpression(_) => Expr::This,
             Expression::Identifier(ident) => {
-                self.record_ref(
-                    ident.name.as_str(),
-                    TextSpan::from(ident.span),
-                    true,
-                    false,
-                    false,
-                );
-            }
-            Expression::UnaryExpression(unary) => {
-                if unary.operator == UnaryOperator::Typeof
-                    && let Expression::Identifier(ident) = &unary.argument
+                if ident.name.as_str() == "undefined"
+                    && self.resolve_name("undefined", self.current_scope).is_none()
                 {
-                    self.record_ref(
+                    let (_, _) = self.record_ref(
                         ident.name.as_str(),
                         TextSpan::from(ident.span),
                         true,
                         false,
-                        true,
+                        false,
                     );
-                    return;
+                    Expr::Undefined
+                } else {
+                    let (ref_id, _) = self.record_ref(
+                        ident.name.as_str(),
+                        TextSpan::from(ident.span),
+                        true,
+                        false,
+                        false,
+                    );
+                    Expr::Ident { ref_id }
                 }
-                self.visit_expr(&unary.argument);
+            }
+            Expression::UnaryExpression(unary) => {
+                let op = map_unary_op(unary.operator);
+                if unary.operator == UnaryOperator::Typeof
+                    && let Expression::Identifier(ident) = &unary.argument
+                {
+                    let arg_span = TextSpan::from(ident.span);
+                    let (ref_id, _) =
+                        self.record_ref(ident.name.as_str(), arg_span, true, false, true);
+                    let arg = self.alloc_expr(Expr::Ident { ref_id }, arg_span);
+                    return self.alloc_expr(Expr::Unary { op, arg }, span);
+                }
+                let arg = self.visit_expr(&unary.argument);
+                Expr::Unary { op, arg }
             }
             Expression::BinaryExpression(bin) => {
-                self.visit_expr(&bin.left);
-                self.visit_expr(&bin.right);
+                let left = self.visit_expr(&bin.left);
+                let right = self.visit_expr(&bin.right);
+                Expr::Binary {
+                    op: map_binary_op(bin.operator),
+                    left,
+                    right,
+                }
             }
             Expression::LogicalExpression(log) => {
-                self.visit_expr(&log.left);
-                self.visit_expr(&log.right);
+                let left = self.visit_expr(&log.left);
+                let right = self.visit_expr(&log.right);
+                Expr::Logical {
+                    op: map_logical_op(log.operator),
+                    left,
+                    right,
+                }
             }
             Expression::ConditionalExpression(cond) => {
-                self.visit_expr(&cond.test);
-                self.visit_expr(&cond.consequent);
-                self.visit_expr(&cond.alternate);
+                let test = self.visit_expr(&cond.test);
+                let consequent = self.visit_expr(&cond.consequent);
+                let alternate = self.visit_expr(&cond.alternate);
+                Expr::Conditional {
+                    test,
+                    consequent,
+                    alternate,
+                }
             }
             Expression::SequenceExpression(seq) => {
+                let mut last = None;
                 for e in &seq.expressions {
-                    self.visit_expr(e);
+                    last = Some(self.visit_expr(e));
                 }
+                if let Some(last_id) = last {
+                    return last_id;
+                }
+                Expr::Other
             }
             Expression::AssignmentExpression(assign) => {
                 let is_compound = assign.operator.is_assign()
                     && !matches!(assign.operator, AssignmentOperator::Assign);
-                self.visit_assignment_target(&assign.left, is_compound, true);
-                self.visit_expr(&assign.right);
-            }
-            Expression::UpdateExpression(upd) => {
-                self.visit_simple_assignment_target(&upd.argument, true, true);
-            }
-            Expression::CallExpression(call) => {
-                self.visit_call_expr(call);
-            }
-            Expression::NewExpression(new_expr) => {
-                self.visit_expr(&new_expr.callee);
-                for arg in &new_expr.arguments {
-                    self.visit_argument(arg);
+                let target = self.visit_assignment_target(&assign.left, is_compound, true);
+                let value = self.visit_expr(&assign.right);
+                Expr::Assign {
+                    target,
+                    op: map_assign_op(assign.operator),
+                    value,
                 }
             }
-            Expression::ChainExpression(chain) => {
-                self.visit_chain_element(&chain.expression);
+            Expression::UpdateExpression(upd) => {
+                let target = match self.visit_simple_assignment_target(&upd.argument, true, true) {
+                    AssignTarget::Binding { binding, .. } => binding,
+                    _ => None,
+                };
+                Expr::Update { target }
             }
+            Expression::CallExpression(call) => self.visit_call_expr(call),
+            Expression::NewExpression(new_expr) => {
+                let callee = self.visit_expr(&new_expr.callee);
+                let args = new_expr
+                    .arguments
+                    .iter()
+                    .map(|arg| self.visit_argument(arg))
+                    .collect();
+                Expr::New { callee, args }
+            }
+            Expression::ChainExpression(chain) => self.visit_chain_element(&chain.expression),
             Expression::StaticMemberExpression(member) => {
-                self.visit_expr(&member.object);
+                let object = self.visit_expr(&member.object);
+                Expr::Member {
+                    object,
+                    prop: member.property.name.as_str().into(),
+                    optional: member.optional,
+                }
             }
             Expression::ComputedMemberExpression(member) => {
-                self.visit_expr(&member.object);
-                self.visit_expr(&member.expression);
+                let object = self.visit_expr(&member.object);
+                let index = self.visit_expr(&member.expression);
+                Expr::Index {
+                    object,
+                    index,
+                    optional: member.optional,
+                }
             }
             Expression::PrivateFieldExpression(member) => {
-                self.visit_expr(&member.object);
+                let object = self.visit_expr(&member.object);
+                Expr::Member {
+                    object,
+                    prop: format!("#{}", member.field.name).into(),
+                    optional: member.optional,
+                }
             }
             Expression::ObjectExpression(obj) => {
+                let mut props = Vec::with_capacity(obj.properties.len());
                 for prop in &obj.properties {
                     match prop {
                         ObjectPropertyKind::ObjectProperty(p) => {
-                            self.visit_property_key(&p.key);
-                            self.visit_expr(&p.value);
+                            if let Some(name) = property_key_static_name(&p.key) {
+                                let value = self.visit_expr(&p.value);
+                                props.push(ObjectProp::Prop { key: name, value });
+                            } else {
+                                let key = self.visit_property_key(&p.key);
+                                let value = self.visit_expr(&p.value);
+                                if let Some(key) = key {
+                                    props.push(ObjectProp::Computed { key, value });
+                                } else {
+                                    props.push(ObjectProp::Prop {
+                                        key: Box::from(""),
+                                        value,
+                                    });
+                                }
+                            }
                         }
                         ObjectPropertyKind::MethodProperty(m) => {
-                            self.visit_property_key(&m.key);
-                            self.visit_function(&m.value, false);
+                            let static_name = property_key_static_name(&m.key);
+                            let key_expr = if static_name.is_none() {
+                                self.visit_property_key(&m.key)
+                            } else {
+                                None
+                            };
+                            let func_span = TextSpan::from(m.value.span);
+                            let func = self.visit_function(&m.value, false);
+                            let value = self.alloc_expr(Expr::Function(func), func_span);
+                            if let Some(name) = static_name {
+                                props.push(ObjectProp::Prop { key: name, value });
+                            } else if let Some(key) = key_expr {
+                                props.push(ObjectProp::Computed { key, value });
+                            } else {
+                                props.push(ObjectProp::Prop {
+                                    key: Box::from(""),
+                                    value,
+                                });
+                            }
                         }
                         ObjectPropertyKind::SpreadProperty(s) => {
-                            self.visit_expr(&s.argument);
+                            let expr = self.visit_expr(&s.argument);
+                            props.push(ObjectProp::Spread(expr));
                         }
                     }
                 }
+                Expr::Object(props)
             }
             Expression::ArrayExpression(arr) => {
+                let mut items = Vec::with_capacity(arr.elements.len());
                 for elem in &arr.elements {
                     match elem {
-                        ArrayExpressionElement::SpreadElement(s) => self.visit_expr(&s.argument),
+                        ArrayExpressionElement::SpreadElement(s) => {
+                            let expr = self.visit_expr(&s.argument);
+                            items.push(ArrayItem::Spread(expr));
+                        }
                         ArrayExpressionElement::Elision(_) => {}
                         other => {
                             if let Some(e) = other.as_expression() {
-                                self.visit_expr(e);
+                                let expr = self.visit_expr(e);
+                                items.push(ArrayItem::Expr(expr));
                             }
                         }
                     }
                 }
+                Expr::Array(items)
             }
-            Expression::FunctionExpression(func) => {
-                self.visit_function(func, true);
-            }
+            Expression::FunctionExpression(func) => Expr::Function(self.visit_function(func, true)),
             Expression::ArrowFunctionExpression(arrow) => {
                 let has_use_strict = match &arrow.body {
                     ArrowFunctionBody::FunctionBody(body) => body
@@ -1179,100 +1667,146 @@ impl Lowerer {
                 };
                 let prev = self.current_scope;
                 let fn_scope = self.push_scope(ScopeKind::Function, has_use_strict);
-                self.visit_formal_params(&arrow.params, fn_scope);
-                match &arrow.body {
+                let params = self.visit_formal_params(&arrow.params, fn_scope);
+                let (body, expr_body) = match &arrow.body {
                     ArrowFunctionBody::FunctionBody(body) => {
                         self.hoist_stmt_list(&body.statements, fn_scope, true);
-                        self.visit_stmt_list(&body.statements);
+                        (self.visit_stmt_list(&body.statements), None)
                     }
-                    other => {
-                        if let Some(expr) = other.as_expression() {
-                            self.visit_expr(expr);
-                        }
-                    }
-                }
+                    other => (
+                        Vec::new(),
+                        other.as_expression().map(|e| self.visit_expr(e)),
+                    ),
+                };
                 self.pop_scope(prev);
+                Expr::Function(FunctionData {
+                    name: None,
+                    params,
+                    body,
+                    expr_body,
+                    is_async: arrow.r#async,
+                    is_arrow: true,
+                })
             }
-            Expression::ClassExpression(class) => {
-                self.visit_class(class, true);
-            }
+            Expression::ClassExpression(class) => Expr::Class(self.visit_class(class, true)),
             Expression::TemplateLiteral(tpl) => {
-                self.visit_template_literal(tpl);
+                let exprs = self.visit_template_literal(tpl);
+                Expr::Template(exprs)
             }
             Expression::TaggedTemplateExpression(tagged) => {
-                self.visit_expr(&tagged.tag);
-                self.visit_template_literal(&tagged.quasi);
+                let tag = self.visit_expr(&tagged.tag);
+                let quasi_exprs = self.visit_template_literal(&tagged.quasi);
+                let quasi_span = TextSpan::from(tagged.quasi.span);
+                let quasi_id = self.alloc_expr(Expr::Template(quasi_exprs), quasi_span);
+                Expr::Call {
+                    callee: tag,
+                    args: vec![quasi_id],
+                    optional: false,
+                }
             }
             Expression::AwaitExpression(await_expr) => {
-                self.visit_expr(&await_expr.argument);
+                let arg = self.visit_expr(&await_expr.argument);
+                Expr::Await(arg)
             }
             Expression::YieldExpression(yield_expr) => {
                 if let Some(arg) = &yield_expr.argument {
                     self.visit_expr(arg);
                 }
+                Expr::Other
             }
             Expression::ParenthesizedExpression(paren) => {
-                self.visit_expr(&paren.expression);
+                return self.visit_expr(&paren.expression);
             }
             Expression::ImportExpression(imp) => {
                 self.visit_expr(&imp.source);
                 if let Some(opts) = &imp.options {
                     self.visit_expr(opts);
                 }
+                Expr::Other
             }
             Expression::JSXElement(el) => {
                 self.visit_jsx_element(el);
+                Expr::JsxElement
             }
             Expression::JSXFragment(frag) => {
                 for child in &frag.children {
                     self.visit_jsx_child(child);
                 }
+                Expr::JsxElement
             }
-            _ => {}
+            _ => Expr::Other,
+        };
+        self.alloc_expr(lowered, span)
+    }
+
+    fn visit_call_expr(&mut self, call: &CallExpression<'_>) -> Expr {
+        let callee = self.visit_expr(&call.callee);
+        let args = call
+            .arguments
+            .iter()
+            .map(|arg| self.visit_argument(arg))
+            .collect();
+        Expr::Call {
+            callee,
+            args,
+            optional: call.optional,
         }
     }
 
-    fn visit_call_expr(&mut self, call: &CallExpression<'_>) {
-        self.visit_expr(&call.callee);
-        for arg in &call.arguments {
-            self.visit_argument(arg);
-        }
-    }
-
-    fn visit_chain_element(&mut self, elem: &ChainElement<'_>) {
+    fn visit_chain_element(&mut self, elem: &ChainElement<'_>) -> Expr {
         match elem {
             ChainElement::CallExpression(call) => self.visit_call_expr(call),
-            ChainElement::StaticMemberExpression(m) => self.visit_expr(&m.object),
-            ChainElement::ComputedMemberExpression(m) => {
-                self.visit_expr(&m.object);
-                self.visit_expr(&m.expression);
+            ChainElement::StaticMemberExpression(m) => {
+                let object = self.visit_expr(&m.object);
+                Expr::Member {
+                    object,
+                    prop: m.property.name.as_str().into(),
+                    optional: m.optional,
+                }
             }
-            ChainElement::PrivateFieldExpression(m) => self.visit_expr(&m.object),
-            ChainElement::TSNonNullExpression(e) => self.visit_expr(&e.expression),
+            ChainElement::ComputedMemberExpression(m) => {
+                let object = self.visit_expr(&m.object);
+                let index = self.visit_expr(&m.expression);
+                Expr::Index {
+                    object,
+                    index,
+                    optional: m.optional,
+                }
+            }
+            ChainElement::PrivateFieldExpression(m) => {
+                let object = self.visit_expr(&m.object);
+                Expr::Member {
+                    object,
+                    prop: format!("#{}", m.field.name).into(),
+                    optional: m.optional,
+                }
+            }
+            ChainElement::TSNonNullExpression(e) => {
+                self.visit_expr(&e.expression);
+                Expr::Other
+            }
         }
     }
 
-    fn visit_argument(&mut self, arg: &Argument<'_>) {
+    fn visit_argument(&mut self, arg: &Argument<'_>) -> ExprId {
         match arg {
             Argument::SpreadElement(s) => self.visit_expr(&s.argument),
             other => {
                 if let Some(e) = other.as_expression() {
-                    self.visit_expr(e);
+                    self.visit_expr(e)
+                } else {
+                    self.alloc_expr(Expr::Other, TextSpan::from(other.span()))
                 }
             }
         }
     }
 
-    fn visit_template_literal(&mut self, tpl: &TemplateLiteral<'_>) {
-        for e in &tpl.expressions {
-            self.visit_expr(e);
-        }
+    fn visit_template_literal(&mut self, tpl: &TemplateLiteral<'_>) -> Vec<ExprId> {
+        tpl.expressions.iter().map(|e| self.visit_expr(e)).collect()
     }
 
-    fn visit_property_key(&mut self, key: &PropertyKey<'_>) {
-        if let Some(expr) = key.as_expression() {
-            self.visit_expr(expr);
-        }
+    fn visit_property_key(&mut self, key: &PropertyKey<'_>) -> Option<ExprId> {
+        key.as_expression().map(|expr| self.visit_expr(expr))
     }
 
     fn visit_assignment_target(
@@ -1280,10 +1814,9 @@ impl Lowerer {
         target: &AssignmentTarget<'_>,
         is_read: bool,
         is_written: bool,
-    ) {
+    ) -> AssignTarget {
         if let Some(simple) = target.as_simple_assignment_target() {
-            self.visit_simple_assignment_target(simple, is_read, is_written);
-            return;
+            return self.visit_simple_assignment_target(simple, is_read, is_written);
         }
         match target {
             AssignmentTarget::ArrayAssignmentTarget(arr) => {
@@ -1332,6 +1865,7 @@ impl Lowerer {
             }
             _ => {}
         }
+        AssignTarget::Other
     }
 
     fn visit_assignment_target_maybe_default(
@@ -1358,31 +1892,43 @@ impl Lowerer {
         target: &SimpleAssignmentTarget<'_>,
         is_read: bool,
         is_written: bool,
-    ) {
+    ) -> AssignTarget {
         match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) => {
-                self.record_ref(
+                let (ref_id, binding) = self.record_ref(
                     ident.name.as_str(),
                     TextSpan::from(ident.span),
                     is_read,
                     is_written,
                     false,
                 );
+                AssignTarget::Binding { binding, ref_id }
             }
             other => {
                 if let Some(member) = other.as_member_expression() {
                     match member {
                         MemberExpression::StaticMemberExpression(m) => {
-                            self.visit_expr(&m.object);
+                            let object = self.visit_expr(&m.object);
+                            AssignTarget::Member {
+                                object,
+                                prop: m.property.name.as_str().into(),
+                            }
                         }
                         MemberExpression::ComputedMemberExpression(m) => {
-                            self.visit_expr(&m.object);
-                            self.visit_expr(&m.expression);
+                            let object = self.visit_expr(&m.object);
+                            let index = self.visit_expr(&m.expression);
+                            AssignTarget::Index { object, index }
                         }
                         MemberExpression::PrivateFieldExpression(m) => {
-                            self.visit_expr(&m.object);
+                            let object = self.visit_expr(&m.object);
+                            AssignTarget::Member {
+                                object,
+                                prop: format!("#{}", m.field.name).into(),
+                            }
                         }
                     }
+                } else {
+                    AssignTarget::Other
                 }
             }
         }

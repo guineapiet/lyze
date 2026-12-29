@@ -4,8 +4,11 @@ mod js;
 mod lower;
 
 pub use crate::hir::{
-    BindingData, BindingId, BindingKind, HirSourceMap, HirUnit, Redeclaration, RedeclarationSpan,
-    RefId, ReferenceData, ScopeData, ScopeId, ScopeKind, TopLevelDecl,
+    ArrayItem, AssignOp, AssignTarget, BinaryOp, BindingData, BindingId, BindingKind, ClassData,
+    ClassField, ClassMethod, Expr, ExprId, FunctionData, HirSourceMap, HirUnit, ImportSpec,
+    LogicalOp, ObjectProp, ParamData, Pattern, Redeclaration, RedeclarationSpan, RefId,
+    ReferenceData, ScopeData, ScopeId, ScopeKind, Stmt, StmtId, SwitchCase, TopLevelDecl, UnaryOp,
+    VarDeclarator,
 };
 pub use crate::html::{
     html_importmap_data, html_importmap_diagnostics, html_script_body, html_source_map,

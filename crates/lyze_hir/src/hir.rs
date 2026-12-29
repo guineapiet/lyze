@@ -9,6 +9,12 @@ pub struct BindingId(pub u32);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RefId(pub u32);
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExprId(pub u32);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StmtId(pub u32);
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ScopeKind {
     Root,
@@ -89,6 +95,296 @@ pub struct TopLevelDecl {
     pub binding: BindingId,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum UnaryOp {
+    Typeof,
+    Not,
+    Neg,
+    Plus,
+    BitNot,
+    Void,
+    Delete,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Eq,
+    Neq,
+    StrictEq,
+    StrictNeq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    In,
+    Instanceof,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Ushr,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LogicalOp {
+    And,
+    Or,
+    NullishCoalesce,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    OtherAssign,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ArrayItem {
+    Expr(ExprId),
+    Spread(ExprId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ObjectProp {
+    Prop { key: Box<str>, value: ExprId },
+    Computed { key: ExprId, value: ExprId },
+    Spread(ExprId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum AssignTarget {
+    Binding {
+        binding: Option<BindingId>,
+        ref_id: RefId,
+    },
+    Member {
+        object: ExprId,
+        prop: Box<str>,
+    },
+    Index {
+        object: ExprId,
+        index: ExprId,
+    },
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParamData {
+    pub binding: Option<BindingId>,
+    pub default: Option<ExprId>,
+    pub is_rest: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FunctionData {
+    pub name: Option<BindingId>,
+    pub params: Vec<ParamData>,
+    pub body: Vec<StmtId>,
+    pub expr_body: Option<ExprId>,
+    pub is_async: bool,
+    pub is_arrow: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClassMethod {
+    pub name: Box<str>,
+    pub func: FunctionData,
+    pub is_static: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClassField {
+    pub name: Box<str>,
+    pub init: Option<ExprId>,
+    pub is_static: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClassData {
+    pub name: Option<BindingId>,
+    pub super_class: Option<ExprId>,
+    pub constructor: Option<FunctionData>,
+    pub methods: Vec<ClassMethod>,
+    pub fields: Vec<ClassField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SwitchCase {
+    pub test: Option<ExprId>,
+    pub stmts: Vec<StmtId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImportSpec {
+    pub imported: Box<str>,
+    pub local: BindingId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Pattern {
+    Ident(BindingId),
+    Object(Vec<(Box<str>, Pattern, Option<ExprId>)>),
+    Array(Vec<(Option<Pattern>, Option<ExprId>)>),
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VarDeclarator {
+    pub pattern: Pattern,
+    pub init: Option<ExprId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Expr {
+    Null,
+    Undefined,
+    Bool(bool),
+    Number(u64),
+    Str(Box<str>),
+    BigInt,
+    RegExp,
+    Template(Vec<ExprId>),
+    Ident {
+        ref_id: RefId,
+    },
+    This,
+    Array(Vec<ArrayItem>),
+    Object(Vec<ObjectProp>),
+    Member {
+        object: ExprId,
+        prop: Box<str>,
+        optional: bool,
+    },
+    Index {
+        object: ExprId,
+        index: ExprId,
+        optional: bool,
+    },
+    Call {
+        callee: ExprId,
+        args: Vec<ExprId>,
+        optional: bool,
+    },
+    New {
+        callee: ExprId,
+        args: Vec<ExprId>,
+    },
+    Unary {
+        op: UnaryOp,
+        arg: ExprId,
+    },
+    Binary {
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+    },
+    Logical {
+        op: LogicalOp,
+        left: ExprId,
+        right: ExprId,
+    },
+    Conditional {
+        test: ExprId,
+        consequent: ExprId,
+        alternate: ExprId,
+    },
+    Assign {
+        target: AssignTarget,
+        op: AssignOp,
+        value: ExprId,
+    },
+    Update {
+        target: Option<BindingId>,
+    },
+    Await(ExprId),
+    Function(FunctionData),
+    Class(ClassData),
+    JsxElement,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Stmt {
+    Expr(ExprId),
+    VarDecl {
+        declarators: Vec<VarDeclarator>,
+        kind: BindingKind,
+    },
+    Block(Vec<StmtId>),
+    If {
+        test: ExprId,
+        consequent: StmtId,
+        alternate: Option<StmtId>,
+    },
+    Switch {
+        discriminant: ExprId,
+        cases: Vec<SwitchCase>,
+    },
+    While {
+        test: ExprId,
+        body: StmtId,
+    },
+    DoWhile {
+        body: StmtId,
+        test: ExprId,
+    },
+    For {
+        init: Option<StmtId>,
+        test: Option<ExprId>,
+        update: Option<ExprId>,
+        body: StmtId,
+    },
+    ForIn {
+        binding: Option<BindingId>,
+        right: ExprId,
+        body: StmtId,
+    },
+    ForOf {
+        binding: Option<BindingId>,
+        right: ExprId,
+        is_await: bool,
+        body: StmtId,
+    },
+    Return(Option<ExprId>),
+    Throw(ExprId),
+    Break,
+    Continue,
+    Try {
+        block: Vec<StmtId>,
+        catch_param: Option<BindingId>,
+        catch_body: Option<Vec<StmtId>>,
+        finally_body: Option<Vec<StmtId>>,
+    },
+    FunctionDecl(FunctionData),
+    ClassDecl(ClassData),
+    ImportDecl {
+        source: Box<str>,
+        specifiers: Vec<ImportSpec>,
+    },
+    ExportNamed {
+        source: Option<Box<str>>,
+        specifiers: Vec<(Box<str>, Box<str>, Option<BindingId>)>,
+        decl: Option<StmtId>,
+    },
+    ExportDefault {
+        expr: Option<ExprId>,
+        decl: Option<StmtId>,
+    },
+    ExportAll {
+        source: Box<str>,
+        exported: Option<Box<str>>,
+    },
+    Empty,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HirUnit {
     pub scopes: Vec<ScopeData>,
@@ -97,6 +393,9 @@ pub struct HirUnit {
     pub redeclarations: Vec<Redeclaration>,
     pub top_level_decls: Vec<TopLevelDecl>,
     pub param_groups: Vec<Vec<BindingId>>,
+    pub exprs: Vec<Expr>,
+    pub stmts: Vec<Stmt>,
+    pub root_stmts: Vec<StmtId>,
     pub unreachable_count: u32,
     pub has_syntax_errors: bool,
     pub is_module: bool,
@@ -114,4 +413,6 @@ pub struct HirSourceMap {
     pub reference_spans: Vec<TextSpan>,
     pub redeclaration_spans: Vec<RedeclarationSpan>,
     pub unreachable_spans: Vec<TextSpan>,
+    pub expr_spans: Vec<TextSpan>,
+    pub stmt_spans: Vec<TextSpan>,
 }
