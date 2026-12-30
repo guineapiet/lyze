@@ -23,36 +23,85 @@ impl<'a> InferCtx<'a> {
         if matches!(prop, "push" | "unshift")
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-            && self.empty_arr_bindings.contains_key(&b)
         {
-            if self.check_frozen_mutation(expr_id, receiver, prop, env) {
-                return Some(TypeStore::NEVER);
-            }
-            let mut added = Vec::new();
-            for &arg in args {
-                let at = self.infer_expr(arg, env, None);
-                added.push(self.store.widen_union_literals(at));
-            }
-            let merged_elem = if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
-                elems.extend(added);
-                let snapshot = elems.clone();
-                self.store.union(snapshot)
-            } else {
-                TypeStore::NEVER
-            };
-            let new_arr = self.store.array(merged_elem);
-            self.define_binding_both(env, b, new_arr);
-            self.record_expr(receiver, new_arr);
-            if let Some(alloc) = env.heap.binding_alloc(b) {
-                if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
-                    af.push(args.len());
+            if self.empty_arr_bindings.contains_key(&b) {
+                if self.check_frozen_mutation(expr_id, receiver, prop, env) {
+                    return Some(TypeStore::NEVER);
                 }
-                self.bump_heap_rev(env, alloc);
+                let mut added = Vec::new();
+                for &arg in args {
+                    let at = self.infer_expr(arg, env, None);
+                    added.push(self.store.widen_union_literals(at));
+                }
+                let merged_elem = if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
+                    elems.extend(added);
+                    let snapshot = elems.clone();
+                    self.store.union(snapshot)
+                } else {
+                    TypeStore::NEVER
+                };
+                let new_arr = self.store.array(merged_elem);
+                self.define_binding_both(env, b, new_arr);
+                self.record_expr(receiver, new_arr);
+                if let Some(alloc) = env.heap.binding_alloc(b) {
+                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                        af.push(args.len());
+                    }
+                    self.bump_heap_rev(env, alloc);
+                }
+                if let Some(mty) = lookup_member_on_type(&mut self.store, new_arr, prop) {
+                    self.record_expr(callee, mty);
+                }
+                return Some(TypeStore::NUMBER);
             }
-            if let Some(mty) = lookup_member_on_type(&mut self.store, new_arr, prop) {
-                self.record_expr(callee, mty);
+            if let Ty::Array(elem_ty) = self.store.get(recv_ty).clone() {
+                if self.check_frozen_mutation(expr_id, receiver, prop, env) {
+                    return Some(TypeStore::NEVER);
+                }
+                let has_type_ann = self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some());
+                let mut widened_args = Vec::with_capacity(args.len());
+                for &arg in args {
+                    let at = self.infer_expr(arg, env, None);
+                    if has_type_ann {
+                        if !self.store.is_assignable(at, elem_ty) {
+                            self.emit(
+                                TypeDiagCode::TypeMismatch,
+                                arg,
+                                format!(
+                                    "Argument of type `{}` is not assignable to parameter of type `{}`",
+                                    self.store.display(at),
+                                    self.store.display(elem_ty)
+                                ),
+                                None,
+                            );
+                        }
+                    } else {
+                        widened_args.push(self.store.widen_union_literals(at));
+                    }
+                }
+                let mut final_arr = recv_ty;
+                if !has_type_ann && !widened_args.is_empty() {
+                    let mut elems = Vec::with_capacity(widened_args.len() + 1);
+                    elems.push(elem_ty);
+                    elems.extend(widened_args);
+                    let merged_elem = self.store.union(elems);
+                    if merged_elem != elem_ty {
+                        final_arr = self.store.array(merged_elem);
+                        self.define_binding_both(env, b, final_arr);
+                        self.record_expr(receiver, final_arr);
+                    }
+                }
+                if let Some(alloc) = env.heap.binding_alloc(b) {
+                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                        af.push(args.len());
+                    }
+                    self.bump_heap_rev(env, alloc);
+                }
+                if let Some(mty) = lookup_member_on_type(&mut self.store, final_arr, prop) {
+                    self.record_expr(callee, mty);
+                }
+                return Some(TypeStore::NUMBER);
             }
-            return Some(TypeStore::NUMBER);
         }
         if let Some(heap_ret) =
             self.try_infer_heap_special_call(expr_id, callee, receiver, prop, args, env)

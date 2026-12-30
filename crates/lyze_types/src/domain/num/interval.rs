@@ -281,6 +281,20 @@ impl Interval {
         if let Some(bits) = self.is_singleton() {
             return format_num(f64::from_bits(bits));
         }
+        if self.lo.inclusive
+            && self.hi.inclusive
+            && matches!(self.lo.val, BoundVal::PosInf)
+            && matches!(self.hi.val, BoundVal::PosInf)
+        {
+            return "+∞".to_string();
+        }
+        if self.lo.inclusive
+            && self.hi.inclusive
+            && matches!(self.lo.val, BoundVal::NegInf)
+            && matches!(self.hi.val, BoundVal::NegInf)
+        {
+            return "-∞".to_string();
+        }
         let lb = if self.lo.inclusive && !matches!(self.lo.val, BoundVal::NegInf) {
             '['
         } else {

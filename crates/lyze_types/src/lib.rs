@@ -1676,4 +1676,90 @@ mod tests {
             res_bi_ok.diagnostics
         );
     }
+
+    #[test]
+    fn fuzz_soundness_infinity_arithmetic_and_display() {
+        let (hir, res) = infer_js(
+            "const a = Infinity + Math.random();\nconst b = Math.random() + -Infinity;\nconst c = Infinity * (Math.random() + 1);\nconst d = (Infinity ?? 0);\nconst e = Math.random() > 0.5 ? 0 : Infinity;\nconst f = Math.random() > 0.5 ? -Infinity : 1;\nconst g = Math.ceil(Infinity);\nconst h = Math.floor(Infinity);\nconst i = Math.trunc(-Infinity);\nconst j = Math.round(-Infinity);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir, &res, "a"), "+∞");
+        assert_eq!(binding_display(&hir, &res, "b"), "-∞");
+        assert_eq!(binding_display(&hir, &res, "c"), "+∞");
+        let d_disp = binding_display(&hir, &res, "d");
+        assert!(!d_disp.contains("[+∞, +∞)"), "got {d_disp}");
+        assert_eq!(binding_display(&hir, &res, "e"), "number (0 ∪ +∞)");
+        assert_eq!(binding_display(&hir, &res, "f"), "number (-∞ ∪ 1)");
+        assert_eq!(binding_display(&hir, &res, "g"), "+∞");
+        assert_eq!(binding_display(&hir, &res, "h"), "+∞");
+        assert_eq!(binding_display(&hir, &res, "i"), "-∞");
+        assert_eq!(binding_display(&hir, &res, "j"), "-∞");
+    }
+
+    #[test]
+    fn fuzz_soundness_math_round_ecma262() {
+        let (hir, res) = infer_js(
+            "const a = Math.round(-0.5);\nconst b = Math.round(-1.5);\nconst c = Math.round(0.5);\nconst d = Math.round(1.5);\nconst e = Math.round(-0.6);\nconst f = Math.round(0.49999999999999994);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(binding_display(&hir, &res, "a"), "0");
+        assert_eq!(binding_display(&hir, &res, "b"), "-1");
+        assert_eq!(binding_display(&hir, &res, "c"), "1");
+        assert_eq!(binding_display(&hir, &res, "d"), "2");
+        assert_eq!(binding_display(&hir, &res, "e"), "-1");
+        assert_eq!(binding_display(&hir, &res, "f"), "0");
+    }
+
+    #[test]
+    fn fuzz_soundness_array_push_unshift_widens_non_empty_local() {
+        let (hir, res) = infer_js(
+            "const a = 'abc_123'.split(' ');\na.push(1);\nconst x = a.pop();\nconst b = ['hello'];\nb.unshift(true);\nconst y = b.pop();\n",
+            InferOptions::default(),
+        );
+        let x_disp = binding_display(&hir, &res, "x");
+        assert!(
+            x_disp.contains("string") && x_disp.contains("number"),
+            "expected string | number, got {x_disp}"
+        );
+        let y_disp = binding_display(&hir, &res, "y");
+        assert!(
+            y_disp.contains("string") && y_disp.contains("boolean"),
+            "expected string | boolean, got {y_disp}"
+        );
+
+        let (_, res_ann) = infer_js(
+            "/** @type {string[]} */\nconst s = ['a'];\ns.push(1);\n",
+            InferOptions::default(),
+        );
+        assert_eq!(diag_codes(&res_ann), vec![TypeDiagCode::TypeMismatch]);
+    }
+
+    #[test]
+    fn fuzz_soundness_jsdoc_function_and_object_kind() {
+        let (_, res_fn) = infer_js(
+            "/** @type {Function} */ const fn = 42;\nfn();\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_fn
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::TypeMismatch),
+            "expected TypeMismatch for @type {{Function}} = 42, got {:?}",
+            res_fn.diagnostics
+        );
+
+        let (_, res_obj) = infer_js(
+            "/** @type {object} */ const obj = { a: 1 };\nobj.missing;\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_obj
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::PropertyNotFound),
+            "expected PropertyNotFound for @type {{object}} obj.missing, got {:?}",
+            res_obj.diagnostics
+        );
+    }
 }

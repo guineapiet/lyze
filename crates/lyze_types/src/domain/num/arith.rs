@@ -2,6 +2,31 @@ use std::cmp::Ordering;
 
 use super::{Bound, BoundVal, Interval, NanState, NumDomain, ZeroSign};
 
+fn add_bound_inc(a: Bound, b: Bound, sum: f64) -> bool {
+    if sum.is_infinite() {
+        let a_inf = !a.val.is_finite();
+        let b_inf = !b.val.is_finite();
+        if a_inf || b_inf {
+            (a_inf && a.inclusive) || (b_inf && b.inclusive)
+        } else {
+            true
+        }
+    } else {
+        a.inclusive && b.inclusive
+    }
+}
+
+fn js_math_round(x: f64) -> f64 {
+    if !x.is_finite() || x.abs() >= 4_503_599_627_370_496.0 {
+        return x;
+    }
+    if (-0.5..0.5).contains(&x) {
+        return 0.0;
+    }
+    let f = x.floor();
+    if x - f >= 0.5 { f + 1.0 } else { f }
+}
+
 impl NumDomain {
     pub fn neg(&self) -> Self {
         let intervals = self
@@ -48,8 +73,8 @@ impl NumDomain {
                     out.push(Interval::all());
                 } else {
                     out.push(Interval {
-                        lo: Bound::finite(lo_v, a.lo.inclusive && b.lo.inclusive),
-                        hi: Bound::finite(hi_v, a.hi.inclusive && b.hi.inclusive),
+                        lo: Bound::finite(lo_v, add_bound_inc(a.lo, b.lo, lo_v)),
+                        hi: Bound::finite(hi_v, add_bound_inc(a.hi, b.hi, hi_v)),
                     });
                 }
             }
@@ -126,7 +151,13 @@ impl NumDomain {
                         continue;
                     }
                     let inc = if p.is_infinite() {
-                        xi && yi
+                        let x_inf = x.is_infinite();
+                        let y_inf = y.is_infinite();
+                        if x_inf || y_inf {
+                            (x_inf && xi) || (y_inf && yi)
+                        } else {
+                            true
+                        }
                     } else if x == 0.0 && y.is_finite() {
                         xi
                     } else if y == 0.0 && x.is_finite() {
@@ -321,6 +352,21 @@ impl NumDomain {
         Self::uint32()
     }
 
+    fn finalize_rounding(out: Vec<Interval>, nan: NanState) -> Self {
+        let has_inf = out.iter().any(|iv| {
+            (matches!(iv.lo.val, BoundVal::NegInf) && iv.lo.inclusive)
+                || (matches!(iv.hi.val, BoundVal::PosInf) && iv.hi.inclusive)
+        });
+        let mut d = Self {
+            intervals: out,
+            is_int: !has_inf,
+            nan,
+            zero_sign: ZeroSign::Both,
+        };
+        d.normalize();
+        d
+    }
+
     pub fn math_floor(&self) -> Self {
         if self.is_pure_nan() {
             return Self::explicit_nan();
@@ -338,19 +384,26 @@ impl NumDomain {
                     hi_v.floor()
                 };
                 Interval {
-                    lo: Bound::finite(new_lo, new_lo.is_finite()),
-                    hi: Bound::finite(new_hi, new_hi.is_finite()),
+                    lo: Bound::finite(
+                        new_lo,
+                        if new_lo.is_finite() {
+                            true
+                        } else {
+                            iv.lo.inclusive
+                        },
+                    ),
+                    hi: Bound::finite(
+                        new_hi,
+                        if new_hi.is_finite() {
+                            true
+                        } else {
+                            iv.hi.inclusive
+                        },
+                    ),
                 }
             })
             .collect();
-        let mut d = Self {
-            intervals: out,
-            is_int: true,
-            nan: self.nan,
-            zero_sign: ZeroSign::Both,
-        };
-        d.normalize();
-        d
+        Self::finalize_rounding(out, self.nan)
     }
 
     pub fn math_ceil(&self) -> Self {
@@ -370,19 +423,26 @@ impl NumDomain {
                 };
                 let new_hi = hi_v.ceil();
                 Interval {
-                    lo: Bound::finite(new_lo, new_lo.is_finite()),
-                    hi: Bound::finite(new_hi, new_hi.is_finite()),
+                    lo: Bound::finite(
+                        new_lo,
+                        if new_lo.is_finite() {
+                            true
+                        } else {
+                            iv.lo.inclusive
+                        },
+                    ),
+                    hi: Bound::finite(
+                        new_hi,
+                        if new_hi.is_finite() {
+                            true
+                        } else {
+                            iv.hi.inclusive
+                        },
+                    ),
                 }
             })
             .collect();
-        let mut d = Self {
-            intervals: out,
-            is_int: true,
-            nan: self.nan,
-            zero_sign: ZeroSign::Both,
-        };
-        d.normalize();
-        d
+        Self::finalize_rounding(out, self.nan)
     }
 
     pub fn math_trunc(&self) -> Self {
@@ -396,19 +456,26 @@ impl NumDomain {
                 let new_lo = iv.lo.val.as_f64().trunc();
                 let new_hi = iv.hi.val.as_f64().trunc();
                 Interval {
-                    lo: Bound::finite(new_lo, new_lo.is_finite()),
-                    hi: Bound::finite(new_hi, new_hi.is_finite()),
+                    lo: Bound::finite(
+                        new_lo,
+                        if new_lo.is_finite() {
+                            true
+                        } else {
+                            iv.lo.inclusive
+                        },
+                    ),
+                    hi: Bound::finite(
+                        new_hi,
+                        if new_hi.is_finite() {
+                            true
+                        } else {
+                            iv.hi.inclusive
+                        },
+                    ),
                 }
             })
             .collect();
-        let mut d = Self {
-            intervals: out,
-            is_int: true,
-            nan: self.nan,
-            zero_sign: ZeroSign::Both,
-        };
-        d.normalize();
-        d
+        Self::finalize_rounding(out, self.nan)
     }
 
     pub fn math_round(&self) -> Self {
@@ -419,22 +486,29 @@ impl NumDomain {
             .intervals
             .iter()
             .map(|&iv| {
-                let new_lo = iv.lo.val.as_f64().round();
-                let new_hi = iv.hi.val.as_f64().round();
+                let new_lo = js_math_round(iv.lo.val.as_f64());
+                let new_hi = js_math_round(iv.hi.val.as_f64());
                 Interval {
-                    lo: Bound::finite(new_lo, new_lo.is_finite()),
-                    hi: Bound::finite(new_hi, new_hi.is_finite()),
+                    lo: Bound::finite(
+                        new_lo,
+                        if new_lo.is_finite() {
+                            true
+                        } else {
+                            iv.lo.inclusive
+                        },
+                    ),
+                    hi: Bound::finite(
+                        new_hi,
+                        if new_hi.is_finite() {
+                            true
+                        } else {
+                            iv.hi.inclusive
+                        },
+                    ),
                 }
             })
             .collect();
-        let mut d = Self {
-            intervals: out,
-            is_int: true,
-            nan: self.nan,
-            zero_sign: ZeroSign::Both,
-        };
-        d.normalize();
-        d
+        Self::finalize_rounding(out, self.nan)
     }
 
     pub fn math_abs(&self) -> Self {

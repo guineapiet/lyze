@@ -32,7 +32,7 @@ pub(crate) fn eval_type_expr(
         TypeExpr::Never => TypeStore::NEVER,
         TypeExpr::Unknown => TypeStore::UNKNOWN,
         TypeExpr::Any => TypeStore::ANY,
-        TypeExpr::ObjectKind => store.object_full(Vec::new(), Some(TypeStore::ANY), None),
+        TypeExpr::ObjectKind => store.object_full(Vec::new(), None, None),
         TypeExpr::StringLit(s) => store.string_lit(s.clone()),
         TypeExpr::NumberLit(bits) => store.number_lit(*bits),
         TypeExpr::BoolLit(b) => store.bool_lit(*b),
@@ -310,6 +310,13 @@ pub(crate) fn eval_type_expr(
             eval_indexed_access(store, obj_ty, key_ty, unsupported_count)
         }
         TypeExpr::Named { name, args: _ } => {
+            if &**name == "Function" {
+                return store.intern(Ty::Function(FnSig::simple(
+                    vec![],
+                    Some(TypeStore::ANY),
+                    TypeStore::ANY,
+                )));
+            }
             if let Some(def) = typedefs.get(name) {
                 return eval_type_expr(
                     store,
