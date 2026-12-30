@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Real-world JavaScript & HTML corpora verification harness for `lyze`.
+#
+# Usage:
+#   ./tools/corpora.sh status
+#   ./tools/corpora.sh check [--quick] [--bin ./target/release/lyze] [--strict]
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+detect_corpus_dir() {
+  if [[ -n "${LYZE_CORPUS_DIR:-}" && -d "$LYZE_CORPUS_DIR" ]]; then
+    echo "$LYZE_CORPUS_DIR"
+    return 0
+  fi
+  if [[ -d "$ROOT/.cache/corpora" ]]; then
+    echo "$ROOT/.cache/corpora"
+    return 0
+  fi
+  if [[ -d "$ROOT/../bs/.cache/corpora" ]]; then
+    echo "$(cd "$ROOT/../bs/.cache/corpora" && pwd)"
+    return 0
+  fi
+  return 1
+}
+
+QUICK_TARGETS=(
+  "acorn/acorn/src"
+  "express/lib"
+  "dayjs/src"
+  "three-full/src"
+  "three-full/examples"
+)
+
+ALL_TARGETS=(
+  "acorn/acorn/src"
+  "express/lib"
+  "dayjs/src"
+  "axios/lib"
+  "commander/lib"
+  "fastify/lib"
+  "koa/lib"
+  "marked/src"
+  "three-full/src"
+  "three-full/examples"
+)
+
+CMD="${1:-status}"
+if (( $# > 0 )); then
+  shift
+fi
+
+QUICK=0
+LYZE_BIN="$ROOT/target/release/lyze"
+STRICT_FLAG=""
+
+while (( $# > 0 )); do
+  case "$1" in
+    --quick)
+      QUICK=1
+      shift
+      ;;
+    --bin)
+      if (( $# < 2 )); then
+        echo "error: --bin requires a path" >&2
+        exit 2
+      fi
+      LYZE_BIN="$2"
+      shift 2
+      ;;
+    --strict)
+      STRICT_FLAG="--strict"
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,6p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+CORPUS_DIR="$(detect_corpus_dir || true)"
+
+if [[ "$CMD" == "status" ]]; then
+  if [[ -z "$CORPUS_DIR" ]]; then
+    echo "[corpora] No corpus directory found (checked \$LYZE_CORPUS_DIR, .cache/corpora, ../bs/.cache/corpora)."
+    exit 0
+  fi
+  echo "[corpora] Corpus dir: $CORPUS_DIR"
+  for rel in "${ALL_TARGETS[@]}"; do
+    p="$CORPUS_DIR/$rel"
+    if [[ -d "$p" ]]; then
+      n_js="$(find "$p" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) | wc -l | tr -d ' ')"
+      n_html="$(find "$p" -type f \( -name '*.html' -o -name '*.htm' \) | wc -l | tr -d ' ')"
+      printf "  %-24s present  (%s js, %s html)\n" "$rel" "$n_js" "$n_html"
+    else
+      printf "  %-24s missing\n" "$rel"
+    fi
+  done
+  exit 0
+fi
+
+if [[ "$CMD" != "check" ]]; then
+  echo "usage: $0 {status | check [--quick] [--bin PATH] [--strict]}" >&2
+  exit 2
+fi
+
+if [[ -z "$CORPUS_DIR" ]]; then
+  echo "[corpora] SKIP: no corpus directory found."
+  exit 0
+fi
+
+if [[ ! -x "$LYZE_BIN" ]]; then
+  echo "[corpora] ERROR: lyze binary not found or not executable: $LYZE_BIN" >&2
+  exit 2
+fi
+
+if (( QUICK == 1 )); then
+  TARGETS=("${QUICK_TARGETS[@]}")
+  MODE_LABEL="quick"
+else
+  TARGETS=("${ALL_TARGETS[@]}")
+  MODE_LABEL="full"
+fi
+
+echo "[corpora] Running check (mode=$MODE_LABEL, bin=$LYZE_BIN, corpus_dir=$CORPUS_DIR)"
+printf "%-24s %8s %6s %4s %8s %8s  %s\n" "Target" "Files" "Time" "RC" "Errors" "Warns" "Top Diagnostic Codes"
+echo "------------------------------------------------------------------------------------------------------------"
+
+FAILURES=0
+TOTAL_FILES=0
+TOTAL_ERRORS=0
+TOTAL_WARNS=0
+TOTAL_T0="$(date +%s%3N)"
+
+for rel in "${TARGETS[@]}"; do
+  target_path="$CORPUS_DIR/$rel"
+  if [[ ! -d "$target_path" ]]; then
+    printf "%-24s %8s\n" "$rel" "SKIP"
+    continue
+  fi
+
+  n_files="$(find "$target_path" -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.html' -o -name '*.htm' \) | wc -l | tr -d ' ')"
+  TOTAL_FILES=$(( TOTAL_FILES + n_files ))
+
+  out_json="$(mktemp)"
+  err_log="$(mktemp)"
+
+  t0="$(date +%s%3N)"
+  set +e
+  if [[ -n "$STRICT_FLAG" ]]; then
+    "$LYZE_BIN" check --verify-invariants --format=json "$STRICT_FLAG" "$target_path" >"$out_json" 2>"$err_log"
+  else
+    "$LYZE_BIN" check --verify-invariants --format=json "$target_path" >"$out_json" 2>"$err_log"
+  fi
+  rc=$?
+  set -e
+  t1="$(date +%s%3N)"
+  elapsed_ms=$(( t1 - t0 ))
+  elapsed_s="$(python3 -c "print(f'{$elapsed_ms/1000:.2f}s')")"
+
+  trap_hit=0
+  if (( rc >= 2 || rc < 0 )); then
+    trap_hit=1
+  elif grep -qE "panicked at|invariant violation" "$err_log"; then
+    trap_hit=1
+  fi
+
+  if (( trap_hit == 1 )); then
+    FAILURES=$(( FAILURES + 1 ))
+    printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "PANIC / INVARIANT TRAP"
+    head -n 8 "$err_log" | sed 's/^/    /'
+  else
+    summary="$(python3 - "$out_json" <<'PY'
+import collections, json, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+except Exception as e:
+    print(f"PARSE_ERR 0 {e}")
+    raise SystemExit(0)
+if not isinstance(data, list):
+    print("PARSE_ERR 0 non-list json")
+    raise SystemExit(0)
+errs = sum(1 for d in data if d.get("severity") == "error")
+warns = sum(1 for d in data if d.get("severity") == "warning")
+codes = collections.Counter(d.get("code", "?") for d in data)
+top = ", ".join(f"{k}:{v}" for k, v in codes.most_common(4)) if codes else "-"
+print(f"{errs} {warns} {top}")
+PY
+)"
+    if [[ "$summary" == PARSE_ERR* ]]; then
+      FAILURES=$(( FAILURES + 1 ))
+      printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "$summary"
+    else
+      errs="$(echo "$summary" | awk '{print $1}')"
+      warns="$(echo "$summary" | awk '{print $2}')"
+      top_codes="$(echo "$summary" | cut -d' ' -f3-)"
+      TOTAL_ERRORS=$(( TOTAL_ERRORS + errs ))
+      TOTAL_WARNS=$(( TOTAL_WARNS + warns ))
+      printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$top_codes"
+    fi
+  fi
+
+  rm -f "$out_json" "$err_log"
+done
+
+TOTAL_T1="$(date +%s%3N)"
+TOTAL_S="$(python3 -c "print(f'{($TOTAL_T1 - $TOTAL_T0)/1000:.2f}s')")"
+echo "------------------------------------------------------------------------------------------------------------"
+printf "%-24s %8d %6s %4s %8d %8d  failures=%d\n" "TOTAL" "$TOTAL_FILES" "$TOTAL_S" "-" "$TOTAL_ERRORS" "$TOTAL_WARNS" "$FAILURES"
+
+if (( FAILURES > 0 )); then
+  echo "[corpora] FAIL: $FAILURES target(s) hit a panic, invariant trap, or non-zero fatal exit." >&2
+  exit 1
+fi
+
+echo "[corpora] PASS: 0 panics and 0 invariant traps across $TOTAL_FILES real-world JS + HTML files."

@@ -9,17 +9,27 @@ use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
+pub(super) struct MethodTarget<'a> {
+    pub callee: ExprId,
+    pub receiver: ExprId,
+    pub recv_ty: TypeId,
+    pub prop: &'a str,
+}
+
 impl<'a> InferCtx<'a> {
     pub(super) fn try_infer_special_method(
         &mut self,
         expr_id: ExprId,
-        callee: ExprId,
-        receiver: ExprId,
-        prop: &str,
+        target: MethodTarget<'_>,
         args: &[ExprId],
         env: &mut FlowEnv,
     ) -> Option<TypeId> {
-        let recv_ty = self.infer_expr(receiver, env, None);
+        let MethodTarget {
+            callee,
+            receiver,
+            recv_ty,
+            prop,
+        } = target;
         if matches!(prop, "push" | "unshift")
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && let Some(b) = self.hir.references[ref_id.0 as usize].resolved

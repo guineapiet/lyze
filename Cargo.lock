@@ -813,6 +813,7 @@ dependencies = [
  "insta",
  "lyze_check",
  "lyze_db",
+ "lyze_hir",
  "lyze_server",
  "miette",
  "notify",
@@ -915,6 +916,8 @@ dependencies = [
  "lyze_ide",
  "lyze_syntax",
  "lyze_types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -26,23 +26,37 @@ impl<'a> InferCtx<'a> {
         }
 
         let obj_ty = self.infer_expr(object, env, None);
+        self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
+    }
+
+    pub(super) fn infer_member_with_obj(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        obj_ty: TypeId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
         if self.store.is_gradual(obj_ty) {
-            return obj_ty;
+            return self.record_expr(expr_id, obj_ty);
         }
         if matches!(self.store.get(obj_ty), Ty::Unknown) && !self.options.strict {
-            return TypeStore::UNKNOWN;
+            return self.record_expr(expr_id, TypeStore::UNKNOWN);
         }
 
         if optional {
             if self.store.is_nullable(obj_ty) {
                 let non_null = self.store.remove_nullish(obj_ty);
                 if matches!(self.store.get(non_null), Ty::Never) {
-                    return TypeStore::UNDEFINED;
+                    return self.record_expr(expr_id, TypeStore::UNDEFINED);
                 }
                 let inner = self.lookup_member_union(expr_id, non_null, prop, true);
-                return self.store.union([inner, TypeStore::UNDEFINED]);
+                let ty = self.store.union([inner, TypeStore::UNDEFINED]);
+                return self.record_expr(expr_id, ty);
             }
-            return self.lookup_member_union(expr_id, obj_ty, prop, true);
+            let ty = self.lookup_member_union(expr_id, obj_ty, prop, true);
+            return self.record_expr(expr_id, ty);
         }
 
         if self.is_strict_nullish_deref(obj_ty) {
@@ -54,12 +68,15 @@ impl<'a> InferCtx<'a> {
             );
             let non_null = self.store.remove_nullish(obj_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
-                return TypeStore::ERROR;
+                return self.record_expr(expr_id, TypeStore::ERROR);
             }
-            return self.lookup_member_union(expr_id, non_null, prop, false);
+            let ty = self.lookup_member_union(expr_id, non_null, prop, false);
+            return self.record_expr(expr_id, ty);
         }
 
-        self.lookup_member_union(expr_id, obj_ty, prop, false)
+        let _ = env;
+        let ty = self.lookup_member_union(expr_id, obj_ty, prop, false);
+        self.record_expr(expr_id, ty)
     }
 
     pub(super) fn is_strict_nullish_deref(&self, ty: TypeId) -> bool {
@@ -171,31 +188,45 @@ impl<'a> InferCtx<'a> {
         optional: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
-        if let Expr::Member {
+        let pre_member = if let Expr::Member {
             object: receiver,
             prop,
             optional: mem_opt,
         } = self.hir.exprs[callee.0 as usize].clone()
-            && let Some(special_ret) =
-                self.try_infer_special_method(expr_id, callee, receiver, &prop, args, env)
         {
-            if matches!(
-                self.store.get(self.expr_types[callee.0 as usize]),
-                Ty::Unknown
+            let recv_ty = self.infer_expr(receiver, env, None);
+            if let Some(special_ret) = self.try_infer_special_method(
+                expr_id,
+                special::MethodTarget {
+                    callee,
+                    receiver,
+                    recv_ty,
+                    prop: &prop,
+                },
+                args,
+                env,
             ) {
-                let recv_ty = self.expr_types[receiver.0 as usize];
-                if let Some(m_ty) =
-                    crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, &prop)
-                {
-                    self.record_expr(callee, m_ty);
+                if matches!(
+                    self.store.get(self.expr_types[callee.0 as usize]),
+                    Ty::Unknown
+                ) {
+                    let recv_ty = self.expr_types[receiver.0 as usize];
+                    if let Some(m_ty) =
+                        crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, &prop)
+                    {
+                        self.record_expr(callee, m_ty);
+                    }
                 }
+                return if mem_opt && self.store.is_nullable(self.expr_types[receiver.0 as usize]) {
+                    self.store.union([special_ret, TypeStore::UNDEFINED])
+                } else {
+                    special_ret
+                };
             }
-            return if mem_opt && self.store.is_nullable(self.expr_types[receiver.0 as usize]) {
-                self.store.union([special_ret, TypeStore::UNDEFINED])
-            } else {
-                special_ret
-            };
-        }
+            Some((receiver, recv_ty, prop, mem_opt))
+        } else {
+            None
+        };
 
         if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
@@ -256,7 +287,15 @@ impl<'a> InferCtx<'a> {
         }
 
         let allow_fewer_args = !self.options.strict && self.is_unannotated_user_callee(callee);
-        let callee_ty = if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
+        let callee_ty = if let Some((receiver, recv_ty, prop, mem_opt)) = pre_member {
+            if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(receiver)
+                && let Some(narrowed) = env.get_member(b, &prop)
+            {
+                self.record_expr(callee, narrowed)
+            } else {
+                self.infer_member_with_obj(callee, receiver, recv_ty, &prop, mem_opt, env)
+            }
+        } else if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, None);
             self.record_expr(callee, ty)
         } else {

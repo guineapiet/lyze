@@ -69,4 +69,20 @@ Cross-references:
 4. **Audit Boundary, Safety & File-Size Invariants:** Confirm zero `oxc_ast`/`html5gum` leaks outside `lyze_syntax`/`lyze_hir`, zero `unsafe` `'ast` transmutes, zero synthetic VFS URIs, no cyclic mutable `Ty` graphs, explicit cycle recovery + `lru` bounds on new Salsa queries, and no advertised HTML formatting. Flag any monolithic file `>~800` lines for splitting before adding more logic.
 5. **Check Performance, Memory & Fallback Regressions:** Run relevant `divan` benchmarks (wall time + allocations) for hot-path changes. Confirm `<100ms` small-repo cold start, `0` corpus panics, and no unmotivated jump in `Ty::Dynamic(UnsupportedDts | UnannotatedParam | ExternalUrl)` fallback rate in `corpus` output.
 6. **Code Leanness Gate:** Verify `cargo test -p lyze_test --test no_comments` passes (0 Rust comments outside string literals/`.md` fixtures), `cargo clippy --workspace --all-targets -- -D warnings` passes (0 warnings, 0 `#[allow(dead_code)]`), and no dead code or unused placeholder crates/deps remain.
-7. **Milestone Done Gate:** A milestone is done **only** when `cargo test -p lyze_test` (`mdtest`, `invariants`, `corpus`, `no_comments`) and affected crate/benchmark checks pass with reproducible output attached, Independent Adversarial QA has signed off, the Code Leanness Gate passes, zero known panics remain in scope, and deferred edge cases are explicitly tracked (not masked by `Dynamic`). **Never declare a milestone done on author-written happy-path unit tests alone.**
+7. **Milestone Done Gate:** A milestone is done **only** when `cargo test -p lyze_test` (`mdtest`, `invariants`, `corpus`, `mdn_cookbook`, `v8_guard_table`, `no_comments`) and affected crate/benchmark checks pass with reproducible output attached, Independent Adversarial QA has signed off, the Code Leanness Gate passes, zero known panics remain in scope, and deferred edge cases are explicitly tracked (not masked by `Dynamic`). **Never declare a milestone done on author-written happy-path unit tests alone.**
+
+---
+
+## 4. Executable Hard Done Gates
+
+| Gate | Command | What It Proves |
+| :--- | :--- | :--- |
+| **Pre-Commit Unified Gate** | `./tools/verify_all.sh --fast` | Formatting, clippy (`-D warnings`), full workspace tests, release build, 500 V8 soundness seeds, 100 metamorphic iterations, 15 stateful incremental LSP episodes. |
+| **Pre-Release Proof Suite** | `./tools/verify_all.sh --full` | All `--fast` checks scaled up (2,000 V8 seeds, 300 metamorphic iterations, 50 LSP episodes) plus historical OSS bug-fix benchmark and real-world JS/HTML corpora sweep. |
+| **MDN Cookbook Hover/GD Audit** | `cargo test -p lyze_test --test mdn_cookbook` | End-to-end hover, definition, and diagnostic sanity across MDN cookbook JS/HTML patterns. |
+| **V8 Guard Truth Table** | `cargo test -p lyze_test --test v8_guard_table` | Exhaustive runtime-vs-static guard narrowing parity against V8 truth table (`tools/gen_v8_guard_truth_table.mjs`). |
+| **V8 Differential Soundness Fuzzer** | `node tools/fuzz_v8_soundness.mjs --iterations 500 --seed 0x5EED --lyze-bin ./target/release/lyze` | Zero soundness counterexamples between static checks and V8 runtime execution. |
+| **Metamorphic Soundness Fuzzer** | `node tools/fuzz_metamorphic.mjs --iterations 100 --seed 0x5EED --lyze-bin ./target/release/lyze` | Semantic-preserving transformations (comment/formatting/module-split/monotonicity) preserve diagnostic invariants. |
+| **Stateful Incremental LSP Fuzzer** | `python3 tools/fuzz_lsp_incremental.py --episodes 15 --steps 15 --seed 42 --lyze-bin ./target/release/lyze` | 100% parity between incremental `lyze lsp` edits and cold `lyze check` diagnostics. |
+| **45-Pair Historical OSS Bug Benchmark** | `python3 tools/historical_bugs.py --lyze-bin ./target/release/lyze` | Recall (`buggy_caught`), post-fix cleanliness (`fixed_clean`), `solved`, and 0 crashes/invariant traps across real OSS bug/fix pairs. |
+| **Real-World JS & HTML Corpora Sweep** | `./tools/corpora.sh check --quick --bin ./target/release/lyze` | 0 panics and 0 `--verify-invariants` traps across `acorn`, `express`, `dayjs`, `three-full/src`, and `three-full/examples` (~1,800+ JS & HTML files). |
