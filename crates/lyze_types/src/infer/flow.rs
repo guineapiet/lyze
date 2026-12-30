@@ -109,6 +109,7 @@ pub(super) struct FlagImplication {
     pub(super) flag: BindingId,
     pub(super) flag_rev: u32,
     pub(super) polarity: bool,
+    pub(super) str_eq: Option<Box<str>>,
     pub(super) target: BindingId,
     pub(super) target_rev: u32,
     pub(super) narrowed_ty: TypeId,
@@ -265,11 +266,12 @@ impl FlowEnv {
     }
 
     pub(super) fn record_flag_implication(&mut self, imp: FlagImplication) {
-        if let Some(existing) = self
-            .flag_implications
-            .iter_mut()
-            .find(|e| e.flag == imp.flag && e.polarity == imp.polarity && e.target == imp.target)
-        {
+        if let Some(existing) = self.flag_implications.iter_mut().find(|e| {
+            e.flag == imp.flag
+                && e.polarity == imp.polarity
+                && e.str_eq == imp.str_eq
+                && e.target == imp.target
+        }) {
             *existing = imp;
             return;
         }
@@ -289,6 +291,31 @@ impl FlowEnv {
             .iter()
             .filter_map(|imp| {
                 if imp.flag == flag
+                    && imp.str_eq.is_none()
+                    && imp.polarity == polarity
+                    && imp.flag_rev == f_rev
+                    && self.get_rev(imp.target) == imp.target_rev
+                {
+                    Some((imp.target, imp.narrowed_ty))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn fresh_str_flag_implications(
+        &self,
+        flag: BindingId,
+        lit: &str,
+        polarity: bool,
+    ) -> Vec<(BindingId, TypeId)> {
+        let f_rev = self.get_rev(flag);
+        self.flag_implications
+            .iter()
+            .filter_map(|imp| {
+                if imp.flag == flag
+                    && imp.str_eq.as_deref() == Some(lit)
                     && imp.polarity == polarity
                     && imp.flag_rev == f_rev
                     && self.get_rev(imp.target) == imp.target_rev

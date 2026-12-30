@@ -129,6 +129,24 @@ impl TypeStore {
         self.nominal_instance_tys[id.0 as usize]
     }
 
+    pub fn set_nominal_param_truthy_non_null_fields(
+        &mut self,
+        id: NominalId,
+        fields: Vec<(u8, Box<str>)>,
+    ) {
+        if fields.is_empty() {
+            self.nominal_param_truthy_non_null_fields.remove(&id);
+        } else {
+            self.nominal_param_truthy_non_null_fields.insert(id, fields);
+        }
+    }
+
+    pub fn nominal_param_truthy_non_null_fields(&self, id: NominalId) -> Option<&[(u8, Box<str>)]> {
+        self.nominal_param_truthy_non_null_fields
+            .get(&id)
+            .map(|v| v.as_slice())
+    }
+
     pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
         if let Some(def) = self.pending_nominals.remove(&id) {
             let properties: Vec<crate::ty::PropTy> = def
@@ -164,6 +182,12 @@ impl TypeStore {
                 def.open,
             );
             self.set_nominal_instance_ty(id, inst_ty);
+            if !def.param_truthy_non_null_fields.is_empty() {
+                self.set_nominal_param_truthy_non_null_fields(
+                    id,
+                    def.param_truthy_non_null_fields.clone(),
+                );
+            }
             return Some(inst_ty);
         }
         self.nominal_instance_tys[id.0 as usize]

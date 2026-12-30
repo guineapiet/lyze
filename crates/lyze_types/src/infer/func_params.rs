@@ -70,6 +70,7 @@ fn stmt_refs_binding(hir: &HirUnit, sid: StmtId, binding: BindingId) -> bool {
         Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
             expr_refs_binding(hir, *right, binding) || stmt_refs_binding(hir, *body, binding)
         }
+        Stmt::Labeled { body, .. } => stmt_refs_binding(hir, *body, binding),
         Stmt::Switch {
             discriminant,
             cases,
@@ -253,7 +254,7 @@ fn stmt_guards_undef(hir: &HirUnit, sid: StmtId, binding: BindingId) -> bool {
         Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
             stmt_guards_undef(hir, *body, binding)
         }
-        Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } => {
+        Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } | Stmt::Labeled { body, .. } => {
             stmt_guards_undef(hir, *body, binding)
         }
         Stmt::Switch { cases, .. } => cases

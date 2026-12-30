@@ -337,6 +337,22 @@ impl<'a> InferCtx<'a> {
             cur
         };
         self.set_target_type(target, next, env);
+        if let NarrowTarget::Binding(flag_b) = target {
+            match self.store.get(rhs).clone() {
+                Ty::BoolLiteral(b) => {
+                    for (target_b, narrowed_ty) in env.fresh_flag_implications(*flag_b, eq == b) {
+                        env.narrow_binding(target_b, narrowed_ty);
+                    }
+                }
+                Ty::StringLiteral(s) => {
+                    for (target_b, narrowed_ty) in env.fresh_str_flag_implications(*flag_b, &s, eq)
+                    {
+                        env.narrow_binding(target_b, narrowed_ty);
+                    }
+                }
+                _ => {}
+            }
+        }
         if !eq
             && matches!(self.store.get(next), Ty::Never)
             && matches!(self.store.get(cur), Ty::Null | Ty::Undefined)

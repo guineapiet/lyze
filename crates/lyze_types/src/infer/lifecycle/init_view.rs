@@ -412,7 +412,8 @@ fn collect_nullable_this_writes_in_stmt(
         | Stmt::DoWhile { body, .. }
         | Stmt::For { body, .. }
         | Stmt::ForIn { body, .. }
-        | Stmt::ForOf { body, .. } => {
+        | Stmt::ForOf { body, .. }
+        | Stmt::Labeled { body, .. } => {
             collect_nullable_this_writes_in_stmt(hir, store, *body, expr_types, out);
         }
         Stmt::Switch { cases, .. } => {

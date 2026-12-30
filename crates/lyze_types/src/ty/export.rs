@@ -47,6 +47,7 @@ pub struct ExportedNominalDef {
     pub number_index: Option<Box<ExportedTy>>,
     pub open: bool,
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
+    pub param_truthy_non_null_fields: Vec<(u8, Box<str>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -207,6 +208,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         number_index: None,
         open: false,
         init_fields: Vec::new(),
+        param_truthy_non_null_fields: Vec::new(),
     }));
     let parent_nom = store.nominal_parent(nom);
     let parent_key = parent_nom.map(|p| {
@@ -259,6 +261,10 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         number_index,
         open,
         init_fields,
+        param_truthy_non_null_fields: store
+            .nominal_param_truthy_non_null_fields(nom)
+            .map(|s| s.to_vec())
+            .unwrap_or_default(),
     });
 }
 

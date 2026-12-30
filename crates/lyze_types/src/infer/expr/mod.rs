@@ -344,6 +344,7 @@ impl<'a> InferCtx<'a> {
         }
         let mut map: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
         let mut index_sig: Option<TypeId> = None;
+        let mut is_open = false;
         let mut deferred_methods: Vec<(Box<str>, ExprId)> = Vec::new();
 
         for prop in props {
@@ -379,6 +380,9 @@ impl<'a> InferCtx<'a> {
                 ObjectProp::Spread(e) => {
                     let t = self.infer_expr(e, env, None);
                     if let Ty::Object(obj) = self.store.get(t).clone() {
+                        if obj.open {
+                            is_open = true;
+                        }
                         for p in obj.properties {
                             map.insert(p.name, p.ty);
                         }
@@ -389,6 +393,9 @@ impl<'a> InferCtx<'a> {
                             });
                         }
                     } else {
+                        if matches!(self.store.get(t), Ty::Dynamic(_) | Ty::Any) {
+                            is_open = true;
+                        }
                         index_sig = Some(TypeStore::ANY);
                     }
                 }
@@ -458,6 +465,10 @@ impl<'a> InferCtx<'a> {
                 visibility: PropVisibility::Public,
             })
             .collect();
-        self.store.object_full(props_vec, index_sig, None)
+        if is_open {
+            self.store.open_object(props_vec, index_sig, None)
+        } else {
+            self.store.object_full(props_vec, index_sig, None)
+        }
     }
 }

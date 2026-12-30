@@ -220,22 +220,8 @@ impl<'a> InferCtx<'a> {
         else {
             return;
         };
-        let flag_info = match &self.hir.exprs[test.0 as usize] {
-            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                .resolved
-                .map(|b| (b, true)),
-            Expr::Unary {
-                op: UnaryOp::Not,
-                arg,
-            } => match &self.hir.exprs[arg.0 as usize] {
-                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                    .resolved
-                    .map(|b| (b, false)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((flag_b, is_pos)) = flag_info else {
+        let flag_info = self.extract_flag_predicate(test);
+        let Some((flag_b, is_pos, str_eq)) = flag_info else {
             return;
         };
         if flag_b == target_b {
@@ -260,6 +246,7 @@ impl<'a> InferCtx<'a> {
                 flag: flag_b,
                 flag_rev: f_rev,
                 polarity: is_pos,
+                str_eq,
                 target: target_b,
                 target_rev: t_rev,
                 narrowed_ty: cons_ty,
@@ -269,10 +256,54 @@ impl<'a> InferCtx<'a> {
                 flag: flag_b,
                 flag_rev: f_rev,
                 polarity: !is_pos,
+                str_eq,
                 target: target_b,
                 target_rev: t_rev,
                 narrowed_ty: alt_ty,
             });
+        }
+    }
+
+    fn extract_flag_predicate(
+        &self,
+        expr_id: ExprId,
+    ) -> Option<(BindingId, bool, Option<Box<str>>)> {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .map(|b| (b, true, None)),
+            Expr::Unary {
+                op: UnaryOp::Not,
+                arg,
+            } => match &self.hir.exprs[arg.0 as usize] {
+                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                    .resolved
+                    .map(|b| (b, false, None)),
+                _ => None,
+            },
+            Expr::Binary { op, left, right } => {
+                let is_eq = match op {
+                    lyze_hir::BinaryOp::StrictEq | lyze_hir::BinaryOp::Eq => true,
+                    lyze_hir::BinaryOp::StrictNeq | lyze_hir::BinaryOp::Neq => false,
+                    _ => return None,
+                };
+                let pair = match (
+                    &self.hir.exprs[left.0 as usize],
+                    &self.hir.exprs[right.0 as usize],
+                ) {
+                    (Expr::Ident { ref_id }, other) | (other, Expr::Ident { ref_id }) => {
+                        let b = self.hir.references[ref_id.0 as usize].resolved?;
+                        (b, other)
+                    }
+                    _ => return None,
+                };
+                match pair.1 {
+                    Expr::Bool(lit) => Some((pair.0, is_eq == *lit, None)),
+                    Expr::Str(s) => Some((pair.0, is_eq, Some(s.clone()))),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -286,22 +317,8 @@ impl<'a> InferCtx<'a> {
         if then_env.terminated || else_env.terminated {
             return;
         }
-        let flag_info = match &self.hir.exprs[test.0 as usize] {
-            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                .resolved
-                .map(|b| (b, true)),
-            Expr::Unary {
-                op: UnaryOp::Not,
-                arg,
-            } => match &self.hir.exprs[arg.0 as usize] {
-                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                    .resolved
-                    .map(|b| (b, false)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((flag_b, is_pos)) = flag_info else {
+        let flag_info = self.extract_flag_predicate(test);
+        let Some((flag_b, is_pos, str_eq)) = flag_info else {
             return;
         };
         let f_rev = env.get_rev(flag_b);
@@ -323,6 +340,7 @@ impl<'a> InferCtx<'a> {
                     flag: flag_b,
                     flag_rev: f_rev,
                     polarity: is_pos,
+                    str_eq: str_eq.clone(),
                     target: target_b,
                     target_rev: env.get_rev(target_b),
                     narrowed_ty: tt,
@@ -332,6 +350,7 @@ impl<'a> InferCtx<'a> {
                     flag: flag_b,
                     flag_rev: f_rev,
                     polarity: !is_pos,
+                    str_eq: str_eq.clone(),
                     target: target_b,
                     target_rev: env.get_rev(target_b),
                     narrowed_ty: et,

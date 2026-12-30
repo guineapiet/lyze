@@ -32,11 +32,13 @@ impl<'a> InferCtx<'a> {
             }
         }
         captured.path_narrowings.retain(|p, _| match p.root {
-            super::flow::AccessRoot::Binding(b) => self
-                .hir
-                .bindings
-                .get(b.0 as usize)
-                .is_some_and(|info| info.kind == BindingKind::Const),
+            super::flow::AccessRoot::Binding(b) => {
+                self.hir
+                    .bindings
+                    .get(b.0 as usize)
+                    .is_some_and(|info| info.kind == BindingKind::Const)
+                    || !self.reassigned_bindings.contains(&b)
+            }
             super::flow::AccessRoot::This | super::flow::AccessRoot::Global(_) => false,
         });
         captured.super_initialized = None;

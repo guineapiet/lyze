@@ -53,45 +53,12 @@ impl<'a> InferCtx<'a> {
                     && let Some(param_fields) =
                         self.class_param_truthy_non_null_fields.get(&b).cloned()
                 {
-                    let mut overrides: Vec<(Box<str>, TypeId)> = Vec::new();
-                    for (pidx, fname) in param_fields {
-                        if let Some(&arg_id) = args.get(pidx as usize) {
-                            let arg_ty = self.expr_types[arg_id.0 as usize];
-                            if !self.store.is_nullable(arg_ty)
-                                && !matches!(self.store.get(arg_ty), Ty::Unknown)
-                            {
-                                let falsy = self.store.keep_falsy(arg_ty);
-                                let prop_ty = if matches!(self.store.get(falsy), Ty::Never)
-                                    && let Ty::Object(obj) = self.store.get(ret_inst)
-                                {
-                                    obj.properties
-                                        .iter()
-                                        .find(|p| p.name == fname)
-                                        .map(|p| p.ty)
-                                } else {
-                                    None
-                                };
-                                if let Some(pty) = prop_ty {
-                                    let non_null = self.store.remove_nullish(pty);
-                                    if non_null != pty
-                                        && !matches!(self.store.get(non_null), Ty::Never)
-                                    {
-                                        overrides.push((fname, non_null));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !overrides.is_empty()
-                        && let Ty::Object(mut obj) = self.store.get(ret_inst).clone()
-                    {
-                        for (fname, non_null) in overrides {
-                            if let Some(p) = obj.properties.iter_mut().find(|p| p.name == fname) {
-                                p.ty = non_null;
-                            }
-                        }
-                        ret_inst = self.store.intern(Ty::Object(obj));
-                    }
+                    let arg_tys: Vec<TypeId> = args
+                        .iter()
+                        .map(|&a| self.expr_types[a.0 as usize])
+                        .collect();
+                    ret_inst =
+                        self.apply_param_truthy_non_null_fields(ret_inst, &param_fields, &arg_tys);
                 }
                 return ret_inst;
             }
@@ -185,9 +152,18 @@ impl<'a> InferCtx<'a> {
         let mut ret = self.construct_from_ty(expr_id, callee_ty, &arg_tys);
         if let Ty::Object(obj) = self.store.get(ret)
             && let Some(nom) = obj.nominal
-            && let Some(hydrated) = self.store.hydrate_nominal(nom)
         {
-            ret = hydrated;
+            if let Some(hydrated) = self.store.hydrate_nominal(nom) {
+                ret = hydrated;
+            }
+            if !self.options.strict
+                && let Some(param_fields) = self
+                    .store
+                    .nominal_param_truthy_non_null_fields(nom)
+                    .map(|s| s.to_vec())
+            {
+                ret = self.apply_param_truthy_non_null_fields(ret, &param_fields, &arg_tys);
+            }
         }
         if let Ty::Object(obj) = self.store.get(ret)
             && !obj.init_fields.is_empty()
@@ -203,6 +179,50 @@ impl<'a> InferCtx<'a> {
             ));
         }
         ret
+    }
+
+    fn apply_param_truthy_non_null_fields(
+        &mut self,
+        ret_inst: TypeId,
+        param_fields: &[(u8, Box<str>)],
+        arg_tys: &[TypeId],
+    ) -> TypeId {
+        let mut overrides: Vec<(Box<str>, TypeId)> = Vec::new();
+        for (pidx, fname) in param_fields {
+            if let Some(&arg_ty) = arg_tys.get(*pidx as usize)
+                && !self.store.is_nullable(arg_ty)
+                && !matches!(self.store.get(arg_ty), Ty::Unknown)
+            {
+                let falsy = self.store.keep_falsy(arg_ty);
+                let prop_ty = if matches!(self.store.get(falsy), Ty::Never)
+                    && let Ty::Object(obj) = self.store.get(ret_inst)
+                {
+                    obj.properties
+                        .iter()
+                        .find(|p| p.name == *fname)
+                        .map(|p| p.ty)
+                } else {
+                    None
+                };
+                if let Some(pty) = prop_ty {
+                    let non_null = self.store.remove_nullish(pty);
+                    if non_null != pty && !matches!(self.store.get(non_null), Ty::Never) {
+                        overrides.push((fname.clone(), non_null));
+                    }
+                }
+            }
+        }
+        if !overrides.is_empty()
+            && let Ty::Object(mut obj) = self.store.get(ret_inst).clone()
+        {
+            for (fname, non_null) in overrides {
+                if let Some(p) = obj.properties.iter_mut().find(|p| p.name == fname) {
+                    p.ty = non_null;
+                }
+            }
+            return self.store.intern(Ty::Object(obj));
+        }
+        ret_inst
     }
 
     fn check_ctor_call_kind(&mut self, expr_id: ExprId, ctor_ty: TypeId) {

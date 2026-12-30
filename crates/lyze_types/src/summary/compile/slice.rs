@@ -311,6 +311,10 @@ impl<'a> SummaryCompiler<'a> {
                 self.havoc_written_in_stmt(body);
                 path_guard
             }
+            Stmt::Labeled { body, .. } => {
+                self.havoc_written_in_stmt(body);
+                path_guard
+            }
             Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
                 self.havoc_written_in_expr(test);
                 self.havoc_written_in_stmt(body);

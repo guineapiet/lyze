@@ -168,6 +168,7 @@ interface GPURenderPassEncoder {
     setScissorRect(x: number, y: number, width: number, height: number): void;
     draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): void;
     drawIndexed(indexCount: number, instanceCount?: number, firstIndex?: number, baseVertex?: number, firstInstance?: number): void;
+    executeBundles(bundles: any[]): void;
     end(): void;
 }
 
@@ -281,6 +282,7 @@ interface XRFrame {
     readonly session: XRSession;
     getViewerPose(referenceSpace: XRReferenceSpace): XRViewerPose | null;
     getPose(space: any, baseSpace: any): any;
+    getJointPose?(joint: any, baseSpace: any): any;
 }
 
 interface XRReferenceSpace extends EventTarget {}
@@ -289,6 +291,8 @@ interface XRWebGLLayer {
     readonly framebuffer: WebGLFramebuffer | null;
     readonly framebufferWidth: number;
     readonly framebufferHeight: number;
+    readonly ignoreDepthValues?: boolean;
+    fixedFoveation?: number;
     getViewport(view: XRView): XRViewport | undefined;
 }
 
@@ -347,6 +351,7 @@ interface XRWebGLBinding {
     getViewSubImage(layer: any, view: XRView): any;
     getReflectionCubeMap(lightProbe: any): any;
     getDepthInformation(view: XRView): any;
+    getCameraImage?(camera: any): WebGLTexture | null;
     foveateBoundTexture?(target: number, fixed_foveation: number): void;
 }
 
@@ -379,6 +384,7 @@ interface WebGLContextAttributes {
 
 interface WebGL2RenderingContext {
     makeXRCompatible(): Promise<void>;
+    bindFramebuffer(target: number, framebuffer: WebGLFramebuffer | null): void;
     readonly RGB4: number;
 }
 

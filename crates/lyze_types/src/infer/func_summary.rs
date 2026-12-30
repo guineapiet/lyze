@@ -51,6 +51,7 @@ fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
         Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
             expr_uses_this_or_super(hir, *right) || stmt_uses_this_or_super(hir, *body)
         }
+        Stmt::Labeled { body, .. } => stmt_uses_this_or_super(hir, *body),
         Stmt::Switch {
             discriminant,
             cases,
@@ -133,6 +134,7 @@ fn stmt_uses_arguments(hir: &HirUnit, sid: StmtId) -> bool {
         Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
             expr_uses_arguments(hir, *right) || stmt_uses_arguments(hir, *body)
         }
+        Stmt::Labeled { body, .. } => stmt_uses_arguments(hir, *body),
         Stmt::Switch {
             discriminant,
             cases,
@@ -328,7 +330,7 @@ fn check_stmts_return_this(
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
                 check_stmts_return_this(hir, &[*body], store, class_nom, saw, ok);
             }
-            Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } => {
+            Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } | Stmt::Labeled { body, .. } => {
                 check_stmts_return_this(hir, &[*body], store, class_nom, saw, ok);
             }
             Stmt::Switch { cases, .. } => {

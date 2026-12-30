@@ -264,13 +264,46 @@ impl<'a> InferCtx<'a> {
                 }
                 env.terminated = true;
             }
-            Stmt::Break => {
-                if let Some(breaks) = self.loop_break_envs.last_mut() {
+            Stmt::Labeled { label, body } => {
+                let prev_breaks = self.labeled_break_envs.insert(label.clone(), Vec::new());
+                let mut body_env = env.clone();
+                self.infer_stmt(body, &mut body_env);
+                let break_envs = self.labeled_break_envs.remove(&label).unwrap_or_default();
+                if let Some(prev) = prev_breaks {
+                    self.labeled_break_envs.insert(label, prev);
+                }
+                if break_envs.is_empty() {
+                    *env = body_env;
+                } else {
+                    let mut merged = if !body_env.terminated {
+                        Some(body_env)
+                    } else {
+                        None
+                    };
+                    for b_env in break_envs {
+                        let mut b = b_env;
+                        b.terminated = false;
+                        merged = Some(match merged {
+                            Some(cur) => cur.join(&b, &mut self.store),
+                            None => b,
+                        });
+                    }
+                    if let Some(m) = merged {
+                        *env = m;
+                    }
+                }
+            }
+            Stmt::Break(label) => {
+                if let Some(lbl) = label {
+                    if let Some(breaks) = self.labeled_break_envs.get_mut(&lbl) {
+                        breaks.push(env.clone());
+                    }
+                } else if let Some(breaks) = self.loop_break_envs.last_mut() {
                     breaks.push(env.clone());
                 }
                 env.terminated = true;
             }
-            Stmt::Continue => {
+            Stmt::Continue(_label) => {
                 env.terminated = true;
             }
             Stmt::Try {
@@ -339,12 +372,27 @@ impl<'a> InferCtx<'a> {
                 }
                 let ty = self.infer_function(&func, env, None, jsdoc);
                 if let Some(b) = func.name {
-                    self.define_binding_both(env, b, ty);
+                    let final_ty = match (
+                        self.store.get(env.get_binding(b)).clone(),
+                        self.store.get(ty).clone(),
+                    ) {
+                        (Ty::Callable(old_c), Ty::Callable(mut new_c))
+                            if old_c.prototype_ty.is_some() && new_c.prototype_ty.is_none() =>
+                        {
+                            new_c.prototype_ty = old_c.prototype_ty;
+                            if new_c.nominal.is_none() {
+                                new_c.nominal = old_c.nominal;
+                            }
+                            self.store.callable(new_c)
+                        }
+                        _ => ty,
+                    };
+                    self.define_binding_both(env, b, final_ty);
                     self.trace_event(
                         Some(b),
                         None,
                         crate::trace::FlowEventKind::Declare { kind: "function" },
-                        ty,
+                        final_ty,
                     );
                 }
             }

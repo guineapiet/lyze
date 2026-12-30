@@ -35,6 +35,52 @@ impl<'a> InferCtx<'a> {
             let _ = self.infer_member_probe(arg, object, &prop, optional, env);
             return TypeStore::STRING;
         }
+        if op == UnaryOp::Delete
+            && let Expr::Member {
+                object,
+                prop,
+                optional,
+            } = self.hir.exprs[arg.0 as usize].clone()
+        {
+            let _ = self.infer_member_probe(arg, object, &prop, optional, env);
+            let obj_ty = self.expr_types[object.0 as usize];
+            self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
+            if !self.check_frozen_mutation(
+                expr_id,
+                object,
+                &format!("delete property `{prop}`"),
+                env,
+            ) && let Some(alloc) = self.expr_alloc_id(object, env)
+            {
+                if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc) {
+                    sf.delete_prop(&prop);
+                }
+                self.bump_heap_rev(env, alloc);
+            }
+            return TypeStore::BOOLEAN;
+        }
+        if op == UnaryOp::Not
+            && !self.options.strict
+            && let Expr::Member {
+                object,
+                prop,
+                optional,
+            } = self.hir.exprs[arg.0 as usize].clone()
+            && prop.starts_with('_')
+        {
+            let obj_ty = self.infer_expr(object, env, None);
+            if let Ty::Object(obj) = self.store.get(obj_ty)
+                && let Some(nom) = obj.nominal
+                && self.store.is_stdlib_nominal(nom)
+                && matches!(
+                    self.store.nominal_name(nom),
+                    "HTMLElement" | "HTMLDivElement" | "Element"
+                )
+            {
+                let _ = self.infer_member_probe(arg, object, &prop, optional, env);
+                return TypeStore::BOOLEAN;
+            }
+        }
         let arg_ty = self.infer_expr(arg, env, None);
         match op {
             UnaryOp::Typeof => TypeStore::STRING,

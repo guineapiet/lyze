@@ -75,6 +75,7 @@ fn collect_stmt_deps(hir: &HirUnit, sid: StmtId, deps: &mut FnDeps) {
             collect_expr_deps(hir, *right, deps);
             collect_stmt_deps(hir, *body, deps);
         }
+        Stmt::Labeled { body, .. } => collect_stmt_deps(hir, *body, deps),
         Stmt::Switch {
             discriminant,
             cases,
@@ -368,6 +369,7 @@ fn collect_method_stmt_deps(hir: &HirUnit, sid: StmtId, deps: &mut MethodDeps) {
             collect_method_expr_deps(hir, *right, deps);
             collect_method_stmt_deps(hir, *body, deps);
         }
+        Stmt::Labeled { body, .. } => collect_method_stmt_deps(hir, *body, deps),
         Stmt::Switch {
             discriminant,
             cases,

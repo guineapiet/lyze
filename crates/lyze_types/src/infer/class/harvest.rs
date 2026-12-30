@@ -110,7 +110,8 @@ impl<'a> InferCtx<'a> {
             | Stmt::DoWhile { body, .. }
             | Stmt::For { body, .. }
             | Stmt::ForIn { body, .. }
-            | Stmt::ForOf { body, .. } => self.harvest_this_props_in_stmt(body, out),
+            | Stmt::ForOf { body, .. }
+            | Stmt::Labeled { body, .. } => self.harvest_this_props_in_stmt(body, out),
             Stmt::Switch { cases, .. } => {
                 for c in cases {
                     self.harvest_this_props_in_stmts(&c.stmts, out);
@@ -260,7 +261,8 @@ impl<'a> InferCtx<'a> {
             | Stmt::DoWhile { body, .. }
             | Stmt::For { body, .. }
             | Stmt::ForIn { body, .. }
-            | Stmt::ForOf { body, .. } => self.collect_this_writes_in_stmt(*body, out),
+            | Stmt::ForOf { body, .. }
+            | Stmt::Labeled { body, .. } => self.collect_this_writes_in_stmt(*body, out),
             Stmt::Switch { cases, .. } => {
                 for c in cases {
                     self.collect_this_writes_in_stmts(&c.stmts, out);

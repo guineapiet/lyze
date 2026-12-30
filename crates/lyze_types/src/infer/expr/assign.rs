@@ -123,17 +123,51 @@ impl<'a> InferCtx<'a> {
                 .store
                 .nominal_instance_ty(nom)
                 .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            if let Some(ctor_fn) = self
+                .lifecycle_frames
+                .iter()
+                .rev()
+                .find_map(|f| f.fn_decls.get(&fn_b).cloned())
+            {
+                let harvested = self.harvest_fn_this_props(&ctor_fn);
+                for prop in &harvested {
+                    inst_ty =
+                        self.store
+                            .merge_object_prop(inst_ty, prop, TypeStore::DYNAMIC_OPEN_PROP);
+                }
+                self.store.set_nominal_instance_ty(nom, inst_ty);
+            }
+            let mut deferred_fns = Vec::new();
             for p in props {
                 if let lyze_hir::ObjectProp::Prop { key, value: pv } = p {
-                    let val_ty = if let Expr::Function(func) = self.hir.exprs[pv.0 as usize].clone()
-                    {
-                        self.this_stack.push(inst_ty);
-                        let ft = self.infer_function(&func, env, None, None);
-                        self.this_stack.pop();
-                        self.record_expr(pv, ft)
+                    if matches!(self.hir.exprs[pv.0 as usize], Expr::Function(_)) {
+                        deferred_fns.push((key, pv));
                     } else {
-                        self.infer_expr(pv, env, None)
-                    };
+                        let val_ty = self.infer_expr(pv, env, None);
+                        let widened = self.store.widen_union_literals(val_ty);
+                        let keep_ctor_non_null = !self.options.strict
+                            && matches!(self.store.get(widened), Ty::Null | Ty::Undefined)
+                            && matches!(
+                                self.store.get(inst_ty),
+                                Ty::Object(obj)
+                                    if obj.properties.iter().any(|ep| {
+                                        ep.name == key
+                                            && ep.ty != TypeStore::UNKNOWN
+                                            && !self.store.is_nullable(ep.ty)
+                                    })
+                            );
+                        if !keep_ctor_non_null {
+                            inst_ty = self.store.merge_object_prop(inst_ty, &key, widened);
+                        }
+                    }
+                }
+            }
+            for (key, pv) in deferred_fns {
+                if let Expr::Function(func) = self.hir.exprs[pv.0 as usize].clone() {
+                    self.this_stack.push(inst_ty);
+                    let ft = self.infer_function(&func, env, None, None);
+                    self.this_stack.pop();
+                    let val_ty = self.record_expr(pv, ft);
                     let widened = self.store.widen_union_literals(val_ty);
                     inst_ty = self.store.merge_object_prop(inst_ty, &key, widened);
                 }
@@ -514,18 +548,40 @@ impl<'a> InferCtx<'a> {
                                 .iter()
                                 .find(|p| p.name == target_path.props[0])
                                 .map(|p| p.ty)
-                            && let Ty::Object(sub_obj) = self.store.get(p1_ty).clone()
-                            && sub_obj.nominal.is_none()
                         {
-                            let updated_sub = self.store.merge_object_prop(p1_ty, &prop, widened);
-                            let updated_inst = self.store.merge_object_prop(
-                                inst_ty,
-                                &target_path.props[0],
-                                updated_sub,
-                            );
-                            self.store.set_nominal_instance_ty(nom, updated_inst);
-                            if let Some(slot) = self.this_stack.last_mut() {
-                                *slot = updated_inst;
+                            let updated_sub = match self.store.get(p1_ty).clone() {
+                                Ty::Object(sub_obj) if sub_obj.nominal.is_none() => {
+                                    Some(self.store.merge_object_prop(p1_ty, &prop, widened))
+                                }
+                                Ty::Union(members)
+                                    if members.len() <= 8
+                                        && members.iter().all(|&m| {
+                                            matches!(self.store.get(m), Ty::Object(o) if o.nominal.is_none() && o.properties.len() <= 16)
+                                        }) =>
+                                {
+                                    let mut new_members = Vec::with_capacity(members.len());
+                                    let mut changed = false;
+                                    for m in members {
+                                        let um = self.store.merge_object_prop(m, &prop, widened);
+                                        if um != m {
+                                            changed = true;
+                                        }
+                                        new_members.push(um);
+                                    }
+                                    changed.then(|| self.store.union(new_members))
+                                }
+                                _ => None,
+                            };
+                            if let Some(updated_sub) = updated_sub {
+                                let updated_inst = self.store.merge_object_prop(
+                                    inst_ty,
+                                    &target_path.props[0],
+                                    updated_sub,
+                                );
+                                self.store.set_nominal_instance_ty(nom, updated_inst);
+                                if let Some(slot) = self.this_stack.last_mut() {
+                                    *slot = updated_inst;
+                                }
                             }
                         }
                         env.invalidate_path_children(&alias_prop_path);

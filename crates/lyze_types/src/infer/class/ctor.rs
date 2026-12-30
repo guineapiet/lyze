@@ -234,6 +234,10 @@ impl<'a> InferCtx<'a> {
                         &self.expr_types,
                     );
                 if !param_fields.is_empty() {
+                    if let Some(&nom) = self.current_class_nominal.last() {
+                        self.store
+                            .set_nominal_param_truthy_non_null_fields(nom, param_fields.clone());
+                    }
                     self.class_param_truthy_non_null_fields
                         .insert(class_b, param_fields);
                 }

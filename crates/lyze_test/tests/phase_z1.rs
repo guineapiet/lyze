@@ -102,6 +102,7 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             number_index: None,
             open: false,
             init_fields: Vec::new(),
+            param_truthy_non_null_fields: Vec::new(),
         },
         ExportedNominalDef {
             key: key_b,
@@ -111,6 +112,7 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             number_index: None,
             open: true,
             init_fields: Vec::new(),
+            param_truthy_non_null_fields: Vec::new(),
         },
         ExportedNominalDef {
             key: key_c,
@@ -120,6 +122,7 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             number_index: None,
             open: false,
             init_fields: Vec::new(),
+            param_truthy_non_null_fields: Vec::new(),
         },
     ];
     let src = r#"

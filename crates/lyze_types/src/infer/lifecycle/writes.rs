@@ -384,6 +384,25 @@ impl<'a> InferCtx<'a> {
                 }
             }
         }
+        for (idx, &updated) in self.base_binding_types.iter().enumerate() {
+            if idx >= env.bindings.len() || updated == TypeStore::UNKNOWN {
+                continue;
+            }
+            let b = BindingId(idx as u32);
+            if matches!(self.hir.bindings[idx].kind, lyze_hir::BindingKind::Const)
+                && !mutated_after.contains(&b)
+                && updated != env.bindings[idx]
+                && let crate::ty::Ty::Object(upd_obj) = self.store.get(updated)
+                && upd_obj.nominal.is_none()
+                && let crate::ty::Ty::Object(cur_obj) = self.store.get(env.bindings[idx])
+                && cur_obj.nominal.is_none()
+            {
+                env.bindings[idx] = updated;
+                if let Some(rev) = env.bind_rev.get_mut(idx) {
+                    *rev = rev.wrapping_add(1);
+                }
+            }
+        }
 
         env
     }

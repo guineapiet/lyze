@@ -24,8 +24,34 @@ impl TypeStore {
             | Ty::RefinedBigInt(_)
             | Ty::RefinedSymbol(_) => self.widen_literal(id),
             Ty::Union(members) => {
-                let widened: Vec<TypeId> =
-                    members.into_iter().map(|m| self.widen_literal(m)).collect();
+                let has_bool_false = members
+                    .iter()
+                    .any(|&m| matches!(self.get(m), Ty::BoolLiteral(false)));
+                let has_bool_true = members
+                    .iter()
+                    .any(|&m| matches!(self.get(m), Ty::BoolLiteral(true) | Ty::Boolean));
+                let has_non_bool = members.iter().any(|&m| {
+                    !matches!(
+                        self.get(m),
+                        Ty::BoolLiteral(_)
+                            | Ty::Boolean
+                            | Ty::Null
+                            | Ty::Undefined
+                            | Ty::Void
+                            | Ty::Never
+                    )
+                });
+                let preserve_false = has_bool_false && !has_bool_true && has_non_bool;
+                let widened: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| {
+                        if preserve_false && matches!(self.get(m), Ty::BoolLiteral(false)) {
+                            m
+                        } else {
+                            self.widen_literal(m)
+                        }
+                    })
+                    .collect();
                 self.union(widened)
             }
             _ => id,
@@ -313,7 +339,23 @@ impl TypeStore {
                 .iter()
                 .all(|&a| self.is_assignable_inner(a, *de, depth + 1)),
             (
-                Ty::Array(_) | Ty::Tuple(_) | Ty::Callable(_) | Ty::Map(..) | Ty::Set(_),
+                Ty::Array(_)
+                | Ty::Tuple(_)
+                | Ty::Callable(_)
+                | Ty::Map(..)
+                | Ty::Set(_)
+                | Ty::Number
+                | Ty::NumberLiteral(_)
+                | Ty::RefinedNumber(_)
+                | Ty::String
+                | Ty::StringLiteral(_)
+                | Ty::RefinedString(_)
+                | Ty::Boolean
+                | Ty::BoolLiteral(_)
+                | Ty::BigInt
+                | Ty::RefinedBigInt(_)
+                | Ty::Symbol
+                | Ty::RefinedSymbol(_),
                 Ty::Object(do_),
             ) if do_.open
                 && do_.nominal.is_none()

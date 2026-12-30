@@ -224,7 +224,9 @@ impl<'src> Lowerer<'src> {
                 Stmt::DoWhile { body, test }
             }
             Statement::LabeledStatement(l) => {
-                return self.visit_stmt(&l.body);
+                let label: Box<str> = l.label.name.as_str().into();
+                let body = self.visit_stmt(&l.body);
+                Stmt::Labeled { label, body }
             }
             Statement::WithStatement(w) => {
                 self.visit_expr(&w.object);
@@ -365,8 +367,12 @@ impl<'src> Lowerer<'src> {
                 source: string_literal_value(&export.source),
                 exported: export.exported.as_ref().map(|e| e.name().as_str().into()),
             },
-            Statement::BreakStatement(_) => Stmt::Break,
-            Statement::ContinueStatement(_) => Stmt::Continue,
+            Statement::BreakStatement(b) => {
+                Stmt::Break(b.label.as_ref().map(|l| l.name.as_str().into()))
+            }
+            Statement::ContinueStatement(c) => {
+                Stmt::Continue(c.label.as_ref().map(|l| l.name.as_str().into()))
+            }
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => Stmt::Empty,
             _ => Stmt::Empty,
         };

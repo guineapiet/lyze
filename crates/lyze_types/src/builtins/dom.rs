@@ -247,14 +247,14 @@ pub(super) fn build_dom_overlay(
         }
         ty
     };
-    let element_ty = ensure_stdlib_nominal(store, "Element");
+    let _ = ensure_stdlib_nominal(store, "Element");
     let html_element_ty = overlay_nominal_props(
         store,
         "HTMLElement",
         vec![prop("style", style_ty), prop("dataset", style_ty)],
     );
     let html_elem_or_null = store.union([html_element_ty, null]);
-    let elem_arr = store.array(element_ty);
+    let elem_arr = store.array(html_element_ty);
     let mut qs_sigs = Vec::with_capacity(11);
     let mut ce_sigs = Vec::with_capacity(11);
     for tag in [

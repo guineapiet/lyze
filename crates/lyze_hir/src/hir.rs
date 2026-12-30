@@ -406,8 +406,12 @@ pub enum Stmt {
     },
     Return(Option<ExprId>),
     Throw(ExprId),
-    Break,
-    Continue,
+    Labeled {
+        label: Box<str>,
+        body: StmtId,
+    },
+    Break(Option<Box<str>>),
+    Continue(Option<Box<str>>),
     Try {
         block: Vec<StmtId>,
         catch_param: Option<BindingId>,

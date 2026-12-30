@@ -18,6 +18,7 @@ pub struct TypeStore {
     pub(super) nominal_by_key: HashMap<NominalKey, NominalId>,
     pub(super) nominal_instance_tys: Vec<Option<TypeId>>,
     pub(super) pending_nominals: HashMap<NominalId, Arc<ExportedNominalDef>>,
+    pub(super) nominal_param_truthy_non_null_fields: HashMap<NominalId, Vec<(u8, Box<str>)>>,
 }
 
 impl Default for TypeStore {
@@ -54,6 +55,7 @@ impl TypeStore {
             nominal_by_key: HashMap::new(),
             nominal_instance_tys: Vec::new(),
             pending_nominals: HashMap::new(),
+            nominal_param_truthy_non_null_fields: HashMap::new(),
         };
         let pre = [
             Ty::Number,
