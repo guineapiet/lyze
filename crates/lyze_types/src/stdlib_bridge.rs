@@ -248,6 +248,22 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
     }
 }
 
+pub(crate) fn resolve_stdlib_type_name(store: &mut TypeStore, name: &str) -> Option<TypeId> {
+    if let Some(nom) = store.stdlib_nominal_by_name(name)
+        && let Some(inst) = store.nominal_instance_ty(nom)
+    {
+        return Some(inst);
+    }
+    let reg = StdlibRegistry::global();
+    if reg.lookup_interface(name).is_some() {
+        return Some(ensure_stdlib_nominal(store, name));
+    }
+    if let Some(alias) = reg.lookup_alias(name) {
+        return Some(convert_stdlib_type(store, &alias.ty, 0));
+    }
+    None
+}
+
 pub(crate) fn materialize_stdlib_global(
     store: &mut TypeStore,
     name: &str,

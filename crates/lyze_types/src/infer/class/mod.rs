@@ -467,6 +467,11 @@ impl<'a> InferCtx<'a> {
             self.current_class_nominal.push(nom);
             self.super_parent_stack.push(parent_nom);
             let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
+            let m_fn_ty = if method.kind == ClassMethodKind::Method {
+                self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty)
+            } else {
+                m_fn_ty
+            };
             self.super_parent_stack.pop();
             self.current_class_nominal.pop();
             self.this_stack.pop();
@@ -586,6 +591,11 @@ impl<'a> InferCtx<'a> {
             let m_jsdoc = method.jsdoc.as_ref();
             self.current_class_nominal.push(nom);
             let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
+            let m_fn_ty = if method.kind == ClassMethodKind::Method {
+                self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty)
+            } else {
+                m_fn_ty
+            };
             self.current_class_nominal.pop();
             let prop_ty = match method.kind {
                 ClassMethodKind::Get => match self.store.get(m_fn_ty) {
@@ -622,6 +632,7 @@ impl<'a> InferCtx<'a> {
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);
             self.class_ctors.insert(b, ctor_ty);
+            self.record_lexical_type_for_binding(b, ctor_ty);
         }
         ctor_ty
     }

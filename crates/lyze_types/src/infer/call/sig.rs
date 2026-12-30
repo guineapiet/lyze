@@ -33,11 +33,15 @@ impl<'a> InferCtx<'a> {
                 Some(p) => (Some(p.ty), p.optional),
                 None => (sig.rest_param, false),
             };
-            if let Some(exp) = expected
-                && !self.store.is_assignable(at, exp)
-                && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
-            {
-                return false;
+            if let Some(exp) = expected {
+                let ok = if is_optional {
+                    self.store.is_assignable_to_optional(at, exp)
+                } else {
+                    self.store.is_assignable(at, exp)
+                };
+                if !ok {
+                    return false;
+                }
             }
         }
         true
@@ -137,9 +141,12 @@ impl<'a> InferCtx<'a> {
                         Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
                     );
                 }
-                if !self.store.is_assignable(at, exp)
-                    && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
-                {
+                let ok = if is_optional {
+                    self.store.is_assignable_to_optional(at, exp)
+                } else {
+                    self.store.is_assignable(at, exp)
+                };
+                if !ok {
                     let display_exp = if is_optional {
                         self.store.union([exp, TypeStore::UNDEFINED])
                     } else {
@@ -163,9 +170,12 @@ impl<'a> InferCtx<'a> {
             && !matches!(self.store.get(elem_ty), Ty::Unknown | Ty::Never)
         {
             for p in sig.params.iter().skip(expanded.len()) {
-                if !self.store.is_assignable(elem_ty, p.ty)
-                    && !(p.optional && self.store.is_assignable(elem_ty, TypeStore::UNDEFINED))
-                {
+                let ok = if p.optional {
+                    self.store.is_assignable_to_optional(elem_ty, p.ty)
+                } else {
+                    self.store.is_assignable(elem_ty, p.ty)
+                };
+                if !ok {
                     let display_exp = if p.optional {
                         self.store.union([p.ty, TypeStore::UNDEFINED])
                     } else {

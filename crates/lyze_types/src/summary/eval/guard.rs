@@ -141,6 +141,13 @@ fn eval_atom(store: &TypeStore, atom: &GuardAtom, vals: &[TypeId]) -> Truth3 {
                     _ => Truth3::False,
                 };
             }
+            if nominal_name.as_ref() == "Function" {
+                return match store.get(ty) {
+                    Ty::Callable(_) => Truth3::True,
+                    Ty::Union(_) => Truth3::Maybe,
+                    _ => Truth3::False,
+                };
+            }
             Truth3::Maybe
         }
         GuardAtom::InNumDomain { sym, domain } => {

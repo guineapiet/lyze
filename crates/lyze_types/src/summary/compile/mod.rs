@@ -1,4 +1,5 @@
 mod finish;
+mod havoc;
 mod slice;
 
 use std::collections::{BTreeMap, HashMap};

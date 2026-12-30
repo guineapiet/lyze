@@ -5,6 +5,7 @@ mod exports;
 mod expr;
 mod flow;
 mod func;
+mod func_params;
 mod heap_ops;
 mod lifecycle;
 mod narrow;
@@ -12,14 +13,14 @@ mod stmt;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lyze_hir::{BindingId, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, Stmt, TypeExpr};
+use lyze_hir::{BindingId, Expr, ExprId, HirUnit, JsDocInfo, Stmt, TypeExpr};
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::trace::{FlowEvent, FlowEventKind};
 use crate::ty::{
-    ArityMode, ExportArena, ExportedNominalDef, ExportedTy, FnCallKind, FnSig, NominalId, ParamTy,
-    Ty, TypeId, TypeStore, export_ty, import_nominal_arena, import_ty,
+    ExportArena, ExportedNominalDef, ExportedTy, NominalId, Ty, TypeId, TypeStore, export_ty,
+    import_nominal_arena, import_ty,
 };
 use crate::type_expr::eval_type_expr;
 use exports::{
@@ -163,6 +164,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) init_binding_types: Vec<TypeId>,
     pub(super) class_instances: HashMap<BindingId, TypeId>,
     pub(super) class_ctors: HashMap<BindingId, TypeId>,
+    pub(super) lexical_types: HashMap<Box<str>, TypeId>,
     pub(super) diagnostics: Vec<TypeDiagnostic>,
     pub(super) suppress_diagnostics: bool,
     pub(super) return_stack: Vec<Vec<TypeId>>,
@@ -270,6 +272,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         init_binding_types: vec![TypeStore::UNKNOWN; bind_len],
         class_instances: HashMap::new(),
         class_ctors: HashMap::new(),
+        lexical_types: HashMap::new(),
         diagnostics: Vec::new(),
         suppress_diagnostics: false,
         return_stack: Vec::new(),
@@ -471,6 +474,30 @@ impl<'a> InferCtx<'a> {
         if let Some(slot) = self.init_binding_types.get_mut(idx) {
             *slot = ty;
         }
+        self.record_lexical_type_for_binding(id, ty);
+    }
+
+    pub(super) fn record_lexical_type_for_binding(&mut self, id: BindingId, ty: TypeId) {
+        let Some(info) = self.hir.bindings.get(id.0 as usize) else {
+            return;
+        };
+        let inst = if let Some(&ci) = self.class_instances.get(&id) {
+            Some(ci)
+        } else if let Ty::Callable(c) = self.store.get(ty) {
+            if let Some(proto) = c.prototype_ty {
+                Some(proto)
+            } else {
+                c.ctor_sigs.first().and_then(|sig| {
+                    matches!(self.store.get(sig.ret), Ty::Object(o) if o.nominal.is_some())
+                        .then_some(sig.ret)
+                })
+            }
+        } else {
+            None
+        };
+        if let Some(inst_ty) = inst {
+            self.lexical_types.insert(info.name.clone(), inst_ty);
+        }
     }
 
     pub(self) fn assign_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
@@ -528,6 +555,7 @@ impl<'a> InferCtx<'a> {
             expr,
             &self.typedefs,
             &self.builtins,
+            Some(&self.lexical_types),
             0,
             &mut self.unsupported_dts_count,
         )
@@ -557,67 +585,6 @@ impl<'a> InferCtx<'a> {
             }
             _ => {}
         }
-    }
-
-    pub(super) fn make_placeholder_fn_sig(
-        &mut self,
-        func: &FunctionData,
-        jsdoc: Option<&JsDocInfo>,
-    ) -> FnSig {
-        let mut params = Vec::new();
-        let mut rest_param = None;
-        for (i, p) in func.params.iter().enumerate() {
-            let param_name = p
-                .binding
-                .map(|b| self.hir.bindings[b.0 as usize].name.clone())
-                .unwrap_or_else(|| "_".into());
-            let doc_param = jsdoc.and_then(|j| {
-                j.params
-                    .iter()
-                    .find(|dp| dp.name == param_name)
-                    .or_else(|| j.params.get(i))
-            });
-            let doc_ty = doc_param
-                .and_then(|dp| dp.ty.as_ref())
-                .map(|expr| self.eval_type(expr));
-            let ty = doc_ty.unwrap_or_else(|| self.unannotated_param_ty());
-            let is_rest = p.is_rest || doc_param.is_some_and(|dp| dp.is_rest);
-            let is_optional = p.default.is_some() || doc_param.is_some_and(|dp| dp.optional);
-            if is_rest {
-                rest_param = Some(ty);
-            } else {
-                params.push(ParamTy {
-                    name: param_name,
-                    ty,
-                    optional: is_optional,
-                });
-            }
-        }
-        let ret = if let Some(exp) = jsdoc
-            .and_then(|j| j.returns.as_ref())
-            .map(|e| self.eval_type(e))
-        {
-            if func.is_async {
-                let inner = self.store.awaited(exp);
-                self.store.promise(inner)
-            } else {
-                exp
-            }
-        } else {
-            self.placeholder_ty()
-        };
-        let mut sig = FnSig::simple(params, rest_param, ret);
-        sig.arity = if jsdoc.is_some_and(|j| !j.params.is_empty()) {
-            ArityMode::Declared
-        } else {
-            ArityMode::PlainJs
-        };
-        sig.call_kind = if func.is_arrow || func.is_async {
-            FnCallKind::NonConstructible
-        } else {
-            FnCallKind::Function
-        };
-        sig
     }
 
     pub(super) fn lookup_expr_rejects(&self, expr_id: ExprId) -> Vec<TypeId> {

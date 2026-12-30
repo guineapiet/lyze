@@ -288,6 +288,49 @@ impl<'a> SummaryCompiler<'a> {
                 }
                 out_guard
             }
+            Stmt::For {
+                init,
+                test,
+                update,
+                body,
+            } => {
+                if let Some(i) = init {
+                    self.havoc_written_in_stmt(i);
+                }
+                if let Some(t) = test {
+                    self.havoc_written_in_expr(t);
+                }
+                if let Some(u) = update {
+                    self.havoc_written_in_expr(u);
+                }
+                self.havoc_written_in_stmt(body);
+                path_guard
+            }
+            Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
+                self.havoc_written_in_expr(right);
+                self.havoc_written_in_stmt(body);
+                path_guard
+            }
+            Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
+                self.havoc_written_in_expr(test);
+                self.havoc_written_in_stmt(body);
+                path_guard
+            }
+            Stmt::Switch {
+                discriminant,
+                cases,
+            } => {
+                self.havoc_written_in_expr(discriminant);
+                for case in cases {
+                    if let Some(t) = case.test {
+                        self.havoc_written_in_expr(t);
+                    }
+                    for s in case.stmts {
+                        self.havoc_written_in_stmt(s);
+                    }
+                }
+                path_guard
+            }
             _ => path_guard,
         }
     }

@@ -367,6 +367,66 @@ impl<'a> InferCtx<'a> {
         self.define_binding_both(env, b, ctor);
     }
 
+    pub(super) fn inherit_parent_method_optionality(
+        &mut self,
+        parent_nom: Option<NominalId>,
+        method_name: &str,
+        fn_ty: TypeId,
+    ) -> TypeId {
+        let Some(p_nom) = parent_nom else {
+            return fn_ty;
+        };
+        let Some(base_sig) = self.find_parent_method_sig(p_nom, method_name) else {
+            return fn_ty;
+        };
+        let Ty::Callable(mut callable) = self.store.get(fn_ty).clone() else {
+            return fn_ty;
+        };
+        let Some(sig) = callable.call_sigs.first_mut() else {
+            return fn_ty;
+        };
+        let mut changed = false;
+        let mut saw_optional = false;
+        for (i, p) in sig.params.iter_mut().enumerate() {
+            let base_opt = base_sig.params.get(i).is_some_and(|bp| bp.optional);
+            if base_opt || saw_optional {
+                if !p.optional {
+                    p.optional = true;
+                    changed = true;
+                }
+                saw_optional = true;
+            } else if p.optional {
+                saw_optional = true;
+            }
+        }
+        if changed {
+            self.store.callable(callable)
+        } else {
+            fn_ty
+        }
+    }
+
+    fn find_parent_method_sig(&self, parent_nom: NominalId, method_name: &str) -> Option<FnSig> {
+        let mut cur = Some(parent_nom);
+        let mut steps = 0usize;
+        while let Some(pid) = cur {
+            if let Some(p_inst) = self.store.nominal_instance_ty(pid)
+                && let Ty::Object(p_obj) = self.store.get(p_inst)
+                && let Some(prop) = p_obj.properties.iter().find(|p| &*p.name == method_name)
+                && let Ty::Callable(c) = self.store.get(prop.ty)
+                && let Some(sig) = c.call_sigs.first()
+            {
+                return Some(sig.clone());
+            }
+            cur = self.store.nominal_parent(pid);
+            steps += 1;
+            if steps > 32 {
+                break;
+            }
+        }
+        None
+    }
+
     pub(super) fn try_apply_object_define_props_on_this(
         &mut self,
         call_eid: ExprId,

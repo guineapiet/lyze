@@ -4,7 +4,7 @@ pub fn parse_type_expr(input: &str) -> TypeExpr {
     let mut parser = TypeParser::new(input);
     let ty = parser.parse_union();
     parser.skip_ws();
-    if parser.peek_word("extends") {
+    if parser.pos < parser.src.len() {
         return TypeExpr::UnsupportedDts;
     }
     ty
@@ -443,13 +443,38 @@ impl<'a> TypeParser<'a> {
     }
 
     fn parse_qualified_name(&mut self) -> Option<Box<str>> {
+        self.skip_ws();
+        let is_module = self.rest().starts_with("module:");
+        if is_module {
+            self.pos += "module:".len();
+        }
         let mut name = self.parse_ident()?.into_string();
-        while self.rest().starts_with('.') && !self.rest().starts_with(".<") {
-            self.pos += 1;
+        loop {
+            let rest = self.rest();
+            if rest.starts_with(".<") {
+                break;
+            }
+            let sep = if rest.starts_with('.') {
+                Some('.')
+            } else if rest.starts_with('~') {
+                Some('~')
+            } else if rest.starts_with('#') {
+                Some('#')
+            } else if is_module && rest.starts_with('/') {
+                Some('/')
+            } else {
+                None
+            };
+            let Some(ch) = sep else {
+                break;
+            };
+            let saved = self.pos;
+            self.pos += ch.len_utf8();
             if let Some(part) = self.parse_ident() {
-                name.push('.');
+                name.push(ch);
                 name.push_str(&part);
             } else {
+                self.pos = saved;
                 break;
             }
         }

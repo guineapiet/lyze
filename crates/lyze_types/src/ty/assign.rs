@@ -438,6 +438,18 @@ impl TypeStore {
         true
     }
 
+    pub fn is_assignable_to_optional(&self, src: TypeId, dst: TypeId) -> bool {
+        if self.is_assignable(src, dst) || self.is_assignable(src, Self::UNDEFINED) {
+            return true;
+        }
+        if let Ty::Union(members) = self.get(src) {
+            return members
+                .iter()
+                .all(|&m| self.is_assignable_to_optional(m, dst));
+        }
+        false
+    }
+
     fn is_fn_assignable(&self, src: &FnSig, dst: &FnSig, depth: usize) -> bool {
         if !matches!(self.get(dst.ret), Ty::Void)
             && !self.is_assignable_inner(src.ret, dst.ret, depth)
@@ -450,13 +462,23 @@ impl TypeStore {
         }
         for (i, sp) in src.params.iter().enumerate() {
             if let Some(dp) = dst.params.get(i) {
-                if !self.is_assignable_inner(dp.ty, sp.ty, depth) {
+                let ok = if sp.optional {
+                    self.is_assignable_to_optional(dp.ty, sp.ty)
+                } else {
+                    self.is_assignable_inner(dp.ty, sp.ty, depth)
+                };
+                if !ok {
                     return false;
                 }
-            } else if let Some(dr) = dst.rest_param
-                && !self.is_assignable_inner(dr, sp.ty, depth)
-            {
-                return false;
+            } else if let Some(dr) = dst.rest_param {
+                let ok = if sp.optional {
+                    self.is_assignable_to_optional(dr, sp.ty)
+                } else {
+                    self.is_assignable_inner(dr, sp.ty, depth)
+                };
+                if !ok {
+                    return false;
+                }
             }
         }
         true

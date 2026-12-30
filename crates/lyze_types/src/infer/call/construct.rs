@@ -386,7 +386,15 @@ impl<'a> InferCtx<'a> {
             ThrowState::Always(errs) => {
                 let err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
                 self.record_thrown_error_names(&err_names);
-                let is_unconditional_helper = summary.can_return == crate::summary::GuardId::FALSE;
+                let is_unconditional_helper = if summary.can_return
+                    == crate::summary::GuardId::FALSE
+                {
+                    true
+                } else {
+                    let abstract_args = vec![TypeStore::DYNAMIC_PARAM; arg_tys.len()];
+                    let abstract_res = eval_fn_summary(&mut self.store, summary, &abstract_args, 0);
+                    matches!(abstract_res.throw_state, ThrowState::Always(_))
+                };
                 let msg_hint = self.lookup_throw_message(expr_id, err_names.first().copied());
                 if self.in_try_catch_depth == 0
                     && !self.in_expected_throw
