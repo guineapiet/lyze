@@ -366,9 +366,31 @@ impl<'a> InferCtx<'a> {
                     self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
                     match self.store.get(obj_ty).clone() {
                         Ty::Object(obj) => {
+                            let is_const_local = matches!(
+                                self.hir.bindings[b.0 as usize].kind,
+                                lyze_hir::BindingKind::Const
+                            ) && obj.nominal.is_none();
                             let is_open_local = obj.open && obj.nominal.is_none();
-                            let merged = self.store.merge_object_prop(obj_ty, &prop, widened);
-                            if is_open_local {
+                            let is_non_nominal_placeholder_upgrade = !self.options.strict
+                                && obj.nominal.is_none()
+                                && is_const_local
+                                && !self.store.is_nullable(widened)
+                                && widened != TypeStore::UNKNOWN
+                                && obj.properties.iter().any(|p| {
+                                    p.name == prop
+                                        && matches!(self.store.get(p.ty), Ty::Null | Ty::Undefined)
+                                });
+                            let merged = if is_non_nominal_placeholder_upgrade {
+                                let mut upgraded = obj.clone();
+                                if let Some(p) = upgraded.properties.iter_mut().find(|p| p.name == prop) {
+                                    p.ty = widened;
+                                    p.optional = false;
+                                }
+                                self.store.intern(Ty::Object(upgraded))
+                            } else {
+                                self.store.merge_object_prop(obj_ty, &prop, widened)
+                            };
+                            if is_open_local || is_const_local {
                                 self.define_binding_both(env, b, merged);
                                 self.record_expr(object, merged);
                             } else {
@@ -441,7 +463,15 @@ impl<'a> InferCtx<'a> {
                             if changed {
                                 let updated = self.store.union(new_members);
                                 if updated != obj_ty {
-                                    self.assign_binding_both(env, b, updated);
+                                    if matches!(
+                                        self.hir.bindings[b.0 as usize].kind,
+                                        lyze_hir::BindingKind::Const
+                                    ) {
+                                        self.define_binding_both(env, b, updated);
+                                        self.record_expr(object, updated);
+                                    } else {
+                                        self.assign_binding_both(env, b, updated);
+                                    }
                                 }
                             }
                         }
@@ -474,6 +504,30 @@ impl<'a> InferCtx<'a> {
                         && target_path.props.len() <= 2
                         && let Some(alias_prop_path) = target_path.extend(prop.clone())
                     {
+                        if target_path.root == AccessRoot::This
+                            && target_path.props.len() == 1
+                            && let Some(&nom) = self.current_class_nominal.last()
+                            && let Some(inst_ty) = self.store.nominal_instance_ty(nom)
+                            && let Ty::Object(inst_obj) = self.store.get(inst_ty).clone()
+                            && let Some(p1_ty) = inst_obj
+                                .properties
+                                .iter()
+                                .find(|p| p.name == target_path.props[0])
+                                .map(|p| p.ty)
+                            && let Ty::Object(sub_obj) = self.store.get(p1_ty).clone()
+                            && sub_obj.nominal.is_none()
+                        {
+                            let updated_sub = self.store.merge_object_prop(p1_ty, &prop, widened);
+                            let updated_inst = self.store.merge_object_prop(
+                                inst_ty,
+                                &target_path.props[0],
+                                updated_sub,
+                            );
+                            self.store.set_nominal_instance_ty(nom, updated_inst);
+                            if let Some(slot) = self.this_stack.last_mut() {
+                                *slot = updated_inst;
+                            }
+                        }
                         env.invalidate_path_children(&alias_prop_path);
                         if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
                             env.narrow_path(alias_prop_path, val_ty);
@@ -499,7 +553,6 @@ impl<'a> InferCtx<'a> {
                                     .find(|p| p.name == *p1)
                                     .map(|p| p.ty)
                                 && let Ty::Object(sub_obj) = self.store.get(p1_ty).clone()
-                                && sub_obj.open
                                 && sub_obj.nominal.is_none()
                             {
                                 let updated_sub =

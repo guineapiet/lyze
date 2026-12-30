@@ -231,6 +231,20 @@ impl FlowEnv {
         if self.get_root_rev(&entry.target.root) != entry.root_rev {
             return None;
         }
+        if let AccessRoot::Binding(next_b) = entry.target.root
+            && next_b != alias
+            && let Some(next_entry) = self.path_aliases.get(&next_b)
+            && self.get_rev(next_b) == next_entry.alias_rev
+            && self.get_root_rev(&next_entry.target.root) == next_entry.root_rev
+            && next_entry.target.props.len() + entry.target.props.len() <= 3
+        {
+            let mut props = next_entry.target.props.clone();
+            props.extend(entry.target.props.iter().cloned());
+            return Some(AccessPath {
+                root: next_entry.target.root.clone(),
+                props,
+            });
+        }
         Some(entry.target.clone())
     }
 

@@ -529,6 +529,22 @@ impl<'a> InferCtx<'a> {
                 }
             }
         }
+        if !self.options.strict
+            && let Some(func) = self.lifecycle_frames[frame_idx].fn_decls.get(&b)
+        {
+            let deps = super::lifecycle::deps::collect_fn_deps(self.hir, func);
+            for wb in deps.writes {
+                if matches!(
+                    self.hir.bindings[wb.0 as usize].kind,
+                    lyze_hir::BindingKind::Const
+                ) && let Some(&base_ty) = self.base_binding_types.get(wb.0 as usize)
+                    && matches!(self.store.get(base_ty), Ty::Object(o) if o.nominal.is_none())
+                    && env.get_binding(wb) != base_ty
+                {
+                    env.set_binding(wb, base_ty);
+                }
+            }
+        }
         self.base_binding_types
             .get(b.0 as usize)
             .copied()

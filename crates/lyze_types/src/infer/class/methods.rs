@@ -44,26 +44,10 @@ impl<'a> InferCtx<'a> {
             (Vec::new(), method_order)
         };
 
-        for m_idx in init_indices {
-            self.infer_one_class_method(
-                instance_methods[m_idx],
-                nom,
-                parent_nom,
-                method_env,
-                instance_setter_names,
-                parent_writable_names,
-                annotated_fields,
-                placeholder_null_fields,
-                bound_own_methods,
-                None,
-                instance_props,
-            );
-        }
-
-        let init_narrowed_fields = if self.options.interface_only {
-            HashSet::new()
+        let (ctor_narrowed_fields, _) = if self.options.interface_only {
+            (HashSet::new(), HashSet::new())
         } else {
-            super::super::lifecycle::init_view::compute_monotonic_init_fields(
+            super::super::lifecycle::init_view::compute_monotonic_init_fields_split(
                 self.hir,
                 &self.store,
                 class,
@@ -72,9 +56,65 @@ impl<'a> InferCtx<'a> {
                 self.options.strict,
             )
         };
-        let narrowed_this_ty = if !init_narrowed_fields.is_empty() {
+        let ctor_narrowed_this_ty = if !ctor_narrowed_fields.is_empty() {
             let mut narrowed_props = instance_props.clone();
-            for fname in &init_narrowed_fields {
+            for fname in &ctor_narrowed_fields {
+                if let Some(entry) = narrowed_props.get_mut(fname) {
+                    let non_null = self.store.remove_nullish(entry.ty);
+                    if !matches!(self.store.get(non_null), Ty::Never) {
+                        entry.ty = non_null;
+                    }
+                }
+            }
+            Some(build_object_from_entries(
+                &mut self.store,
+                &narrowed_props,
+                Some(nom),
+                true,
+            ))
+        } else {
+            None
+        };
+
+        for m_idx in init_indices {
+            let method = instance_methods[m_idx];
+            let m_narrowed =
+                if super::super::lifecycle::init_view::is_init_method_name(&method.name) {
+                    ctor_narrowed_this_ty
+                } else {
+                    None
+                };
+            self.infer_one_class_method(
+                method,
+                nom,
+                parent_nom,
+                method_env,
+                instance_setter_names,
+                parent_writable_names,
+                annotated_fields,
+                placeholder_null_fields,
+                bound_own_methods,
+                m_narrowed,
+                instance_props,
+            );
+        }
+
+        let (_, post_narrowed_fields) = if self.options.interface_only {
+            (HashSet::new(), HashSet::new())
+        } else {
+            super::super::lifecycle::init_view::compute_monotonic_init_fields_split(
+                self.hir,
+                &self.store,
+                class,
+                annotated_nullable_fields,
+                &self.expr_types,
+                self.options.strict,
+            )
+        };
+
+        let narrowed_this_ty = if !post_narrowed_fields.is_empty() {
+            let mut narrowed_props = instance_props.clone();
+            for fname in &post_narrowed_fields {
                 if let Some(entry) = narrowed_props.get_mut(fname) {
                     let non_null = self.store.remove_nullish(entry.ty);
                     if !matches!(self.store.get(non_null), Ty::Never) {
@@ -93,8 +133,19 @@ impl<'a> InferCtx<'a> {
         };
 
         for m_idx in other_indices {
+            let method = instance_methods[m_idx];
+            let m_narrowed =
+                if super::super::lifecycle::init_view::is_init_excluded_method(&method.name) {
+                    if super::super::lifecycle::init_view::is_init_method_name(&method.name) {
+                        ctor_narrowed_this_ty
+                    } else {
+                        None
+                    }
+                } else {
+                    narrowed_this_ty
+                };
             self.infer_one_class_method(
-                instance_methods[m_idx],
+                method,
                 nom,
                 parent_nom,
                 method_env,
@@ -103,7 +154,7 @@ impl<'a> InferCtx<'a> {
                 annotated_fields,
                 placeholder_null_fields,
                 bound_own_methods,
-                narrowed_this_ty,
+                m_narrowed,
                 instance_props,
             );
         }
@@ -125,9 +176,7 @@ impl<'a> InferCtx<'a> {
         instance_props: &mut BTreeMap<Box<str>, PropEntry>,
     ) {
         let m_jsdoc = method.jsdoc.as_ref();
-        let this_ty = if let Some(n_ty) = narrowed_this_ty
-            && !super::super::lifecycle::init_view::is_init_excluded_method(&method.name)
-        {
+        let this_ty = if let Some(n_ty) = narrowed_this_ty {
             n_ty
         } else {
             build_object_from_entries(&mut self.store, instance_props, Some(nom), true)
@@ -170,6 +219,19 @@ impl<'a> InferCtx<'a> {
         self.current_class_nominal.push(nom);
         self.super_parent_stack.push(parent_nom);
         let m_fn_ty = self.infer_method(&method.func, method_env, m_jsdoc);
+        if !self.options.interface_only
+            && !self.options.strict
+            && super::super::lifecycle::init_view::is_init_method_name(&method.name)
+        {
+            let mut visited = HashSet::new();
+            let writes = self.compute_fn_definite_outer_writes(&method.func, 0, &mut visited);
+            let mut tmp_env = method_env.clone();
+            self.promote_outer_placeholders_from_writes(
+                writes,
+                &mut tmp_env,
+                Some(method.name.clone()),
+            );
+        }
         let m_fn_ty = if method.kind == ClassMethodKind::Method {
             self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty)
         } else {

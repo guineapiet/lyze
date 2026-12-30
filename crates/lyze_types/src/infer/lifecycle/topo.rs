@@ -59,7 +59,22 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 for &r in &deps[i].reads {
-                    if self.is_uninit_placeholder(r) {
+                    let is_nullable_const_obj = !self.options.strict
+                        && matches!(
+                            self.hir.bindings[r.0 as usize].kind,
+                            lyze_hir::BindingKind::Const
+                        )
+                        && (r.0 as usize) < env_ref.bindings.len()
+                        && matches!(
+                            self.store.get(env_ref.bindings[r.0 as usize]),
+                            crate::ty::Ty::Object(o)
+                                if o.nominal.is_none()
+                                    && o.properties.iter().any(|p| matches!(
+                                        self.store.get(p.ty),
+                                        crate::ty::Ty::Null | crate::ty::Ty::Undefined
+                                    ))
+                        );
+                    if self.is_uninit_placeholder(r) || is_nullable_const_obj {
                         for (j, dj) in deps.iter().enumerate() {
                             if j != i && dj.writes.contains(&r) {
                                 edges[i].push(j);
@@ -94,7 +109,7 @@ impl<'a> InferCtx<'a> {
                     continue;
                 }
                 self.infer_frame_fn_decl(*b, env_ref, false);
-                if frame.is_module_root && !self.options.strict {
+                if !self.options.strict {
                     let func = &unchecked[idx].1;
                     let mut visited = HashSet::new();
                     visited.insert(*b);
@@ -102,24 +117,11 @@ impl<'a> InferCtx<'a> {
                     if let Some(cur_frame) = self.lifecycle_frames.last_mut() {
                         cur_frame.fn_writes.insert(*b, writes.clone());
                     }
-                    for (wb, written_ty) in writes {
-                        if matches!(
-                            self.binding_states.get(&wb),
-                            Some(super::BindingState::UninitPlaceholder(init_ty, 0))
-                                if matches!(self.store.get(*init_ty), crate::ty::Ty::Undefined)
-                        ) && !self.explicit_nullish_writes.contains(&wb)
-                            && written_ty != TypeStore::UNKNOWN
-                            && !self.store.is_nullable(written_ty)
-                        {
-                            let from_fn = self.hir.bindings[b.0 as usize].name.clone();
-                            self.promote_binding_placeholder(
-                                wb,
-                                written_ty,
-                                env_ref,
-                                Some(from_fn),
-                            );
-                        }
-                    }
+                    self.promote_outer_placeholders_from_writes(
+                        writes,
+                        env_ref,
+                        Some(self.hir.bindings[b.0 as usize].name.clone()),
+                    );
                 }
             }
             self.lifecycle_frames
@@ -152,7 +154,7 @@ impl<'a> InferCtx<'a> {
                 continue;
             }
             let dc = &frame.deferred[idx];
-            self.drain_one_deferred_closure(dc, &all_checked_fns, frame.is_module_root);
+            self.drain_one_deferred_closure(dc, &all_checked_fns);
         }
         let (all_checked_fns, all_fn_writes) = if let Some(f) = self.lifecycle_frames.pop() {
             (f.checked_fns, f.fn_writes)
@@ -245,11 +247,33 @@ impl<'a> InferCtx<'a> {
         topo_sort_indices(n, &edges)
     }
 
+    pub(in crate::infer) fn promote_outer_placeholders_from_writes(
+        &mut self,
+        writes: impl IntoIterator<Item = (BindingId, crate::ty::TypeId)>,
+        env: &mut FlowEnv,
+        from_fn: Option<Box<str>>,
+    ) {
+        for (wb, written_ty) in writes {
+            if matches!(
+                self.binding_states.get(&wb),
+                Some(super::BindingState::UninitPlaceholder(init_ty, 0))
+                    if matches!(
+                        self.store.get(*init_ty),
+                        crate::ty::Ty::Undefined | crate::ty::Ty::Null
+                    )
+            ) && !self.explicit_nullish_writes.contains(&wb)
+                && written_ty != TypeStore::UNKNOWN
+                && !self.store.is_nullable(written_ty)
+            {
+                self.promote_binding_placeholder(wb, written_ty, env, from_fn.clone());
+            }
+        }
+    }
+
     fn drain_one_deferred_closure(
         &mut self,
         dc: &DeferredClosure,
         checked_fns: &HashSet<BindingId>,
-        is_module_root: bool,
     ) {
         let mut fn_env = self.build_post_capture_env(dc, checked_fns);
         for (i, p) in dc.func.params.iter().enumerate() {
@@ -318,25 +342,14 @@ impl<'a> InferCtx<'a> {
             self.this_stack.pop();
         }
 
-        if is_module_root && !self.options.strict && !dc.is_method {
+        if !self.options.strict && !dc.is_method {
             let written: Vec<(BindingId, crate::ty::TypeId)> = self
                 .write_log
                 .iter()
                 .skip(write_mark)
                 .map(|e| (e.binding, e.ty))
                 .collect();
-            for (wb, wty) in written {
-                if matches!(
-                    self.binding_states.get(&wb),
-                    Some(super::BindingState::UninitPlaceholder(init_ty, 0))
-                        if matches!(self.store.get(*init_ty), crate::ty::Ty::Undefined)
-                ) && !self.explicit_nullish_writes.contains(&wb)
-                    && wty != TypeStore::UNKNOWN
-                    && !self.store.is_nullable(wty)
-                {
-                    self.promote_binding_placeholder(wb, wty, &mut fn_env, None);
-                }
-            }
+            self.promote_outer_placeholders_from_writes(written, &mut fn_env, None);
             let d = collect_fn_deps(self.hir, &dc.func);
             let mut called_writes: Vec<(BindingId, crate::ty::TypeId)> = Vec::new();
             for cb in d.calls {
@@ -349,18 +362,7 @@ impl<'a> InferCtx<'a> {
                     called_writes.extend(wmap.iter().map(|(&k, &v)| (k, v)));
                 }
             }
-            for (wb, wty) in called_writes {
-                if matches!(
-                    self.binding_states.get(&wb),
-                    Some(super::BindingState::UninitPlaceholder(init_ty, 0))
-                        if matches!(self.store.get(*init_ty), crate::ty::Ty::Undefined)
-                ) && !self.explicit_nullish_writes.contains(&wb)
-                    && wty != TypeStore::UNKNOWN
-                    && !self.store.is_nullable(wty)
-                {
-                    self.promote_binding_placeholder(wb, wty, &mut fn_env, None);
-                }
-            }
+            self.promote_outer_placeholders_from_writes(called_writes, &mut fn_env, None);
         }
 
         let _ = dc.expr_id;

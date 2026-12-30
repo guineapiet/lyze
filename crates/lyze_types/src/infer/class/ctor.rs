@@ -218,6 +218,26 @@ impl<'a> InferCtx<'a> {
 
         if !self.options.interface_only {
             self.drain_lifecycle_frame(Some(&mut ctor_env));
+            if !self.options.strict {
+                let mut visited = HashSet::new();
+                let writes = self.compute_fn_definite_outer_writes(ctor, 0, &mut visited);
+                self.promote_outer_placeholders_from_writes(writes, env, None);
+            }
+            if !self.options.strict
+                && let Some(class_b) = class.name
+            {
+                let param_fields =
+                    super::super::lifecycle::init_view::compute_ctor_param_truthy_non_null_fields(
+                        self.hir,
+                        &self.store,
+                        class,
+                        &self.expr_types,
+                    );
+                if !param_fields.is_empty() {
+                    self.class_param_truthy_non_null_fields
+                        .insert(class_b, param_fields);
+                }
+            }
         } else {
             let _ = self.lifecycle_frames.pop();
         }

@@ -24,24 +24,26 @@ struct InitWriteState {
     terminated: bool,
 }
 
-pub(crate) fn compute_monotonic_init_fields(
+pub(crate) fn compute_monotonic_init_fields_split(
     hir: &HirUnit,
     store: &TypeStore,
     class: &ClassData,
     annotated_nullable_fields: &HashSet<Box<str>>,
     expr_types: &[TypeId],
     strict: bool,
-) -> HashSet<Box<str>> {
+) -> (HashSet<Box<str>>, HashSet<Box<str>>) {
     if strict || annotated_nullable_fields.is_empty() {
-        return HashSet::new();
+        return (HashSet::new(), HashSet::new());
     }
 
+    let mut ctor_written: HashSet<Box<str>> = HashSet::new();
     let mut init_written: HashSet<Box<str>> = HashSet::new();
     if let Some(ctor) = &class.constructor {
         let mut state = InitWriteState::default();
         analyze_stmts(hir, store, &ctor.body, expr_types, &mut state);
         for field in state.definite {
             if annotated_nullable_fields.contains(&field) {
+                ctor_written.insert(field.clone());
                 init_written.insert(field);
             }
         }
@@ -60,7 +62,7 @@ pub(crate) fn compute_monotonic_init_fields(
     }
 
     if init_written.is_empty() {
-        return HashSet::new();
+        return (HashSet::new(), HashSet::new());
     }
 
     let mut reset_fields: HashSet<Box<str>> = HashSet::new();
@@ -78,10 +80,77 @@ pub(crate) fn compute_monotonic_init_fields(
         );
     }
 
-    init_written
+    let ctor_init = ctor_written
         .into_iter()
         .filter(|f| !reset_fields.contains(f))
-        .collect()
+        .collect();
+    let post_init = init_written
+        .into_iter()
+        .filter(|f| !reset_fields.contains(f))
+        .collect();
+    (ctor_init, post_init)
+}
+
+pub(crate) fn compute_ctor_param_truthy_non_null_fields(
+    hir: &HirUnit,
+    store: &TypeStore,
+    class: &ClassData,
+    expr_types: &[TypeId],
+) -> Vec<(u8, Box<str>)> {
+    let Some(ctor) = &class.constructor else {
+        return Vec::new();
+    };
+    let mut param_map = Vec::new();
+    for (idx, p) in ctor.params.iter().enumerate() {
+        if idx < 8
+            && let Some(b) = p.binding
+        {
+            param_map.push((b, idx as u8));
+        }
+    }
+    if param_map.is_empty() {
+        return Vec::new();
+    }
+    let mut result: Vec<(u8, Box<str>)> = Vec::new();
+    for &sid in &ctor.body {
+        if let Stmt::If {
+            test,
+            consequent,
+            alternate: _,
+        } = &hir.stmts[sid.0 as usize]
+            && let Expr::Ident { ref_id } = hir.exprs[test.0 as usize]
+            && let Some(b) = hir.references[ref_id.0 as usize].resolved
+            && let Some(&(_, pidx)) = param_map.iter().find(|(pb, _)| *pb == b)
+        {
+            let mut state = InitWriteState::default();
+            analyze_stmt(hir, store, *consequent, expr_types, &mut state);
+            for field in state.definite {
+                let entry = (pidx, field);
+                if !result.contains(&entry) {
+                    result.push(entry);
+                }
+            }
+        }
+    }
+    if result.is_empty() {
+        return result;
+    }
+    let mut reset_fields: HashSet<Box<str>> = HashSet::new();
+    for m in class
+        .methods
+        .iter()
+        .filter(|m| !m.is_static && !is_dispose_method_name(&m.name))
+    {
+        collect_nullable_this_writes_in_stmts(
+            hir,
+            store,
+            &m.func.body,
+            expr_types,
+            &mut reset_fields,
+        );
+    }
+    result.retain(|(_, f)| !reset_fields.contains(f));
+    result
 }
 
 fn method_definite_non_null_this_writes(

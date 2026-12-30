@@ -48,7 +48,52 @@ impl<'a> InferCtx<'a> {
                     expr_id,
                     HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
                 ));
-                return inst;
+                let mut ret_inst = inst;
+                if !self.options.strict
+                    && let Some(param_fields) =
+                        self.class_param_truthy_non_null_fields.get(&b).cloned()
+                {
+                    let mut overrides: Vec<(Box<str>, TypeId)> = Vec::new();
+                    for (pidx, fname) in param_fields {
+                        if let Some(&arg_id) = args.get(pidx as usize) {
+                            let arg_ty = self.expr_types[arg_id.0 as usize];
+                            if !self.store.is_nullable(arg_ty)
+                                && !matches!(self.store.get(arg_ty), Ty::Unknown)
+                            {
+                                let falsy = self.store.keep_falsy(arg_ty);
+                                let prop_ty = if matches!(self.store.get(falsy), Ty::Never)
+                                    && let Ty::Object(obj) = self.store.get(ret_inst)
+                                {
+                                    obj.properties
+                                        .iter()
+                                        .find(|p| p.name == fname)
+                                        .map(|p| p.ty)
+                                } else {
+                                    None
+                                };
+                                if let Some(pty) = prop_ty {
+                                    let non_null = self.store.remove_nullish(pty);
+                                    if non_null != pty
+                                        && !matches!(self.store.get(non_null), Ty::Never)
+                                    {
+                                        overrides.push((fname, non_null));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !overrides.is_empty()
+                        && let Ty::Object(mut obj) = self.store.get(ret_inst).clone()
+                    {
+                        for (fname, non_null) in overrides {
+                            if let Some(p) = obj.properties.iter_mut().find(|p| p.name == fname) {
+                                p.ty = non_null;
+                            }
+                        }
+                        ret_inst = self.store.intern(Ty::Object(obj));
+                    }
+                }
+                return ret_inst;
             }
             if resolved.is_none()
                 && &*name == "Proxy"

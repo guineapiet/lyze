@@ -199,6 +199,19 @@ impl<'a> InferCtx<'a> {
                     merged = merged.join(&b_env, &mut self.store);
                 }
                 *env = merged;
+                if let Some(loop_b) = binding
+                    && let Expr::Ident { ref_id } = self.hir.exprs[right.0 as usize]
+                    && let Some(arr_b) = self.hir.references[ref_id.0 as usize].resolved
+                    && matches!(self.store.get(r_ty), Ty::Array(e) if matches!(self.store.get(*e), Ty::Object(o) if o.nominal.is_none()))
+                {
+                    let new_elem_ty = env.get_binding(loop_b);
+                    if new_elem_ty != elem_ty
+                        && matches!(self.store.get(new_elem_ty), Ty::Object(o) if o.nominal.is_none())
+                    {
+                        let new_arr = self.store.array(new_elem_ty);
+                        self.define_binding_both(env, arr_b, new_arr);
+                    }
+                }
             }
             Stmt::Return(expr_opt) => {
                 let expected_opt = self.return_expected_stack.last().copied().flatten();

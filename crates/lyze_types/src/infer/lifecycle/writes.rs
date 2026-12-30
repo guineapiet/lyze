@@ -41,7 +41,7 @@ fn intersect_write_maps(
 }
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn compute_fn_definite_outer_writes(
+    pub(in crate::infer) fn compute_fn_definite_outer_writes(
         &mut self,
         func: &FunctionData,
         depth: u8,
@@ -253,6 +253,13 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 }
+            }
+            Expr::Assign {
+                target: AssignTarget::Member { .. } | AssignTarget::Index { .. },
+                op: AssignOp::Assign,
+                value,
+            } => {
+                self.analyze_expr_writes(value, target_scope, depth, visited, writes);
             }
             _ => {}
         }

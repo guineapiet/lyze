@@ -461,7 +461,27 @@ impl<'a> InferCtx<'a> {
         if let Some(sum) = callee_sig.and_then(|s| s.summary.as_ref()) {
             let calls_any_method = sum.params.iter().any(|c| c.calls_methods);
             if calls_any_method {
-                env.path_narrowings.clear();
+                let passes_closure = args.iter().any(|&a| {
+                    matches!(self.hir.exprs[a.0 as usize], Expr::Function(_))
+                        || matches!(
+                            self.store.get(self.expr_types[a.0 as usize]),
+                            Ty::Callable(_)
+                        )
+                });
+                if passes_closure {
+                    env.path_narrowings.clear();
+                } else {
+                    if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+                        && let Some(recv_path) = self.extract_access_path(recv)
+                    {
+                        env.invalidate_path_children(&recv_path);
+                    }
+                    for &arg in args {
+                        if let Some(arg_path) = self.extract_access_path(arg) {
+                            env.invalidate_path_children(&arg_path);
+                        }
+                    }
+                }
             } else {
                 for (i, &arg) in args.iter().enumerate() {
                     let is_mutated_param = sum.params.get(i).is_some_and(|c| {
@@ -471,7 +491,7 @@ impl<'a> InferCtx<'a> {
                         .iter()
                         .any(|(pidx, _, _)| *pidx as usize == i);
                     if is_mutated_param && let Some(path) = self.extract_access_path(arg) {
-                        env.invalidate_root(&path.root);
+                        env.invalidate_path_children(&path);
                     }
                 }
                 if !sum.this_field_deltas.is_empty()
@@ -495,7 +515,7 @@ impl<'a> InferCtx<'a> {
             }
             for &arg in args {
                 if let Some(arg_path) = self.extract_access_path(arg) {
-                    env.invalidate_root(&arg_path.root);
+                    env.invalidate_path_children(&arg_path);
                 }
             }
         } else {

@@ -219,6 +219,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) pending_arm_deltas:
         HashMap<ExprId, (crate::heap::AllocId, Vec<(TypeId, HeapDelta)>)>,
     pub(super) class_init_fields: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
+    pub(super) class_param_truthy_non_null_fields: HashMap<BindingId, Vec<(u8, Box<str>)>>,
     pub(super) in_fn_depth: u32,
     pub(super) branch_depth: u32,
     pub(super) in_setup_fn_stack: HashSet<BindingId>,
@@ -355,6 +356,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         pending_expr_fact: None,
         pending_arm_deltas: HashMap::new(),
         class_init_fields: HashMap::new(),
+        class_param_truthy_non_null_fields: HashMap::new(),
         in_fn_depth: 0,
         branch_depth: 0,
         in_setup_fn_stack: HashSet::new(),

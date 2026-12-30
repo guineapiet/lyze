@@ -272,6 +272,92 @@ impl<'a> InferCtx<'a> {
                 return Some(TypeStore::NUMBER);
             }
         }
+        if matches!(prop, "push" | "unshift" | "splice")
+            && matches!(self.store.get(recv_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+        {
+            let is_splice = prop == "splice";
+            let item_start = if is_splice { 2 } else { 0 };
+            if !is_splice || args.len() > 2 {
+                let is_annotated = if let Expr::Ident { ref_id } =
+                    self.hir.exprs[receiver.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some())
+                } else {
+                    false
+                };
+                if !is_annotated {
+                    if self.check_frozen_mutation(expr_id, receiver, prop, env) {
+                        return Some(TypeStore::NEVER);
+                    }
+                    for arg in args.iter().take(item_start) {
+                        let _ = self.infer_expr(arg.expr_id(), env, None);
+                    }
+                    let mut added = Vec::new();
+                    for &arg in args.iter().skip(item_start) {
+                        let raw = self.infer_expr(arg.expr_id(), env, None);
+                        let at = if arg.is_spread() {
+                            self.unpack_spread_elem(raw)
+                        } else {
+                            raw
+                        };
+                        added.push(self.store.widen_union_literals(at));
+                    }
+                    if !added.is_empty() {
+                        let merged_elem = self.store.union(added);
+                        let new_arr = self.store.array(merged_elem);
+                        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+                            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                        {
+                            self.define_binding_both(env, b, new_arr);
+                        } else if let Expr::Member {
+                            object,
+                            prop: mprop,
+                            ..
+                        } = self.hir.exprs[receiver.0 as usize].clone()
+                        {
+                            if matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                                && let Some(&nom) = self.current_class_nominal.last()
+                                && let Some(inst_ty) = self.store.nominal_instance_ty(nom)
+                                && let Ty::Object(mut obj) = self.store.get(inst_ty).clone()
+                                && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
+                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                            {
+                                p.ty = new_arr;
+                                let updated = self.store.intern(Ty::Object(obj));
+                                self.store.set_nominal_instance_ty(nom, updated);
+                                if let Some(slot) = self.this_stack.last_mut() {
+                                    *slot = updated;
+                                }
+                            } else if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                                && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                                && let Ty::Object(mut obj) =
+                                    self.store.get(env.get_binding(b)).clone()
+                                && obj.nominal.is_none()
+                                && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
+                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                            {
+                                p.ty = new_arr;
+                                let updated = self.store.intern(Ty::Object(obj));
+                                self.define_binding_both(env, b, updated);
+                            }
+                            if let Some(recv_path) = self.extract_access_path(receiver) {
+                                env.narrow_path(recv_path, new_arr);
+                            }
+                        }
+                        self.record_expr(receiver, new_arr);
+                        if let Some(mty) = lookup_member_on_type(&mut self.store, new_arr, prop) {
+                            self.record_expr(callee, mty);
+                        }
+                        return Some(if is_splice {
+                            new_arr
+                        } else {
+                            TypeStore::NUMBER
+                        });
+                    }
+                }
+            }
+        }
         if let Some(heap_ret) = self.try_infer_heap_special_call(
             expr_id,
             callee,

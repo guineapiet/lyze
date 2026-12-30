@@ -136,6 +136,11 @@ fn collect_expr_deps(hir: &HirUnit, eid: ExprId, deps: &mut FnDeps) {
                     deps.writes.insert(*b);
                 }
                 AssignTarget::Member { object, .. } => {
+                    if let Expr::Ident { ref_id } = hir.exprs[object.0 as usize]
+                        && let Some(b) = hir.references[ref_id.0 as usize].resolved
+                    {
+                        deps.writes.insert(b);
+                    }
                     collect_expr_deps(hir, *object, deps);
                 }
                 AssignTarget::Index { object, index } => {
