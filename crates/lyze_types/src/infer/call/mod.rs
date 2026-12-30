@@ -56,6 +56,7 @@ impl<'a> InferCtx<'a> {
                 },
                 args,
                 env,
+                contextual,
             ) {
                 if matches!(
                     self.store.get(self.expr_types[callee.0 as usize]),

@@ -222,13 +222,16 @@ async function getData() {
 }
 await getData(); // warning[may-throw]: AbortError | NotAllowedError | SyntaxError | TypeError
 
-JSON.parse("{}"); // warning[may-throw]: SyntaxError
-try {
-  JSON.parse("{}");
-} catch (e) {
-  const err = e; // revealed: SyntaxError
-  console.log(err.message);
+function parseRaw(raw) {
+  JSON.parse(raw);
+  try {
+    JSON.parse(raw);
+  } catch (e) {
+    const err = e; // revealed: SyntaxError
+    console.log(err.message);
+  }
 }
+parseRaw("{}"); // warning[may-throw]: SyntaxError
 ```
 
 ## AbortSignal reason tracking and fetch rejection refinement

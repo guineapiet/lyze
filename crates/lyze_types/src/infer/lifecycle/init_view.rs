@@ -347,7 +347,10 @@ fn analyze_expr(
                 state.definite = inner.definite;
             }
         }
-        Expr::Await(inner) => {
+        Expr::Await(inner)
+        | Expr::Yield {
+            arg: Some(inner), ..
+        } => {
             analyze_expr(hir, store, *inner, expr_types, state);
         }
         Expr::Sequence(exprs) => {

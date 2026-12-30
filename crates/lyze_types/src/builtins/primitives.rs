@@ -264,7 +264,21 @@ pub(super) fn lookup_array_member(
             Some(fn_ty(store, vec![], ret))
         }
         "concat" => Some(fn_rest(store, vec![], TypeStore::UNKNOWN, arr)),
-        "map" | "flatMap" => {
+        "map" => {
+            let u = store.intern(Ty::TypeParam(0));
+            let cb = fn_ty(
+                store,
+                vec![
+                    param("value", elem),
+                    opt_param("index", num),
+                    opt_param("array", arr),
+                ],
+                u,
+            );
+            let ret = store.array(u);
+            Some(fn_ty(store, vec![param("callback", cb)], ret))
+        }
+        "flatMap" => {
             let cb = fn_ty(
                 store,
                 vec![

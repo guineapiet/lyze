@@ -42,6 +42,7 @@ pub enum TypeDiagCode {
     TypeMismatch,
     NullableAccess,
     FloatingPromise,
+    MisusedPromise,
     ImpossibleComparison,
     AlwaysThrows,
     MayThrow,
@@ -66,6 +67,7 @@ impl TypeDiagCode {
             Self::TypeMismatch => "type-mismatch",
             Self::NullableAccess => "nullable-access",
             Self::FloatingPromise => "floating-promise",
+            Self::MisusedPromise => "misused-promise",
             Self::ImpossibleComparison => "impossible-comparison",
             Self::AlwaysThrows => "always-throws",
             Self::MayThrow => "may-throw",
@@ -85,6 +87,7 @@ impl TypeDiagCode {
         matches!(
             self,
             Self::FloatingPromise
+                | Self::MisusedPromise
                 | Self::ImpossibleComparison
                 | Self::MayThrow
                 | Self::JsDocPrivateAccess
@@ -184,6 +187,9 @@ pub(super) struct InferCtx<'a> {
     pub(super) suppress_diagnostics: bool,
     pub(super) return_stack: Vec<Vec<TypeId>>,
     pub(super) return_expected_stack: Vec<Option<TypeId>>,
+    pub(super) yield_expected_stack: Vec<Option<TypeId>>,
+    pub(super) yielded_stack: Vec<Vec<TypeId>>,
+    pub(super) in_generator_fn: bool,
     pub(super) this_stack: Vec<TypeId>,
     pub(self) loop_break_envs: Vec<Vec<FlowEnv>>,
     pub(self) labeled_break_envs: FxHashMap<Box<str>, Vec<FlowEnv>>,
@@ -324,6 +330,9 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         suppress_diagnostics: options.interface_only,
         return_stack: Vec::new(),
         return_expected_stack: Vec::new(),
+        yield_expected_stack: Vec::new(),
+        yielded_stack: Vec::new(),
+        in_generator_fn: false,
         this_stack: Vec::new(),
         loop_break_envs: Vec::new(),
         labeled_break_envs: FxHashMap::default(),

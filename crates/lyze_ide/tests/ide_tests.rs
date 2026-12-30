@@ -1309,7 +1309,12 @@ fn hover_and_signature_help_display_may_reject_and_may_throw() {
         h_async.contents
     );
 
-    let f_json = fixture(concat!("/", "/", "- /app.js\n", "JSON.par$0se('{}');\n",));
+    let f_json = fixture(concat!(
+        "/",
+        "/",
+        "- /app.js\n",
+        "function parseRaw(raw) { return JSON.par$0se(raw); }\n",
+    ));
     let h_json = hover(&f_json.db, f_json.cursor_file, f_json.cursor_offset)
         .expect("expected hover for JSON.parse");
     assert!(

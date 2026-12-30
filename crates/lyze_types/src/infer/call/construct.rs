@@ -568,6 +568,26 @@ impl<'a> InferCtx<'a> {
         if !matches!(self.store.get(eval_res.ret), Ty::Unknown)
             && (!eval_has_void || sig_has_void_or_undef)
         {
+            if let (Ty::Object(mut eval_obj), Ty::Object(sig_obj)) = (
+                self.store.get(eval_res.ret).clone(),
+                self.store.get(sig.ret).clone(),
+            ) {
+                let mut changed = false;
+                for prop in &mut eval_obj.properties {
+                    if matches!(self.store.get(prop.ty), Ty::Unknown)
+                        && let Some(sig_prop) =
+                            sig_obj.properties.iter().find(|sp| sp.name == prop.name)
+                        && !matches!(self.store.get(sig_prop.ty), Ty::Unknown)
+                        && !self.store.contains_type_param(sig_prop.ty)
+                    {
+                        prop.ty = sig_prop.ty;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    return Some(self.store.intern(Ty::Object(eval_obj)));
+                }
+            }
             return Some(eval_res.ret);
         }
         None

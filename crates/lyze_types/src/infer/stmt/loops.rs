@@ -92,7 +92,8 @@ impl<'a> InferCtx<'a> {
 
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
-        let _ = self.infer_expr(test, &mut loop_env, None);
+        let test_ty = self.infer_expr(test, &mut loop_env, None);
+        self.check_misused_promise(test, test_ty);
         let mut body_env = loop_env.clone();
         self.apply_condition_narrowing(test, true, &mut body_env);
         self.infer_stmt(body, &mut body_env);
@@ -125,7 +126,8 @@ impl<'a> InferCtx<'a> {
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
         self.infer_stmt(body, &mut loop_env);
-        let _ = self.infer_expr(test, &mut loop_env, None);
+        let test_ty = self.infer_expr(test, &mut loop_env, None);
+        self.check_misused_promise(test, test_ty);
         let break_envs = self.loop_break_envs.pop().unwrap_or_default();
 
         let is_infinite = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(true));
@@ -192,7 +194,8 @@ impl<'a> InferCtx<'a> {
         self.suppress_diagnostics = saved_suppress;
         self.loop_break_envs.push(Vec::new());
         if let Some(t) = test {
-            let _ = self.infer_expr(t, &mut loop_env, None);
+            let test_ty = self.infer_expr(t, &mut loop_env, None);
+            self.check_misused_promise(t, test_ty);
         }
         let mut body_env = loop_env.clone();
         if let Some(t) = test {

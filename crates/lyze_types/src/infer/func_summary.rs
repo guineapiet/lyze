@@ -174,9 +174,12 @@ fn expr_uses_arguments(hir: &HirUnit, eid: ExprId) -> bool {
                 || stmts_use_arguments(hir, &f.body)
         }
         Expr::Function(_) | Expr::Class(_) => false,
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
-            expr_uses_arguments(hir, *object)
+        Expr::Member { object, .. }
+        | Expr::Await(object)
+        | Expr::Yield {
+            arg: Some(object), ..
         }
+        | Expr::Unary { arg: object, .. } => expr_uses_arguments(hir, *object),
         Expr::Index { object, index, .. } => {
             expr_uses_arguments(hir, *object) || expr_uses_arguments(hir, *index)
         }
@@ -362,9 +365,12 @@ fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
         Expr::This | Expr::Super => true,
         Expr::Function(f) if f.is_arrow => fn_uses_this_or_super(hir, f),
         Expr::Function(_) | Expr::Class(_) => false,
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
-            expr_uses_this_or_super(hir, *object)
+        Expr::Member { object, .. }
+        | Expr::Await(object)
+        | Expr::Yield {
+            arg: Some(object), ..
         }
+        | Expr::Unary { arg: object, .. } => expr_uses_this_or_super(hir, *object),
         Expr::Index { object, index, .. } => {
             expr_uses_this_or_super(hir, *object) || expr_uses_this_or_super(hir, *index)
         }

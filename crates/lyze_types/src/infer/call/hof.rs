@@ -17,6 +17,7 @@ impl<'a> InferCtx<'a> {
         cb_expr: ExprId,
         args: &[ExprId],
         env: &mut FlowEnv,
+        contextual: Option<TypeId>,
     ) -> TypeId {
         if prop == "reduce" {
             self.check_reduce_no_init(expr_id, receiver, args, env);
@@ -77,6 +78,14 @@ impl<'a> InferCtx<'a> {
             };
         }
 
+        let ctx_ret = if prop == "map"
+            && let Some(ctx_ty) = contextual
+            && let Ty::Array(ctx_elem) = self.store.get(ctx_ty)
+        {
+            *ctx_elem
+        } else {
+            TypeStore::ANY
+        };
         let ctx_sig = FnSig::simple(
             vec![
                 ParamTy {
@@ -96,7 +105,7 @@ impl<'a> InferCtx<'a> {
                 },
             ],
             None,
-            TypeStore::ANY,
+            ctx_ret,
         );
         let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));

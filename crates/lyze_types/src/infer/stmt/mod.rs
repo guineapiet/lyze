@@ -8,6 +8,20 @@ use crate::ty::{Ty, TypeStore};
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn check_misused_promise(&mut self, test: ExprId, test_ty: crate::ty::TypeId) {
+        if matches!(self.store.get(test_ty), Ty::Promise(_))
+            && !matches!(self.hir.exprs[test.0 as usize], Expr::Await(_))
+        {
+            self.emit(
+                TypeDiagCode::MisusedPromise,
+                test,
+                "Promise is always truthy in a boolean condition; did you forget `await`?"
+                    .to_string(),
+                Some("Await the promise before testing its resolved value".to_string()),
+            );
+        }
+    }
+
     pub(super) fn infer_stmt_list(&mut self, stmts: &[StmtId], env: &mut FlowEnv) {
         for &stmt_id in stmts {
             match self.hir.stmts[stmt_id.0 as usize].clone() {
@@ -117,7 +131,8 @@ impl<'a> InferCtx<'a> {
                 consequent,
                 alternate,
             } => {
-                let _ = self.infer_expr(test, env, None);
+                let test_ty = self.infer_expr(test, env, None);
+                self.check_misused_promise(test, test_ty);
                 let pre_uninit: Vec<lyze_hir::BindingId> = self
                     .binding_states
                     .iter()
@@ -198,8 +213,8 @@ impl<'a> InferCtx<'a> {
                 binding,
                 is_decl,
                 right,
+                is_await,
                 body,
-                ..
             } => {
                 let r_ty = self.infer_expr(right, env, None);
                 let elem_ty = match self.store.get(r_ty).clone() {
@@ -207,6 +222,29 @@ impl<'a> InferCtx<'a> {
                     Ty::Tuple(items) => self.store.union(items),
                     Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
                     Ty::Set(v) => v,
+                    Ty::Object(obj) => {
+                        let next_ret = obj
+                            .properties
+                            .iter()
+                            .find(|p| p.name.as_ref() == "next")
+                            .and_then(|p| match self.store.get(p.ty) {
+                                Ty::Callable(c) => c.call_sigs.first().map(|s| s.ret),
+                                _ => None,
+                            });
+                        if let Some(nr) = next_ret {
+                            let unwrapped = if is_await { self.store.awaited(nr) } else { nr };
+                            match self.store.get(unwrapped) {
+                                Ty::Object(res_obj) => res_obj
+                                    .properties
+                                    .iter()
+                                    .find(|p| p.name.as_ref() == "value")
+                                    .map_or(TypeStore::UNKNOWN, |p| p.ty),
+                                _ => TypeStore::UNKNOWN,
+                            }
+                        } else {
+                            TypeStore::UNKNOWN
+                        }
+                    }
                     Ty::Any | Ty::Dynamic(_) | Ty::Error => r_ty,
                     _ => TypeStore::UNKNOWN,
                 };
@@ -633,7 +671,8 @@ impl<'a> InferCtx<'a> {
                 final_ty
             };
 
-            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
+            if annotated_ty.is_none()
+                && let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
                 && let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize]
                 && items.is_empty()
             {

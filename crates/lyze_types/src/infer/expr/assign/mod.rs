@@ -22,6 +22,30 @@ impl<'a> InferCtx<'a> {
             return res;
         }
 
+        let binding_ctx = if matches!(op, AssignOp::Assign)
+            && let AssignTarget::Binding {
+                binding: Some(b), ..
+            } = target
+        {
+            let base = self
+                .base_binding_types
+                .get(b.0 as usize)
+                .copied()
+                .filter(|&t| t != TypeStore::UNKNOWN);
+            let cur = env.get_binding(b);
+            let candidate = base.unwrap_or(cur);
+            let is_struct_or_disc_union = match self.store.get(candidate) {
+                Ty::Object(o) => !o.properties.is_empty(),
+                Ty::Union(members) => members.iter().any(|&m| match self.store.get(m) {
+                    Ty::Object(o) => o.properties.iter().any(|p| self.has_literal_type(p.ty)),
+                    _ => false,
+                }),
+                _ => false,
+            };
+            is_struct_or_disc_union.then_some(candidate)
+        } else {
+            None
+        };
         let is_on_handler = matches!(
             &target,
             AssignTarget::Member { prop, .. } if lifecycle::is_event_handler_prop(prop)
@@ -41,7 +65,7 @@ impl<'a> InferCtx<'a> {
             let ty = self.infer_function(&func, env, None, Some(jsdoc));
             self.record_expr(value, ty)
         } else {
-            self.infer_expr(value, env, None)
+            self.infer_expr(value, env, binding_ctx)
         };
         let widened = self.store.widen_union_literals(val_ty);
         match target {
@@ -63,7 +87,17 @@ impl<'a> InferCtx<'a> {
                             let cur = env.get_binding(b);
                             self.infer_add_type(cur, widened)
                         }
-                        AssignOp::OtherAssign => TypeStore::NUMBER,
+                        AssignOp::OtherAssign => {
+                            let cur = env.get_binding(b);
+                            let is_bigint = |t: TypeId| {
+                                matches!(self.store.get(t), Ty::BigInt | Ty::RefinedBigInt(_))
+                            };
+                            if is_bigint(cur) && is_bigint(val_ty) {
+                                TypeStore::BIGINT
+                            } else {
+                                TypeStore::NUMBER
+                            }
+                        }
                     };
                     if !self.promote_straight_line_if_uninit(b, result_ty, env) {
                         self.assign_binding_both(env, b, result_ty);

@@ -220,7 +220,10 @@ impl<'a> InferCtx<'a> {
                 }
                 self.analyze_expr_writes(value, target_scope, depth, visited, writes);
             }
-            Expr::Await(inner) => {
+            Expr::Await(inner)
+            | Expr::Yield {
+                arg: Some(inner), ..
+            } => {
                 self.analyze_expr_writes(inner, target_scope, depth, visited, writes);
             }
             Expr::Call { callee, .. } => {

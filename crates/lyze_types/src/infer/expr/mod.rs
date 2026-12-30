@@ -373,7 +373,8 @@ impl<'a> InferCtx<'a> {
                 consequent,
                 alternate,
             } => {
-                let _ = self.infer_expr(test, env, None);
+                let test_ty = self.infer_expr(test, env, None);
+                self.check_misused_promise(test, test_ty);
                 let mut then_env = env.clone();
                 let mut else_env = env.clone();
                 self.apply_condition_narrowing(test, true, &mut then_env);
@@ -472,6 +473,43 @@ impl<'a> InferCtx<'a> {
                 }
                 env.path_narrowings.clear();
                 self.store.awaited(t)
+            }
+            &Expr::Yield { arg, delegate } => {
+                let expected = self.yield_expected_stack.last().copied().flatten();
+                let raw_ty = if let Some(inner) = arg {
+                    self.infer_expr(inner, env, if delegate { None } else { expected })
+                } else {
+                    TypeStore::UNDEFINED
+                };
+                let yielded_ty = if delegate {
+                    match self.store.get(raw_ty).clone() {
+                        Ty::Array(e) | Ty::Set(e) => e,
+                        Ty::Tuple(items) => self.store.union(items),
+                        _ => raw_ty,
+                    }
+                } else if self.in_async_fn {
+                    self.store.awaited(raw_ty)
+                } else {
+                    raw_ty
+                };
+                if let (Some(exp), Some(inner)) = (expected, arg)
+                    && !self.store.is_assignable(yielded_ty, exp)
+                {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        inner,
+                        format!(
+                            "Type `{}` is not assignable to yielded type `{}`",
+                            self.store.display(yielded_ty),
+                            self.store.display(exp)
+                        ),
+                        None,
+                    );
+                }
+                if let Some(frame) = self.yielded_stack.last_mut() {
+                    frame.push(yielded_ty);
+                }
+                TypeStore::DYNAMIC_UNRESOLVED
             }
             Expr::Function(func) => {
                 let ctx_sig = contextual.and_then(|cid| match self.store.get(cid) {

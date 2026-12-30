@@ -177,7 +177,13 @@ pub(super) fn eval_binary(
                 TypeStore::NUMBER
             }
         }
-        SymBinOp::BitOr => store.refined_number(NumDomain::int32()),
+        SymBinOp::BitOr | SymBinOp::BitAnd | SymBinOp::BitXor | SymBinOp::Shl | SymBinOp::Shr => {
+            if is_bigint_like(store, l) && is_bigint_like(store, r) {
+                TypeStore::BIGINT
+            } else {
+                store.refined_number(NumDomain::int32())
+            }
+        }
         SymBinOp::Ushr => store.refined_number(NumDomain::uint32()),
         SymBinOp::StrictEq
         | SymBinOp::StrictNeq

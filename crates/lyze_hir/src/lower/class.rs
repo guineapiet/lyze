@@ -55,6 +55,7 @@ impl<'src> Lowerer<'src> {
             body,
             expr_body: None,
             is_async: func.r#async,
+            is_generator: func.generator,
             is_arrow: false,
             is_concise_method,
         }

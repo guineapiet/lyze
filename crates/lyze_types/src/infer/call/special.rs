@@ -204,6 +204,7 @@ impl<'a> InferCtx<'a> {
         target: MethodTarget<'_>,
         args: &[CallArg],
         env: &mut FlowEnv,
+        contextual: Option<TypeId>,
     ) -> Option<TypeId> {
         let MethodTarget {
             callee,
@@ -381,9 +382,15 @@ impl<'a> InferCtx<'a> {
                     return Some(TypeStore::NEVER);
                 }
                 let has_type_ann = self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some());
+                let elem_ctx = (has_type_ann
+                    && !matches!(
+                        self.store.get(elem_ty),
+                        Ty::Never | Ty::Unknown | Ty::Dynamic(_)
+                    ))
+                .then_some(elem_ty);
                 let mut widened_args = Vec::with_capacity(args.len());
                 for &arg in args {
-                    let raw = self.infer_expr(arg.expr_id(), env, None);
+                    let raw = self.infer_expr(arg.expr_id(), env, elem_ctx);
                     let at = if arg.is_spread() {
                         self.unpack_spread_elem(raw)
                     } else {
@@ -556,6 +563,13 @@ impl<'a> InferCtx<'a> {
             return Some(heap_ret);
         }
 
-        self.try_infer_builtin_special_method(expr_id, target, args, arg_ids.as_slice(), env)
+        self.try_infer_builtin_special_method(
+            expr_id,
+            target,
+            args,
+            arg_ids.as_slice(),
+            env,
+            contextual,
+        )
     }
 }

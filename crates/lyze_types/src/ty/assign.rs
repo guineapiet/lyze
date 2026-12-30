@@ -24,6 +24,17 @@ impl TypeStore {
             | Ty::RefinedBigInt(_)
             | Ty::RefinedSymbol(_) => self.widen_literal(id),
             Ty::Union(members) => {
+                let mut str_lit_count = 0usize;
+                let mut num_lit_count = 0usize;
+                for &m in &members {
+                    match self.get(m) {
+                        Ty::StringLiteral(_) => str_lit_count += 1,
+                        Ty::NumberLiteral(_) => num_lit_count += 1,
+                        _ => {}
+                    }
+                }
+                let preserve_str_lits = (2..=16).contains(&str_lit_count);
+                let preserve_num_lits = (2..=16).contains(&num_lit_count);
                 let has_bool_false = members
                     .iter()
                     .any(|&m| matches!(self.get(m), Ty::BoolLiteral(false)));
@@ -44,12 +55,11 @@ impl TypeStore {
                 let preserve_false = has_bool_false && !has_bool_true && has_non_bool;
                 let widened: Vec<TypeId> = members
                     .into_iter()
-                    .map(|m| {
-                        if preserve_false && matches!(self.get(m), Ty::BoolLiteral(false)) {
-                            m
-                        } else {
-                            self.widen_literal(m)
-                        }
+                    .map(|m| match self.get(m) {
+                        Ty::StringLiteral(_) if preserve_str_lits => m,
+                        Ty::NumberLiteral(_) if preserve_num_lits => m,
+                        Ty::BoolLiteral(false) if preserve_false => m,
+                        _ => self.widen_literal(m),
                     })
                     .collect();
                 self.union(widened)

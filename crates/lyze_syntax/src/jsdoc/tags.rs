@@ -105,17 +105,19 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                     }
                 }
                 "param" | "arg" | "argument" => {
-                    let (ty, is_rest, rest) = if let Some((type_str, r)) = extract_braced(after_tag)
-                    {
-                        if let Some(inner) = type_str.trim().strip_prefix("...") {
-                            (Some(parse_type_expr(inner.trim())), true, r)
+                    let (ty, is_rest, ty_opt, rest) =
+                        if let Some((type_str, r)) = extract_braced(after_tag) {
+                            let (clean, ty_opt) = strip_closure_optional_eq(type_str);
+                            if let Some(inner) = clean.strip_prefix("...") {
+                                (Some(parse_type_expr(inner.trim())), true, ty_opt, r)
+                            } else {
+                                (Some(parse_type_expr(clean)), false, ty_opt, r)
+                            }
                         } else {
-                            (Some(parse_type_expr(type_str)), false, r)
-                        }
-                    } else {
-                        (None, false, after_tag)
-                    };
-                    if let Some((name, optional)) = parse_jsdoc_name(rest) {
+                            (None, false, false, after_tag)
+                        };
+                    if let Some((name, name_opt)) = parse_jsdoc_name(rest) {
+                        let optional = name_opt || ty_opt;
                         if let Some(ref mut cb) = active_callback {
                             cb.params.push(TypeExprParam {
                                 name,
@@ -197,12 +199,13 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                 "property" | "prop" => {
                     if let Some(ref mut td) = active_typedef
                         && let Some((type_str, rest)) = extract_braced(after_tag)
-                        && let Some((name, optional)) = parse_jsdoc_name(rest)
+                        && let Some((name, name_opt)) = parse_jsdoc_name(rest)
                     {
+                        let (clean, ty_opt) = strip_closure_optional_eq(type_str);
                         td.props.push(TypeExprProp {
                             name,
-                            ty: parse_type_expr(type_str),
-                            optional,
+                            ty: parse_type_expr(clean),
+                            optional: name_opt || ty_opt,
                             readonly: false,
                         });
                     }
@@ -387,6 +390,17 @@ fn extract_braced(s: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+fn strip_closure_optional_eq(s: &str) -> (&str, bool) {
+    let trimmed = s.trim();
+    if let Some(inner) = trimmed.strip_suffix('=')
+        && !inner.ends_with(['=', '!', '<', '>'])
+    {
+        (inner.trim(), true)
+    } else {
+        (trimmed, false)
+    }
 }
 
 fn parse_jsdoc_name(s: &str) -> Option<(Box<str>, bool)> {

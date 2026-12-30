@@ -170,6 +170,18 @@ pub(in crate::infer) fn is_sync_callback_call(callee_prop: Option<&str>) -> bool
 pub(in crate::infer) fn extract_fn_param_sig_hint(ty: TypeId, store: &TypeStore) -> Option<FnSig> {
     match store.get(ty) {
         Ty::Callable(c) => c.call_sigs.first().cloned(),
+        Ty::Union(members) => {
+            let mut sigs = members.iter().filter_map(|&m| match store.get(m) {
+                Ty::Callable(c) => c.call_sigs.first(),
+                _ => None,
+            });
+            let first = sigs.next()?;
+            if sigs.next().is_none() {
+                Some(first.clone())
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

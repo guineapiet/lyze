@@ -16,6 +16,7 @@ impl<'a> InferCtx<'a> {
         call_args: &[CallArg],
         args: &[ExprId],
         env: &mut FlowEnv,
+        contextual: Option<TypeId>,
     ) -> Option<TypeId> {
         let MethodTarget {
             callee,
@@ -97,6 +98,70 @@ impl<'a> InferCtx<'a> {
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "JSON"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && prop == "parse"
+            && let Some(&arg0) = args.first()
+        {
+            let arg_ty = self.infer_expr(arg0, env, None);
+            for &extra in args.iter().skip(1) {
+                let _ = self.infer_expr(extra, env, None);
+            }
+            let mty = lookup_member_on_type(&mut self.store, recv_ty, prop);
+            if let Some(m) = mty {
+                self.record_expr(callee, m);
+            }
+            let literal_str = match self.store.get(arg_ty).clone() {
+                Ty::StringLiteral(s) => Some(s),
+                _ => self
+                    .store
+                    .as_str_domain(arg_ty)
+                    .and_then(|sd| sd.singleton_str().map(Box::from)),
+            };
+            if let Some(s) = literal_str {
+                match serde_json::from_str::<serde_json::Value>(&s) {
+                    Err(_) => {
+                        self.record_thrown_error_names(&["SyntaxError"]);
+                        if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+                            self.emit(
+                                TypeDiagCode::AlwaysThrows,
+                                expr_id,
+                                "JSON.parse on invalid JSON literal always throws SyntaxError"
+                                    .to_string(),
+                                None,
+                            );
+                        }
+                        self.call_throws.insert(
+                            expr_id,
+                            crate::summary::CallThrowInfo::Always(vec!["SyntaxError".into()]),
+                        );
+                        return Some(TypeStore::NEVER);
+                    }
+                    Ok(_) => {
+                        self.call_throws
+                            .insert(expr_id, crate::summary::CallThrowInfo::Never);
+                        return Some(TypeStore::UNKNOWN);
+                    }
+                }
+            }
+            if let Some(m) = mty
+                && let Ty::Callable(c) = self.store.get(m).clone()
+                && let Some(sig) = c.call_sigs.first()
+            {
+                if !sig.throws.is_empty() {
+                    self.record_declared_sync_throws(expr_id, &sig.throws);
+                }
+                return Some(sig.ret);
+            }
+            if let Some(nom) = self.store.stdlib_nominal_by_name("SyntaxError")
+                && let Some(inst) = self.store.nominal_instance_ty(nom)
+            {
+                self.record_declared_sync_throws(expr_id, &[inst]);
+            }
+            return Some(TypeStore::ANY);
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "Math"
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
         {
@@ -127,6 +192,35 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(callee, mty);
             }
             let first_nd = arg_tys.first().and_then(|&t| self.store.as_num_domain(t));
+            if let Some(nd) = first_nd.as_ref()
+                && !nd.is_bottom()
+                && nd.nan == crate::domain::NanState::Absent
+                && !nd.intervals.is_empty()
+            {
+                let always_nan = match prop {
+                    "sqrt" | "log" | "log10" | "log2" => nd.intervals.iter().all(|iv| {
+                        matches!(iv.hi.val, crate::domain::BoundVal::Finite(bits) if f64::from_bits(bits) < 0.0)
+                    }),
+                    "acos" | "asin" => nd.intervals.iter().all(|iv| {
+                        let lo_gt_1 = matches!(iv.lo.val, crate::domain::BoundVal::Finite(bits) if f64::from_bits(bits) > 1.0);
+                        let hi_lt_neg1 = matches!(iv.hi.val, crate::domain::BoundVal::Finite(bits) if f64::from_bits(bits) < -1.0);
+                        lo_gt_1 || hi_lt_neg1
+                    }),
+                    _ => false,
+                };
+                if always_nan {
+                    self.emit(
+                        TypeDiagCode::NanArithmetic,
+                        expr_id,
+                        format!(
+                            "Math.{prop} on `{}` always produces NaN",
+                            self.store.display(arg_tys[0])
+                        ),
+                        None,
+                    );
+                    return Some(self.store.refined_number(NumDomain::explicit_nan()));
+                }
+            }
             let res_nd = match (prop, first_nd) {
                 ("floor", Some(nd)) => Some(nd.math_floor()),
                 ("ceil", Some(nd)) => Some(nd.math_ceil()),
@@ -332,7 +426,7 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(callee, mty);
             }
             let ret = self.infer_array_hof(
-                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env,
+                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env, contextual,
             );
             return Some(ret);
         }

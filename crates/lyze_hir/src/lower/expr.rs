@@ -345,6 +345,7 @@ impl<'src> Lowerer<'src> {
                     body,
                     expr_body,
                     is_async: arrow.r#async,
+                    is_generator: false,
                     is_arrow: true,
                     is_concise_method: false,
                 })
@@ -370,10 +371,11 @@ impl<'src> Lowerer<'src> {
                 Expr::Await(arg)
             }
             Expression::YieldExpression(yield_expr) => {
-                if let Some(arg) = &yield_expr.argument {
-                    self.visit_expr(arg);
+                let arg = yield_expr.argument.as_ref().map(|a| self.visit_expr(a));
+                Expr::Yield {
+                    arg,
+                    delegate: yield_expr.delegate,
                 }
-                Expr::Other
             }
             Expression::ParenthesizedExpression(paren) => {
                 let inner_id = self.visit_expr(&paren.expression);

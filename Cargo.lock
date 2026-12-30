@@ -962,6 +962,7 @@ dependencies = [
  "lyze_stdlib",
  "rustc-hash",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

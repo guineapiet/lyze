@@ -214,6 +214,7 @@ pub struct FunctionData {
     pub body: Vec<StmtId>,
     pub expr_body: Option<ExprId>,
     pub is_async: bool,
+    pub is_generator: bool,
     pub is_arrow: bool,
     pub is_concise_method: bool,
 }
@@ -357,6 +358,10 @@ pub enum Expr {
         is_inc: bool,
     },
     Await(ExprId),
+    Yield {
+        arg: Option<ExprId>,
+        delegate: bool,
+    },
     Function(FunctionData),
     Class(ClassData),
     JsxElement,

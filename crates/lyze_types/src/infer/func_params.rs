@@ -112,9 +112,12 @@ fn expr_refs_binding(hir: &HirUnit, eid: ExprId, binding: BindingId) -> bool {
                 .is_some_and(|e| expr_refs_binding(hir, e, binding))
                 || stmts_ref_binding(hir, &f.body, binding)
         }
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
-            expr_refs_binding(hir, *object, binding)
+        Expr::Member { object, .. }
+        | Expr::Await(object)
+        | Expr::Yield {
+            arg: Some(object), ..
         }
+        | Expr::Unary { arg: object, .. } => expr_refs_binding(hir, *object, binding),
         Expr::Index { object, index, .. } => {
             expr_refs_binding(hir, *object, binding) || expr_refs_binding(hir, *index, binding)
         }
@@ -232,6 +235,14 @@ fn stmt_always_returns(hir: &HirUnit, sid: StmtId) -> bool {
     }
 }
 
+fn stmt_always_throws(hir: &HirUnit, sid: StmtId) -> bool {
+    match &hir.stmts[sid.0 as usize] {
+        Stmt::Throw(_) => true,
+        Stmt::Block(ss) => ss.iter().any(|&s| stmt_always_throws(hir, s)),
+        _ => false,
+    }
+}
+
 fn stmts_guard_undef(hir: &HirUnit, stmts: &[StmtId], binding: BindingId) -> bool {
     stmts
         .iter()
@@ -246,6 +257,9 @@ fn stmt_guards_undef(hir: &HirUnit, sid: StmtId, binding: BindingId) -> bool {
             consequent,
             alternate,
         } => {
+            if alternate.is_none() && stmt_always_throws(hir, *consequent) {
+                return false;
+            }
             expr_checks_undef(hir, *test, binding)
                 || expr_checks_truthy(hir, *test, binding)
                 || stmt_guards_undef(hir, *consequent, binding)
@@ -357,11 +371,14 @@ fn expr_checks_undef(hir: &HirUnit, eid: ExprId, binding: BindingId) -> bool {
             left,
             right,
         } => {
+            let is_fn_str = |e: ExprId| matches!(&hir.exprs[e.0 as usize], Expr::Str(s) if s.as_ref() == "function");
             ((is_binding_ident(hir, *left, binding) || is_typeof_binding(hir, *left, binding))
                 && is_undefined_expr(hir, *right))
                 || ((is_binding_ident(hir, *right, binding)
                     || is_typeof_binding(hir, *right, binding))
                     && is_undefined_expr(hir, *left))
+                || (is_typeof_binding(hir, *left, binding) && is_fn_str(*right))
+                || (is_typeof_binding(hir, *right, binding) && is_fn_str(*left))
         }
         Expr::Logical { left, right, .. } => {
             expr_checks_undef(hir, *left, binding) || expr_checks_undef(hir, *right, binding)

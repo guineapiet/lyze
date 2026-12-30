@@ -163,7 +163,12 @@ fn collect_expr_deps(hir: &HirUnit, eid: ExprId, deps: &mut FnDeps) {
                 collect_expr_deps(hir, a.expr_id(), deps);
             }
         }
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
+        Expr::Member { object, .. }
+        | Expr::Await(object)
+        | Expr::Yield {
+            arg: Some(object), ..
+        }
+        | Expr::Unary { arg: object, .. } => {
             collect_expr_deps(hir, *object, deps);
         }
         Expr::Index { object, index, .. } => {
@@ -449,7 +454,12 @@ fn collect_method_expr_deps(hir: &HirUnit, eid: ExprId, deps: &mut MethodDeps) {
                 collect_method_expr_deps(hir, a.expr_id(), deps);
             }
         }
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
+        Expr::Member { object, .. }
+        | Expr::Await(object)
+        | Expr::Yield {
+            arg: Some(object), ..
+        }
+        | Expr::Unary { arg: object, .. } => {
             collect_method_expr_deps(hir, *object, deps);
         }
         Expr::Index { object, index, .. } => {

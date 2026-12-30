@@ -32,6 +32,10 @@ const KNOWN_RULES: &[(&str, &str)] = &[
     ("js-syntax", "JavaScript syntax error"),
     ("may-throw", "Call may throw an exception"),
     (
+        "misused-promise",
+        "Promise used in boolean condition is always truthy",
+    ),
+    (
         "missing-super",
         "Derived class constructor must call super()",
     ),

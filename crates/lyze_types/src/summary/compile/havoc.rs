@@ -124,7 +124,10 @@ impl<'a> SummaryCompiler<'a> {
                 }
                 self.havoc_written_in_expr(value);
             }
-            Expr::Unary { arg, .. } | Expr::Await(arg) | Expr::Member { object: arg, .. } => {
+            Expr::Unary { arg, .. }
+            | Expr::Await(arg)
+            | Expr::Yield { arg: Some(arg), .. }
+            | Expr::Member { object: arg, .. } => {
                 self.havoc_written_in_expr(arg);
             }
             Expr::Binary { left, right, .. }

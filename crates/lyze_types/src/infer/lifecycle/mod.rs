@@ -608,6 +608,14 @@ impl<'a> InferCtx<'a> {
             } else {
                 exp
             }
+        } else if let Some(expr_body) = func.expr_body
+            && let Some(lit_ret) = self.syntactic_arrow_expr_ret(expr_body)
+        {
+            if func.is_async {
+                self.store.promise(lit_ret)
+            } else {
+                lit_ret
+            }
         } else if let Some(cs) = contextual_sig {
             cs.ret
         } else if func.is_async {
@@ -629,5 +637,22 @@ impl<'a> InferCtx<'a> {
         };
         let ty = self.store.function(sig.clone());
         (ty, sig)
+    }
+
+    fn syntactic_arrow_expr_ret(&mut self, eid: lyze_hir::ExprId) -> Option<TypeId> {
+        match &self.hir.exprs[eid.0 as usize] {
+            &lyze_hir::Expr::Number(bits) => Some(self.store.number_lit(bits)),
+            lyze_hir::Expr::Str(s) => Some(self.store.string_lit(s.clone())),
+            &lyze_hir::Expr::Bool(b) => Some(self.store.bool_lit(b)),
+            lyze_hir::Expr::Null => Some(TypeStore::NULL),
+            lyze_hir::Expr::Undefined => Some(TypeStore::UNDEFINED),
+            &lyze_hir::Expr::BigInt(Some(v)) => Some(
+                self.store
+                    .refined_bigint(crate::domain::BigIntDomain::singleton(v)),
+            ),
+            lyze_hir::Expr::BigInt(None) => Some(TypeStore::BIGINT),
+            lyze_hir::Expr::Template { .. } => Some(TypeStore::STRING),
+            _ => None,
+        }
     }
 }

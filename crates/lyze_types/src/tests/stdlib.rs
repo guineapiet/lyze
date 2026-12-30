@@ -214,7 +214,7 @@ fn promise_rejections_and_builtin_sync_throws() {
     );
 
     let (_, res_sync_bad) = infer_js(
-        "const data = JSON.parse('{}');\nconst dec = atob('YQ==');\nconst u = new URL('https://example.com');\nconst c = structuredClone({ a: 1 });\nconst d = decodeURI('%20');\nlocalStorage.setItem('k', 'v');\nconsole.log(data, dec, u, c, d);\n",
+        "function parseRaw(raw) { return JSON.parse(raw); }\nconst data = parseRaw('{}');\nconst dec = atob('YQ==');\nconst u = new URL('https://example.com');\nconst c = structuredClone({ a: 1 });\nconst d = decodeURI('%20');\nlocalStorage.setItem('k', 'v');\nconsole.log(data, dec, u, c, d);\n",
         InferOptions::default(),
     );
     assert_eq!(res_sync_bad.diagnostics.len(), 6);
@@ -244,7 +244,7 @@ fn promise_rejections_and_builtin_sync_throws() {
     );
 
     let (hir_json_try, res_json_try) = infer_js(
-        "try {\n  JSON.parse('{}');\n} catch (e) {\n  const err = e;\n}\n",
+        "function parseRaw(raw) {\n  try {\n    JSON.parse(raw);\n  } catch (e) {\n    const err = e;\n  }\n}\n",
         InferOptions::default(),
     );
     assert!(res_json_try.diagnostics.is_empty());

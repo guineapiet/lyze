@@ -5,6 +5,8 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
+mod seed;
+
 impl<'a> InferCtx<'a> {
     pub(super) fn closure_env(&mut self, env: &FlowEnv) -> FlowEnv {
         let mut captured = env.clone();
@@ -259,26 +261,31 @@ impl<'a> InferCtx<'a> {
         {
             rest_param = Some(self.unannotated_param_ty());
         }
-        if !self.options.strict && jsdoc.is_some() {
-            for i in (0..params.len()).rev() {
-                if params[i].optional {
-                    continue;
-                }
-                let (binding, doc_expr) = param_doc_exprs[i];
-                let nullable_doc = doc_expr.is_some_and(super::func_params::is_optional_jsdoc_type);
-                let unused = binding
-                    .is_some_and(|b| super::func_params::param_is_unused_in_fn(self.hir, func, b));
-                let undef_guarded = binding.is_some_and(|b| {
-                    super::func_params::param_undef_guarded_in_fn(self.hir, func, b)
-                });
-                let cond_used = binding.is_some_and(|b| {
+        for i in (0..params.len()).rev() {
+            if params[i].optional {
+                continue;
+            }
+            let (binding, doc_expr) = param_doc_exprs[i];
+            let nullable_doc = doc_expr.is_some_and(super::func_params::is_optional_jsdoc_type);
+            let unused = binding
+                .is_some_and(|b| super::func_params::param_is_unused_in_fn(self.hir, func, b));
+            let undef_guarded = binding
+                .is_some_and(|b| super::func_params::param_undef_guarded_in_fn(self.hir, func, b));
+            let cond_used = !self.options.strict
+                && binding.is_some_and(|b| {
                     super::func_params::param_is_conditionally_used_in_body(self.hir, &func.body, b)
                 });
-                if nullable_doc || unused || undef_guarded || cond_used {
-                    params[i].optional = true;
-                } else {
-                    break;
-                }
+            let can_opt = if self.options.strict {
+                nullable_doc || (doc_expr.is_none() && undef_guarded)
+            } else if jsdoc.is_some() {
+                nullable_doc || unused || undef_guarded || cond_used
+            } else {
+                undef_guarded
+            };
+            if can_opt {
+                params[i].optional = true;
+            } else {
+                break;
             }
         }
 
@@ -306,7 +313,22 @@ impl<'a> InferCtx<'a> {
             outer_expected_ret.map(|exp| self.store.awaited(exp))
         } else {
             outer_expected_ret
-        };
+        }
+        .or_else(|| {
+            if !func.is_arrow {
+                return None;
+            }
+            let r = contextual_sig?.ret;
+            let is_concrete = !matches!(
+                self.store.get(r),
+                Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Void
+            ) && !self.store.contains_type_param(r);
+            is_concrete.then_some(if func.is_async {
+                self.store.awaited(r)
+            } else {
+                r
+            })
+        });
 
         if self.options.interface_only {
             let (throws, rejects) = if func.is_async {
@@ -384,6 +406,34 @@ impl<'a> InferCtx<'a> {
             });
         }
 
+        let expected_yield = if func.is_generator {
+            jsdoc
+                .and_then(|j| j.returns.as_ref())
+                .and_then(|ret_expr| match ret_expr {
+                    lyze_hir::TypeExpr::Named { name, args }
+                        if matches!(
+                            name.as_ref(),
+                            "Generator"
+                                | "AsyncGenerator"
+                                | "Iterable"
+                                | "IterableIterator"
+                                | "AsyncIterable"
+                                | "AsyncIterableIterator"
+                        ) =>
+                    {
+                        args.first().map(|t| self.eval_type(t))
+                    }
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        let prev_generator = self.in_generator_fn;
+        self.in_generator_fn = func.is_generator;
+        if func.is_generator {
+            self.yield_expected_stack.push(expected_yield);
+            self.yielded_stack.push(Vec::new());
+        }
         let prev_entrypoint = self.in_entrypoint_callback;
         self.in_entrypoint_callback = is_entrypoint;
         let prev_async = self.in_async_fn;
@@ -478,6 +528,13 @@ impl<'a> InferCtx<'a> {
         }
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
+        let yielded = if func.is_generator {
+            self.yield_expected_stack.pop();
+            self.yielded_stack.pop().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.in_generator_fn = prev_generator;
         self.in_try_catch_depth = prev_try_depth;
         self.in_async_fn = prev_async;
         self.in_entrypoint_callback = prev_entrypoint;
@@ -623,7 +680,73 @@ impl<'a> InferCtx<'a> {
                 .collect();
             self.store.union(widened)
         };
-        let ret = if func.is_async {
+        let ret = if func.is_generator && body_expected_ret.is_none() {
+            let yield_elem = if yielded.is_empty() {
+                TypeStore::NEVER
+            } else {
+                let widened: Vec<TypeId> = yielded
+                    .into_iter()
+                    .map(|y| self.store.widen_union_literals(y))
+                    .collect();
+                self.store.union(widened)
+            };
+            let next_ret = if func.is_async {
+                let iter_res = self.store.open_object(
+                    vec![
+                        crate::ty::PropTy {
+                            name: "value".into(),
+                            ty: yield_elem,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                        crate::ty::PropTy {
+                            name: "done".into(),
+                            ty: TypeStore::BOOLEAN,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                    ],
+                    None,
+                    None,
+                );
+                self.store.promise(iter_res)
+            } else {
+                self.store.open_object(
+                    vec![
+                        crate::ty::PropTy {
+                            name: "value".into(),
+                            ty: yield_elem,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                        crate::ty::PropTy {
+                            name: "done".into(),
+                            ty: TypeStore::BOOLEAN,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                    ],
+                    None,
+                    None,
+                )
+            };
+            let next_fn = self.store.function(FnSig::simple(vec![], None, next_ret));
+            self.store.open_object(
+                vec![crate::ty::PropTy {
+                    name: "next".into(),
+                    ty: next_fn,
+                    optional: false,
+                    readonly: false,
+                    visibility: crate::ty::PropVisibility::Public,
+                }],
+                None,
+                None,
+            )
+        } else if func.is_async && !func.is_generator {
             let inner = self.store.awaited(raw_ret);
             self.store.promise(inner)
         } else {
@@ -675,122 +798,5 @@ impl<'a> InferCtx<'a> {
             returns_this,
             type_predicate,
         })
-    }
-
-    fn fn_calls_self(&self, func: &FunctionData, fn_b: lyze_hir::BindingId) -> bool {
-        let d = super::lifecycle::deps::collect_fn_deps(self.hir, func);
-        d.calls.contains(&fn_b)
-    }
-
-    fn syntactic_recursive_return_ty(&mut self, stmts: &[lyze_hir::StmtId]) -> Option<TypeId> {
-        let mut shapes = Vec::new();
-        self.collect_syntactic_return_shapes(stmts, &mut shapes);
-        if shapes.is_empty() {
-            None
-        } else {
-            Some(self.store.union(shapes))
-        }
-    }
-
-    fn collect_syntactic_return_shapes(
-        &mut self,
-        stmts: &[lyze_hir::StmtId],
-        out: &mut Vec<TypeId>,
-    ) {
-        for &sid in stmts {
-            match self.hir.stmts[sid.0 as usize].clone() {
-                lyze_hir::Stmt::Return(Some(eid)) => {
-                    if let lyze_hir::Expr::Object(props) = self.hir.exprs[eid.0 as usize].clone() {
-                        let mut out_props = Vec::new();
-                        for p in props {
-                            if let lyze_hir::ObjectProp::Prop { key, value } = p {
-                                let pty = self.syntactic_expr_seed(value);
-                                out_props.push(crate::ty::PropTy {
-                                    name: key,
-                                    ty: pty,
-                                    optional: false,
-                                    readonly: false,
-                                    visibility: crate::ty::PropVisibility::Public,
-                                });
-                            }
-                        }
-                        if !out_props.is_empty() {
-                            let shape = if self.options.strict {
-                                self.store.object_full(out_props, None, None)
-                            } else {
-                                self.store.open_object(out_props, None, None)
-                            };
-                            out.push(shape);
-                        }
-                    }
-                }
-                lyze_hir::Stmt::Block(inner) => self.collect_syntactic_return_shapes(&inner, out),
-                lyze_hir::Stmt::If {
-                    consequent,
-                    alternate,
-                    ..
-                } => {
-                    self.collect_syntactic_return_shapes(&[consequent], out);
-                    if let Some(alt) = alternate {
-                        self.collect_syntactic_return_shapes(&[alt], out);
-                    }
-                }
-                lyze_hir::Stmt::While { body, .. }
-                | lyze_hir::Stmt::DoWhile { body, .. }
-                | lyze_hir::Stmt::For { body, .. }
-                | lyze_hir::Stmt::ForIn { body, .. }
-                | lyze_hir::Stmt::ForOf { body, .. }
-                | lyze_hir::Stmt::Labeled { body, .. } => {
-                    self.collect_syntactic_return_shapes(&[body], out);
-                }
-                lyze_hir::Stmt::Switch { cases, .. } => {
-                    for c in cases {
-                        self.collect_syntactic_return_shapes(&c.stmts, out);
-                    }
-                }
-                lyze_hir::Stmt::Try {
-                    block,
-                    catch_body,
-                    finally_body,
-                    ..
-                } => {
-                    self.collect_syntactic_return_shapes(&block, out);
-                    if let Some(cb) = catch_body {
-                        self.collect_syntactic_return_shapes(&cb, out);
-                    }
-                    if let Some(fb) = finally_body {
-                        self.collect_syntactic_return_shapes(&fb, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn syntactic_expr_seed(&mut self, eid: lyze_hir::ExprId) -> TypeId {
-        match &self.hir.exprs[eid.0 as usize] {
-            lyze_hir::Expr::Number(_) => TypeStore::NUMBER,
-            lyze_hir::Expr::Str(_) => TypeStore::STRING,
-            lyze_hir::Expr::Bool(_) => TypeStore::BOOLEAN,
-            lyze_hir::Expr::Null => TypeStore::NULL,
-            lyze_hir::Expr::Undefined => TypeStore::UNDEFINED,
-            lyze_hir::Expr::Array(_) => self.store.array(TypeStore::DYNAMIC_UNRESOLVED),
-            lyze_hir::Expr::Binary {
-                op:
-                    lyze_hir::BinaryOp::Sub
-                    | lyze_hir::BinaryOp::Mul
-                    | lyze_hir::BinaryOp::Div
-                    | lyze_hir::BinaryOp::Mod
-                    | lyze_hir::BinaryOp::Pow
-                    | lyze_hir::BinaryOp::BitAnd
-                    | lyze_hir::BinaryOp::BitOr
-                    | lyze_hir::BinaryOp::BitXor
-                    | lyze_hir::BinaryOp::Shl
-                    | lyze_hir::BinaryOp::Shr
-                    | lyze_hir::BinaryOp::Ushr,
-                ..
-            } => TypeStore::NUMBER,
-            _ => TypeStore::DYNAMIC_UNRESOLVED,
-        }
     }
 }

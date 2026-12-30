@@ -46,6 +46,8 @@ impl<'a> InferCtx<'a> {
             .params
             .len()
             .max(ctor_jsdoc.map_or(0, |j| j.params.len()));
+        let mut param_doc_exprs: Vec<(Option<lyze_hir::BindingId>, Option<&lyze_hir::TypeExpr>)> =
+            Vec::new();
         for i in 0..param_count {
             let (param_name, doc_param, binding, pattern, ast_rest, ast_default) =
                 if let Some(p) = ctor.params.get(i) {
@@ -135,6 +137,39 @@ impl<'a> InferCtx<'a> {
                     ty: param_ty,
                     optional: is_optional,
                 });
+                param_doc_exprs.push((binding, doc_param.and_then(|dp| dp.ty.as_ref())));
+            }
+        }
+        for i in (0..ctor_params.len()).rev() {
+            if ctor_params[i].optional {
+                continue;
+            }
+            let (binding, doc_expr) = param_doc_exprs[i];
+            let nullable_doc =
+                doc_expr.is_some_and(super::super::func_params::is_optional_jsdoc_type);
+            let unused = binding.is_some_and(|b| {
+                super::super::func_params::param_is_unused_in_fn(self.hir, ctor, b)
+            });
+            let undef_guarded = binding.is_some_and(|b| {
+                super::super::func_params::param_undef_guarded_in_fn(self.hir, ctor, b)
+            });
+            let cond_used = !self.options.strict
+                && binding.is_some_and(|b| {
+                    super::super::func_params::param_is_conditionally_used_in_body(
+                        self.hir, &ctor.body, b,
+                    )
+                });
+            let can_opt = if self.options.strict {
+                nullable_doc || (doc_expr.is_none() && undef_guarded)
+            } else if ctor_jsdoc.is_some() {
+                nullable_doc || unused || undef_guarded || cond_used
+            } else {
+                undef_guarded
+            };
+            if can_opt {
+                ctor_params[i].optional = true;
+            } else {
+                break;
             }
         }
         let ctor_throws: Vec<TypeId> = ctor_jsdoc
@@ -218,6 +253,24 @@ impl<'a> InferCtx<'a> {
                     && call_prop.as_ref() == "bind"
                 {
                     bound_own_methods.insert(prop.clone());
+                }
+                if ann_ty.is_none() && annotated_fields.contains(&prop) {
+                    if let Some(existing) = instance_props.get_mut(&prop) {
+                        existing.optional = false;
+                    }
+                    if !self.options.interface_only {
+                        let updated_inst = build_object_from_entries(
+                            &mut self.store,
+                            instance_props,
+                            Some(nom),
+                            true,
+                        );
+                        if let Some(slot) = self.this_stack.last_mut() {
+                            *slot = updated_inst;
+                        }
+                        self.store.set_nominal_instance_ty(nom, updated_inst);
+                    }
+                    continue;
                 }
                 if ann_ty.is_none()
                     && !annotated_fields.contains(&prop)
