@@ -1,0 +1,469 @@
+use std::collections::{BTreeMap, HashMap};
+
+use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
+
+use super::{DynamicReason, FnSig, NominalId, ObjectTy, PropTy, Ty, TypeId};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeStore {
+    types: Vec<Ty>,
+    intern_map: HashMap<Ty, TypeId>,
+    nominal_names: Vec<Box<str>>,
+    nominal_parents: Vec<Option<NominalId>>,
+    nominal_by_name: HashMap<Box<str>, NominalId>,
+    nominal_instance_tys: Vec<Option<TypeId>>,
+}
+
+impl Default for TypeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeStore {
+    pub const NUMBER: TypeId = TypeId(0);
+    pub const STRING: TypeId = TypeId(1);
+    pub const BOOLEAN: TypeId = TypeId(2);
+    pub const BIGINT: TypeId = TypeId(3);
+    pub const SYMBOL: TypeId = TypeId(4);
+    pub const NULL: TypeId = TypeId(5);
+    pub const UNDEFINED: TypeId = TypeId(6);
+    pub const VOID: TypeId = TypeId(7);
+    pub const NEVER: TypeId = TypeId(8);
+    pub const UNKNOWN: TypeId = TypeId(9);
+    pub const ANY: TypeId = TypeId(10);
+    pub const ERROR: TypeId = TypeId(11);
+    pub const DYNAMIC_PARAM: TypeId = TypeId(12);
+    pub const DYNAMIC_DTS: TypeId = TypeId(13);
+    pub const DYNAMIC_EXTERNAL_URL: TypeId = TypeId(14);
+
+    pub fn new() -> Self {
+        let mut store = Self {
+            types: Vec::with_capacity(64),
+            intern_map: HashMap::with_capacity(64),
+            nominal_names: Vec::new(),
+            nominal_parents: Vec::new(),
+            nominal_by_name: HashMap::new(),
+            nominal_instance_tys: Vec::new(),
+        };
+        let pre = [
+            Ty::Number,
+            Ty::String,
+            Ty::Boolean,
+            Ty::BigInt,
+            Ty::Symbol,
+            Ty::Null,
+            Ty::Undefined,
+            Ty::Void,
+            Ty::Never,
+            Ty::Unknown,
+            Ty::Any,
+            Ty::Error,
+            Ty::Dynamic(DynamicReason::UnannotatedParam),
+            Ty::Dynamic(DynamicReason::UnsupportedDts),
+            Ty::Dynamic(DynamicReason::ExternalUrl),
+        ];
+        for (i, ty) in pre.into_iter().enumerate() {
+            let id = store.intern(ty);
+            debug_assert_eq!(id.0 as usize, i);
+        }
+        store
+    }
+
+    pub fn intern(&mut self, ty: Ty) -> TypeId {
+        if let Some(&id) = self.intern_map.get(&ty) {
+            return id;
+        }
+        let id = TypeId(self.types.len() as u32);
+        self.intern_map.insert(ty.clone(), id);
+        self.types.push(ty);
+        id
+    }
+
+    #[inline]
+    pub fn get(&self, id: TypeId) -> &Ty {
+        &self.types[id.0 as usize]
+    }
+
+    pub fn new_nominal(
+        &mut self,
+        name: impl Into<Box<str>>,
+        parent: Option<NominalId>,
+    ) -> NominalId {
+        let name: Box<str> = name.into();
+        let id = NominalId(self.nominal_names.len() as u32);
+        self.nominal_by_name.insert(name.clone(), id);
+        self.nominal_names.push(name);
+        self.nominal_parents.push(parent);
+        self.nominal_instance_tys.push(None);
+        id
+    }
+
+    pub fn nominal_by_name(&self, name: &str) -> Option<NominalId> {
+        self.nominal_by_name.get(name).copied()
+    }
+
+    pub fn nominal_name(&self, id: NominalId) -> &str {
+        &self.nominal_names[id.0 as usize]
+    }
+
+    pub fn nominal_parent(&self, id: NominalId) -> Option<NominalId> {
+        self.nominal_parents[id.0 as usize]
+    }
+
+    pub fn set_nominal_instance_ty(&mut self, id: NominalId, ty: TypeId) {
+        self.nominal_instance_tys[id.0 as usize] = Some(ty);
+    }
+
+    pub fn nominal_instance_ty(&self, id: NominalId) -> Option<TypeId> {
+        self.nominal_instance_tys[id.0 as usize]
+    }
+
+    pub fn is_nominal_subtype(&self, sub: NominalId, sup: NominalId) -> bool {
+        let mut cur = Some(sub);
+        let mut steps = 0usize;
+        while let Some(id) = cur {
+            if id == sup {
+                return true;
+            }
+            cur = self.nominal_parents[id.0 as usize];
+            steps += 1;
+            if steps > self.nominal_parents.len() {
+                break;
+            }
+        }
+        false
+    }
+
+    pub fn object(&mut self, properties: Vec<PropTy>) -> TypeId {
+        self.object_full(properties, None, None)
+    }
+
+    pub fn object_full(
+        &mut self,
+        properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+    ) -> TypeId {
+        self.object_with_ctor(properties, index_signature, nominal, None)
+    }
+
+    pub fn object_with_ctor(
+        &mut self,
+        properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+        ctor_sig: Option<Box<FnSig>>,
+    ) -> TypeId {
+        self.object_with_ctor_and_init(properties, index_signature, nominal, ctor_sig, Vec::new())
+    }
+
+    pub fn object_with_ctor_and_init(
+        &mut self,
+        mut properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+        ctor_sig: Option<Box<FnSig>>,
+        init_fields: Vec<(Box<str>, TypeId)>,
+    ) -> TypeId {
+        properties.sort_by(|a, b| a.name.cmp(&b.name));
+        properties.dedup_by(|a, b| a.name == b.name);
+        self.intern(Ty::Object(ObjectTy {
+            properties,
+            index_signature,
+            nominal,
+            ctor_sig,
+            init_fields,
+        }))
+    }
+
+    pub fn set_object_init_fields(
+        &mut self,
+        obj_id: TypeId,
+        init_fields: Vec<(Box<str>, TypeId)>,
+    ) -> TypeId {
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            obj.init_fields = init_fields;
+            self.intern(Ty::Object(obj))
+        } else {
+            obj_id
+        }
+    }
+
+    pub fn array(&mut self, elem: TypeId) -> TypeId {
+        self.intern(Ty::Array(elem))
+    }
+
+    pub fn promise(&mut self, inner: TypeId) -> TypeId {
+        self.intern(Ty::Promise(inner))
+    }
+
+    pub fn string_lit(&mut self, s: impl Into<Box<str>>) -> TypeId {
+        self.intern(Ty::StringLiteral(s.into()))
+    }
+
+    pub fn number_lit(&mut self, bits: u64) -> TypeId {
+        let f = f64::from_bits(bits);
+        let norm = if f == 0.0 { 0.0f64.to_bits() } else { bits };
+        self.intern(Ty::NumberLiteral(norm))
+    }
+
+    pub fn bool_lit(&mut self, b: bool) -> TypeId {
+        self.intern(Ty::BoolLiteral(b))
+    }
+
+    pub fn refined_number(&mut self, mut d: NumDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if let Some(bits) = d.singleton_f64() {
+            return self.number_lit(bits);
+        }
+        if d.is_top() {
+            return Self::NUMBER;
+        }
+        self.intern(Ty::RefinedNumber(d))
+    }
+
+    pub fn refined_string(&mut self, mut d: StrDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if let Some(s) = d.singleton_str() {
+            let owned: Box<str> = s.into();
+            return self.string_lit(owned);
+        }
+        if d.is_top() {
+            return Self::STRING;
+        }
+        self.intern(Ty::RefinedString(d))
+    }
+
+    pub fn refined_bigint(&mut self, mut d: BigIntDomain) -> TypeId {
+        d.normalize();
+        if d.is_bottom() {
+            return Self::NEVER;
+        }
+        if d.is_top() {
+            return Self::BIGINT;
+        }
+        self.intern(Ty::RefinedBigInt(d))
+    }
+
+    pub fn refined_symbol(&mut self, d: SymbolDomain) -> TypeId {
+        if d.is_top() {
+            return Self::SYMBOL;
+        }
+        self.intern(Ty::RefinedSymbol(d))
+    }
+
+    pub fn as_num_domain(&self, id: TypeId) -> Option<NumDomain> {
+        match self.get(id) {
+            Ty::Number => Some(NumDomain::top()),
+            Ty::NumberLiteral(bits) => Some(NumDomain::singleton(f64::from_bits(*bits))),
+            Ty::RefinedNumber(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn as_str_domain(&self, id: TypeId) -> Option<StrDomain> {
+        match self.get(id) {
+            Ty::String => Some(StrDomain::top()),
+            Ty::StringLiteral(s) => Some(StrDomain::from_literal(s)),
+            Ty::RefinedString(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn as_bigint_domain(&self, id: TypeId) -> Option<BigIntDomain> {
+        match self.get(id) {
+            Ty::BigInt => Some(BigIntDomain::top()),
+            Ty::RefinedBigInt(d) => Some(d.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn union(&mut self, items: impl IntoIterator<Item = TypeId>) -> TypeId {
+        let mut flat = Vec::new();
+        for item in items {
+            self.push_union_member(item, &mut flat);
+        }
+
+        if flat.is_empty() {
+            return Self::NEVER;
+        }
+        if flat.contains(&Self::ANY) {
+            return Self::ANY;
+        }
+        if flat.contains(&Self::UNKNOWN) {
+            return Self::UNKNOWN;
+        }
+        if flat.contains(&Self::ERROR) {
+            return Self::ERROR;
+        }
+
+        let has_number = flat.contains(&Self::NUMBER);
+        let has_string = flat.contains(&Self::STRING);
+        let has_bigint = flat.contains(&Self::BIGINT);
+        let has_symbol = flat.contains(&Self::SYMBOL);
+        let has_boolean = flat.contains(&Self::BOOLEAN);
+        let has_refined_num = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::RefinedNumber(_)));
+        let has_refined_str = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::RefinedString(_)));
+        let bigint_refined_count = flat
+            .iter()
+            .filter(|&&t| matches!(self.get(t), Ty::RefinedBigInt(_)))
+            .count();
+        let has_true = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::BoolLiteral(true)));
+        let has_false = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::BoolLiteral(false)));
+        let merge_bools = has_boolean || (has_true && has_false);
+
+        let mut merged_num: Option<NumDomain> = None;
+        let mut merged_str: Option<StrDomain> = None;
+        let mut merged_bigint: Option<BigIntDomain> = None;
+
+        let mut reduced = Vec::with_capacity(flat.len());
+        for id in flat {
+            match self.get(id).clone() {
+                Ty::Never => continue,
+                Ty::NumberLiteral(_) | Ty::RefinedNumber(_) if has_number => continue,
+                Ty::NumberLiteral(bits) if has_refined_num => {
+                    let nd = NumDomain::singleton(f64::from_bits(bits));
+                    merged_num = Some(match merged_num {
+                        Some(acc) => acc.union(&nd),
+                        None => nd,
+                    });
+                    continue;
+                }
+                Ty::RefinedNumber(nd) if has_refined_num => {
+                    merged_num = Some(match merged_num {
+                        Some(acc) => acc.union(&nd),
+                        None => nd,
+                    });
+                    continue;
+                }
+                Ty::StringLiteral(_) | Ty::RefinedString(_) if has_string => continue,
+                Ty::StringLiteral(s) if has_refined_str => {
+                    let sd = StrDomain::from_literal(&s);
+                    merged_str = Some(match merged_str {
+                        Some(acc) => acc.union(&sd),
+                        None => sd,
+                    });
+                    continue;
+                }
+                Ty::RefinedString(sd) if has_refined_str => {
+                    merged_str = Some(match merged_str {
+                        Some(acc) => acc.union(&sd),
+                        None => sd,
+                    });
+                    continue;
+                }
+                Ty::RefinedBigInt(_) if has_bigint => continue,
+                Ty::RefinedBigInt(bd) if bigint_refined_count >= 2 => {
+                    merged_bigint = Some(match merged_bigint {
+                        Some(acc) => acc.union(&bd),
+                        None => bd,
+                    });
+                    continue;
+                }
+                Ty::RefinedSymbol(_) if has_symbol => continue,
+                Ty::BoolLiteral(_) if merge_bools => continue,
+                _ => {
+                    if !reduced.contains(&id) {
+                        reduced.push(id);
+                    }
+                }
+            }
+        }
+        if let Some(nd) = merged_num {
+            let id = self.refined_number(nd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
+            }
+        }
+        if let Some(sd) = merged_str {
+            let id = self.refined_string(sd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
+            }
+        }
+        if let Some(bd) = merged_bigint {
+            let id = self.refined_bigint(bd);
+            if id != Self::NEVER && !reduced.contains(&id) {
+                reduced.push(id);
+            }
+        }
+        if merge_bools && !has_boolean {
+            reduced.push(Self::BOOLEAN);
+        }
+
+        reduced.sort();
+        reduced.dedup();
+
+        match reduced.len() {
+            0 => Self::NEVER,
+            1 => reduced[0],
+            _ => self.intern(Ty::Union(reduced)),
+        }
+    }
+
+    fn push_union_member(&self, id: TypeId, out: &mut Vec<TypeId>) {
+        match self.get(id) {
+            Ty::Never => {}
+            Ty::Union(members) => {
+                for &m in members {
+                    self.push_union_member(m, out);
+                }
+            }
+            _ => out.push(id),
+        }
+    }
+
+    pub fn merge_object_prop(&mut self, obj_id: TypeId, name: &str, prop_ty: TypeId) -> TypeId {
+        let widened = self.widen_union_literals(prop_ty);
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            if let Some(existing) = obj.properties.iter_mut().find(|p| &*p.name == name) {
+                let old_ty = existing.ty;
+                existing.ty = self.union([old_ty, widened]);
+                existing.optional = false;
+            } else {
+                obj.properties.push(PropTy {
+                    name: name.into(),
+                    ty: widened,
+                    optional: false,
+                    readonly: false,
+                });
+                obj.properties.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            self.intern(Ty::Object(obj))
+        } else {
+            obj_id
+        }
+    }
+
+    pub fn build_object_from_map(
+        &mut self,
+        map: BTreeMap<Box<str>, (TypeId, bool)>,
+        nominal: Option<NominalId>,
+    ) -> TypeId {
+        let properties = map
+            .into_iter()
+            .map(|(name, (ty, optional))| PropTy {
+                name,
+                ty,
+                optional,
+                readonly: false,
+            })
+            .collect();
+        self.object_full(properties, None, nominal)
+    }
+}

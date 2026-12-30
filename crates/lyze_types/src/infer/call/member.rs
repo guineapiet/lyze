@@ -1,0 +1,179 @@
+use lyze_hir::{Expr, ExprId};
+
+use crate::builtins::lookup_member_on_type;
+use crate::ty::{Ty, TypeId, TypeStore};
+
+use crate::infer::narrow::NarrowTarget;
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
+
+impl<'a> InferCtx<'a> {
+    pub(in crate::infer) fn infer_member(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(object)
+            && let Some(narrowed) = env.get_member(b, prop)
+        {
+            let _ = self.infer_expr(object, env, None);
+            return narrowed;
+        }
+
+        let obj_ty = self.infer_expr(object, env, None);
+        self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
+    }
+
+    pub(in crate::infer) fn infer_member_with_obj(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        obj_ty: TypeId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if self.store.is_gradual(obj_ty) {
+            return self.record_expr(expr_id, obj_ty);
+        }
+        if matches!(self.store.get(obj_ty), Ty::Unknown) && !self.options.strict {
+            return self.record_expr(expr_id, TypeStore::UNKNOWN);
+        }
+
+        if optional {
+            if self.store.is_nullable(obj_ty) {
+                let non_null = self.store.remove_nullish(obj_ty);
+                if matches!(self.store.get(non_null), Ty::Never) {
+                    return self.record_expr(expr_id, TypeStore::UNDEFINED);
+                }
+                let inner = self.lookup_member_union(expr_id, non_null, prop, true);
+                let ty = self.store.union([inner, TypeStore::UNDEFINED]);
+                return self.record_expr(expr_id, ty);
+            }
+            let ty = self.lookup_member_union(expr_id, obj_ty, prop, true);
+            return self.record_expr(expr_id, ty);
+        }
+
+        if self.is_strict_nullish_deref(obj_ty) {
+            self.emit(
+                TypeDiagCode::NullableAccess,
+                object,
+                format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                Some("Narrow with a null check or use optional chaining `?.`".to_string()),
+            );
+            let non_null = self.store.remove_nullish(obj_ty);
+            if matches!(self.store.get(non_null), Ty::Never) {
+                return self.record_expr(expr_id, TypeStore::ERROR);
+            }
+            let ty = self.lookup_member_union(expr_id, non_null, prop, false);
+            return self.record_expr(expr_id, ty);
+        }
+
+        let _ = env;
+        let ty = self.lookup_member_union(expr_id, obj_ty, prop, false);
+        self.record_expr(expr_id, ty)
+    }
+
+    pub(in crate::infer) fn is_strict_nullish_deref(&self, ty: TypeId) -> bool {
+        if !self.store.is_nullable(ty) {
+            return false;
+        }
+        match self.store.get(ty) {
+            Ty::Null | Ty::Undefined => true,
+            Ty::Union(members) => members
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Null | Ty::Undefined)),
+            _ => false,
+        }
+    }
+
+    fn lookup_member_union(
+        &mut self,
+        expr_id: ExprId,
+        ty: TypeId,
+        prop: &str,
+        suppress_missing: bool,
+    ) -> TypeId {
+        if let Ty::Union(members) = self.store.get(ty).clone() {
+            let mut results = Vec::new();
+            let mut any_missing = false;
+            for m in members {
+                if let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) {
+                    results.push(pt);
+                } else {
+                    any_missing = true;
+                }
+            }
+            if !results.is_empty() {
+                if any_missing && !suppress_missing && self.options.strict {
+                    self.emit(
+                        TypeDiagCode::PropertyNotFound,
+                        expr_id,
+                        format!(
+                            "Property `{prop}` does not exist on all members of `{}`",
+                            self.store.display(ty)
+                        ),
+                        None,
+                    );
+                }
+                return self.store.union(results);
+            }
+        }
+
+        if let Some(pt) = lookup_member_on_type(&mut self.store, ty, prop) {
+            pt
+        } else {
+            if !suppress_missing && !matches!(self.store.get(ty), Ty::Never | Ty::Error) {
+                self.emit(
+                    TypeDiagCode::PropertyNotFound,
+                    expr_id,
+                    format!(
+                        "Property `{prop}` does not exist on type `{}`",
+                        self.store.display(ty)
+                    ),
+                    None,
+                );
+            }
+            TypeStore::UNKNOWN
+        }
+    }
+
+    pub(in crate::infer) fn infer_index_access(
+        &mut self,
+        obj_ty: TypeId,
+        idx_ty: TypeId,
+        idx_expr: ExprId,
+    ) -> TypeId {
+        match self.store.get(obj_ty).clone() {
+            Ty::Array(elem) => {
+                if self.options.strict {
+                    self.store.union([elem, TypeStore::UNDEFINED])
+                } else {
+                    elem
+                }
+            }
+            Ty::Tuple(items) => {
+                if let Expr::Number(bits) = self.hir.exprs[idx_expr.0 as usize] {
+                    let i = f64::from_bits(bits);
+                    if i >= 0.0 && i.fract() == 0.0 && (i as usize) < items.len() {
+                        return items[i as usize];
+                    }
+                }
+                self.store.union(items)
+            }
+            Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
+            Ty::Object(obj) => {
+                if let Ty::StringLiteral(key) = self.store.get(idx_ty)
+                    && let Some(p) = obj.properties.iter().find(|p| p.name == *key)
+                {
+                    return p.ty;
+                }
+                obj.index_signature.unwrap_or(TypeStore::UNKNOWN)
+            }
+            Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
+            _ => TypeStore::UNKNOWN,
+        }
+    }
+}

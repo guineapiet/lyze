@@ -1,0 +1,235 @@
+use lyze_hir::{Expr, ExprId};
+
+use crate::builtins::lookup_member_on_type;
+use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+
+use crate::infer::{InferCtx, TypeDiagCode};
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn sig_matches_args(&self, sig: &FnSig, arg_tys: &[TypeId]) -> bool {
+        let required = sig.params.iter().take_while(|p| !p.optional).count();
+        if arg_tys.len() < required {
+            return false;
+        }
+        if sig.rest_param.is_none() && arg_tys.len() > sig.params.len() {
+            return false;
+        }
+        for (i, &at) in arg_tys.iter().enumerate() {
+            let (expected, is_optional) = match sig.params.get(i) {
+                Some(p) => (Some(p.ty), p.optional),
+                None => (sig.rest_param, false),
+            };
+            if let Some(exp) = expected
+                && !self.store.is_assignable(at, exp)
+                && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(super) fn check_call_sig(
+        &mut self,
+        call_expr: ExprId,
+        sig: &FnSig,
+        args: &[ExprId],
+        arg_tys: &[TypeId],
+        allow_fewer_args: bool,
+    ) {
+        let required = if allow_fewer_args {
+            0
+        } else {
+            sig.params.iter().take_while(|p| !p.optional).count()
+        };
+        let max = if sig.rest_param.is_some() {
+            usize::MAX
+        } else {
+            sig.params.len()
+        };
+        if arg_tys.len() < required || arg_tys.len() > max {
+            let expected_msg = if max == usize::MAX {
+                format!("at least {required}")
+            } else if required == max {
+                format!("{required}")
+            } else {
+                format!("{required}-{max}")
+            };
+            self.emit(
+                TypeDiagCode::WrongArity,
+                call_expr,
+                format!("Expected {expected_msg} argument(s), got {}", arg_tys.len()),
+                None,
+            );
+            return;
+        }
+        for (i, (&arg_expr, &at)) in args.iter().zip(arg_tys.iter()).enumerate() {
+            let (expected, is_optional) = match sig.params.get(i) {
+                Some(p) => (Some(p.ty), p.optional),
+                None => (sig.rest_param, false),
+            };
+            if let Some(exp) = expected
+                && !self.store.is_assignable(at, exp)
+                && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
+            {
+                let display_exp = if is_optional {
+                    self.store.union([exp, TypeStore::UNDEFINED])
+                } else {
+                    exp
+                };
+                self.emit(
+                    TypeDiagCode::TypeMismatch,
+                    arg_expr,
+                    format!(
+                        "Argument of type `{}` is not assignable to parameter of type `{}`",
+                        self.store.display(at),
+                        self.store.display(display_exp)
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+
+    pub(super) fn is_expected_throw_call(&self, call_expr: ExprId) -> bool {
+        if let Expr::Call { callee, .. } = &self.hir.exprs[call_expr.0 as usize] {
+            if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
+                && &**prop == "throws"
+                && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                && &*self.hir.references[ref_id.0 as usize].name == "assert"
+            {
+                return true;
+            }
+            if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize]
+                && &*self.hir.references[ref_id.0 as usize].name == "expect"
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::infer) fn record_declared_sync_throws(
+        &mut self,
+        expr_id: ExprId,
+        throws: &[TypeId],
+    ) {
+        if throws.is_empty() {
+            return;
+        }
+        if let Some((frame, _)) = self.throws_stack.last_mut() {
+            frame.extend(throws.iter().copied());
+        }
+        let names = self.type_display_names(throws);
+        let err_boxes: Vec<Box<str>> = names.iter().map(|s| Box::from(s.as_str())).collect();
+        self.call_throws
+            .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
+        if self.should_emit_may_throw() {
+            self.emit(
+                TypeDiagCode::MayThrow,
+                expr_id,
+                format!("Call may throw `{}`", names.join(" | ")),
+                Some(
+                    "Guard the arguments before calling or wrap in `try { ... } catch`".to_string(),
+                ),
+            );
+        }
+    }
+
+    fn is_fetch_callee(&self, callee: ExprId) -> bool {
+        match &self.hir.exprs[callee.0 as usize] {
+            Expr::Ident { ref_id } => {
+                let r = &self.hir.references[ref_id.0 as usize];
+                r.resolved.is_none() && r.name.as_ref() == "fetch"
+            }
+            Expr::Member { object, prop, .. } if prop.as_ref() == "fetch" => {
+                if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    r.resolved.is_none()
+                        && matches!(r.name.as_ref(), "window" | "globalThis" | "self")
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn extract_signal_reason(&mut self, signal_ty: TypeId) -> Option<TypeId> {
+        let non_null_sig = self.store.remove_nullish(signal_ty);
+        let members = match self.store.get(non_null_sig).clone() {
+            Ty::Union(ms) => ms,
+            _ => vec![non_null_sig],
+        };
+        let mut reasons = Vec::new();
+        for m in members {
+            if let Some(raw_reason) = lookup_member_on_type(&mut self.store, m, "reason") {
+                let r = self.store.remove_nullish(raw_reason);
+                if !matches!(self.store.get(r), Ty::Never) {
+                    reasons.push(r);
+                }
+            }
+        }
+        if reasons.is_empty() {
+            None
+        } else {
+            Some(self.store.union(reasons))
+        }
+    }
+
+    pub(super) fn refine_fetch_rejects(
+        &mut self,
+        callee: ExprId,
+        arg_tys: &[TypeId],
+    ) -> Option<Vec<TypeId>> {
+        if !self.is_fetch_callee(callee) {
+            return None;
+        }
+        let init_ty = *arg_tys.get(1)?;
+        let non_null_init = self.store.remove_nullish(init_ty);
+        let signal_ty = lookup_member_on_type(&mut self.store, non_null_init, "signal")?;
+        let reason = self.extract_signal_reason(signal_ty)?;
+        let reason_members = match self.store.get(reason).clone() {
+            Ty::Union(ms) => ms,
+            _ => vec![reason],
+        };
+        if reason_members.is_empty()
+            || reason_members.iter().any(|&m| {
+                matches!(
+                    self.store.get(m),
+                    Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Never | Ty::Error
+                )
+            })
+        {
+            return None;
+        }
+        let mut rejects = Vec::with_capacity(reason_members.len() + 2);
+        for base_name in ["NotAllowedError", "TypeError"] {
+            if let Some(nom) = self.store.nominal_by_name(base_name)
+                && let Some(inst) = self.store.nominal_instance_ty(nom)
+            {
+                rejects.push(inst);
+            }
+        }
+        rejects.extend(reason_members);
+        Some(self.dedup_types_by_name(rejects))
+    }
+
+    pub(super) fn lookup_throw_message(
+        &self,
+        call_expr: ExprId,
+        err_name: Option<&str>,
+    ) -> Option<&str> {
+        let err = err_name?;
+        if let Expr::Call { callee, .. } = &self.hir.exprs[call_expr.0 as usize]
+            && let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize]
+        {
+            let fn_name = &self.hir.references[ref_id.0 as usize].name;
+            let key = format!("{fn_name}::{err}");
+            if let Some(msg) = self.throw_messages.get(key.as_str()) {
+                return Some(msg.as_ref());
+            }
+        }
+        self.throw_messages.get(err).map(|s| s.as_ref())
+    }
+}

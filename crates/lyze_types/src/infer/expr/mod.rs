@@ -1,0 +1,376 @@
+mod assign;
+mod ops;
+
+use std::collections::BTreeMap;
+
+use lyze_hir::{ArrayItem, Expr, ExprId, ObjectProp};
+
+use crate::domain::{BigIntDomain, NumDomain, StrDomain};
+use crate::summary::eval_inline_template_throw;
+use crate::ty::{PropTy, Ty, TypeId, TypeStore};
+
+use super::{FlowEnv, InferCtx, TypeDiagCode};
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn infer_expr(
+        &mut self,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+    ) -> TypeId {
+        let expr = self.hir.exprs[expr_id.0 as usize].clone();
+        let ty = match expr {
+            Expr::Null => TypeStore::NULL,
+            Expr::Undefined => TypeStore::UNDEFINED,
+            Expr::Bool(b) => self.store.bool_lit(b),
+            Expr::Number(bits) => self.store.number_lit(bits),
+            Expr::Str(s) => self.store.string_lit(s),
+            Expr::BigInt(opt) => match opt {
+                Some(v) => self.store.refined_bigint(BigIntDomain::singleton(v)),
+                None => TypeStore::BIGINT,
+            },
+            Expr::RegExp { .. } => self
+                .builtins
+                .ctor_instances
+                .get("RegExp")
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN),
+            Expr::Template { quasis, exprs } => {
+                let mut acc = StrDomain::from_literal(quasis.first().map_or("", |q| q.as_ref()));
+                for (i, &p) in exprs.iter().enumerate() {
+                    let pt = self.infer_expr(p, env, None);
+                    if let Some(err) = eval_inline_template_throw(&self.store, pt) {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            p,
+                            format!(
+                                "Template interpolation of `{}` always throws {}",
+                                self.store.display(pt),
+                                err.display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    let part_sd = self.expr_to_str_domain(pt);
+                    acc = acc.concat(&part_sd);
+                    if let Some(q) = quasis.get(i + 1) {
+                        acc = acc.concat(&StrDomain::from_literal(q));
+                    }
+                }
+                self.store.refined_string(acc)
+            }
+            Expr::Ident { ref_id } => {
+                let (resolved, name, in_typeof) = {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    (r.resolved, r.name.clone(), r.in_typeof)
+                };
+                if let Some(b) = resolved {
+                    env.get_binding(b)
+                } else if let Some(&gty) = self.globals.get(&name) {
+                    gty
+                } else if let Some((gty, ctor_inst)) =
+                    crate::stdlib_bridge::materialize_stdlib_global(
+                        &mut self.store,
+                        &name,
+                        self.options.env,
+                    )
+                {
+                    self.globals.insert(name.clone(), gty);
+                    if let Some(inst) = ctor_inst {
+                        self.builtins.ctor_instances.insert(name, inst);
+                    }
+                    gty
+                } else if in_typeof {
+                    TypeStore::UNDEFINED
+                } else {
+                    TypeStore::UNKNOWN
+                }
+            }
+            Expr::This => self
+                .this_stack
+                .last()
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN),
+            Expr::Array(items) => {
+                let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
+                let count = items.len();
+                let tuple_candidates: Vec<Vec<TypeId>> =
+                    if !has_spread && let Some(ctx_ty) = contextual {
+                        match self.store.get(ctx_ty).clone() {
+                            Ty::Tuple(ts) if ts.len() == count => vec![ts],
+                            Ty::Union(members) => members
+                                .into_iter()
+                                .filter_map(|m| match self.store.get(m).clone() {
+                                    Ty::Tuple(ts) if ts.len() == count => Some(ts),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                let unique_tuple = (tuple_candidates.len() == 1).then(|| &tuple_candidates[0]);
+                let mut elem_tys = Vec::new();
+                for (idx, item) in items.into_iter().enumerate() {
+                    match item {
+                        ArrayItem::Expr(e) => {
+                            let item_ctx = unique_tuple.and_then(|ts| ts.get(idx).copied());
+                            let t = self.infer_expr(e, env, item_ctx);
+                            elem_tys.push(self.store.widen_union_literals(t));
+                        }
+                        ArrayItem::Spread(e) => {
+                            let t = self.infer_expr(e, env, None);
+                            match self.store.get(t).clone() {
+                                Ty::Array(et) => elem_tys.push(et),
+                                Ty::Tuple(ts) => elem_tys.extend(ts),
+                                _ => elem_tys.push(TypeStore::UNKNOWN),
+                            }
+                        }
+                    }
+                }
+                let fact = if has_spread {
+                    crate::heap::ArrayFact::unknown()
+                } else {
+                    crate::heap::ArrayFact::literal(count)
+                };
+                self.pending_expr_fact = Some((expr_id, crate::heap::HeapFact::Array(fact)));
+                if !tuple_candidates.is_empty() && elem_tys.len() == count {
+                    let cand_tuple = self.store.intern(Ty::Tuple(elem_tys.clone()));
+                    if let Some(ctx_ty) = contextual
+                        && self.store.is_assignable(cand_tuple, ctx_ty)
+                    {
+                        cand_tuple
+                    } else {
+                        let elem = if elem_tys.is_empty() {
+                            TypeStore::NEVER
+                        } else {
+                            self.store.union(elem_tys)
+                        };
+                        self.store.array(elem)
+                    }
+                } else {
+                    let elem = if elem_tys.is_empty() {
+                        TypeStore::NEVER
+                    } else {
+                        self.store.union(elem_tys)
+                    };
+                    self.store.array(elem)
+                }
+            }
+            Expr::Object(props) => {
+                let ty = self.infer_object_literal(props, env);
+                self.pending_expr_fact = Some((
+                    expr_id,
+                    crate::heap::HeapFact::Shape(crate::heap::ShapeFact::default()),
+                ));
+                ty
+            }
+            Expr::Member {
+                object,
+                prop,
+                optional,
+            } => self.infer_member(expr_id, object, &prop, optional, env),
+            Expr::Index {
+                object,
+                index,
+                optional,
+            } => {
+                let obj_ty = self.infer_expr(object, env, None);
+                let idx_ty = self.infer_expr(index, env, None);
+                let in_bounds = self.is_array_index_proven_in_bounds(object, index, idx_ty, env);
+                if optional && self.store.is_nullable(obj_ty) {
+                    let non_null = self.store.remove_nullish(obj_ty);
+                    let res = if in_bounds && let Ty::Array(elem) = self.store.get(non_null).clone()
+                    {
+                        elem
+                    } else {
+                        self.infer_index_access(non_null, idx_ty, index)
+                    };
+                    self.store.union([res, TypeStore::UNDEFINED])
+                } else {
+                    if !optional && self.is_strict_nullish_deref(obj_ty) {
+                        self.emit(
+                            TypeDiagCode::NullableAccess,
+                            object,
+                            format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                            Some(
+                                "Narrow with a null check or use optional chaining `?.`"
+                                    .to_string(),
+                            ),
+                        );
+                    }
+                    let base = if self.store.is_nullable(obj_ty) {
+                        self.store.remove_nullish(obj_ty)
+                    } else {
+                        obj_ty
+                    };
+                    if in_bounds && let Ty::Array(elem) = self.store.get(base).clone() {
+                        elem
+                    } else {
+                        self.infer_index_access(base, idx_ty, index)
+                    }
+                }
+            }
+            Expr::Call {
+                callee,
+                args,
+                optional,
+            } => self.infer_call(expr_id, callee, &args, optional, env),
+            Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env),
+            Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
+            Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
+            Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
+            Expr::Conditional {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let _ = self.infer_expr(test, env, None);
+                let mut then_env = env.clone();
+                let mut else_env = env.clone();
+                self.apply_condition_narrowing(test, true, &mut then_env);
+                self.apply_condition_narrowing(test, false, &mut else_env);
+                let t_ty = self.infer_expr(consequent, &mut then_env, contextual);
+                let e_ty = self.infer_expr(alternate, &mut else_env, contextual);
+                self.store.union([t_ty, e_ty])
+            }
+            Expr::Assign { target, op, value } => {
+                self.infer_assign(expr_id, target, op, value, env)
+            }
+            Expr::Update { target, is_inc } => {
+                let delta = if is_inc { 1.0 } else { -1.0 };
+                if let Some(b) = target {
+                    let cur = env.get_binding(b);
+                    let next = if let Some(nd) = self.store.as_num_domain(cur) {
+                        self.store
+                            .refined_number(nd.add(&NumDomain::singleton(delta)))
+                    } else if let Some(bd) = self.store.as_bigint_domain(cur) {
+                        let d = if is_inc { 1 } else { -1 };
+                        self.store
+                            .refined_bigint(bd.add(&BigIntDomain::singleton(d)))
+                    } else {
+                        TypeStore::NUMBER
+                    };
+                    self.assign_binding_both(env, b, next);
+                    next
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            Expr::Await(inner) => {
+                let t = self.infer_expr(inner, env, None);
+                let rejects = self.lookup_expr_rejects(inner);
+                if !rejects.is_empty() {
+                    if let Some((frame, _)) = self.throws_stack.last_mut() {
+                        frame.extend(rejects.iter().copied());
+                    }
+                    let names = self.type_display_names(&rejects);
+                    let err_boxes: Vec<Box<str>> =
+                        names.iter().map(|s| Box::from(s.as_str())).collect();
+                    self.call_throws
+                        .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
+                    if self.should_emit_may_throw() {
+                        self.emit(
+                            TypeDiagCode::MayThrow,
+                            expr_id,
+                            format!("Await may throw `{}`", names.join(" | ")),
+                            Some("Wrap in `try { ... } catch` or attach `.catch(...)`".to_string()),
+                        );
+                    }
+                }
+                self.store.awaited(t)
+            }
+            Expr::Function(func) => {
+                let ctx_sig = contextual.and_then(|cid| match self.store.get(cid) {
+                    Ty::Function(s) => Some(s.clone()),
+                    _ => None,
+                });
+                self.infer_function(&func, env, ctx_sig.as_ref(), None)
+            }
+            Expr::Class(class) => self.infer_class(&class, env),
+            Expr::JsxElement => TypeStore::UNKNOWN,
+            Expr::Other => TypeStore::UNKNOWN,
+        };
+        self.record_expr(expr_id, ty)
+    }
+
+    fn infer_object_literal(&mut self, props: Vec<ObjectProp>, env: &mut FlowEnv) -> TypeId {
+        let mut map: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
+        let mut index_sig: Option<TypeId> = None;
+        let mut deferred_methods: Vec<(Box<str>, ExprId)> = Vec::new();
+
+        for prop in props {
+            match prop {
+                ObjectProp::Prop { key, value } => {
+                    if matches!(self.hir.exprs[value.0 as usize], Expr::Function(_)) {
+                        deferred_methods.push((key, value));
+                    } else {
+                        let t = self.infer_expr(value, env, None);
+                        let widened = self.store.widen_union_literals(t);
+                        map.insert(key, widened);
+                    }
+                }
+                ObjectProp::Computed { key, value } => {
+                    let key_ty = self.infer_expr(key, env, None);
+                    let val_ty = self.infer_expr(value, env, None);
+                    let widened = self.store.widen_union_literals(val_ty);
+                    if let Ty::StringLiteral(name) = self.store.get(key_ty).clone() {
+                        map.insert(name, widened);
+                    } else {
+                        index_sig = Some(match index_sig {
+                            Some(prev) => self.store.union([prev, widened]),
+                            None => widened,
+                        });
+                    }
+                }
+                ObjectProp::Spread(e) => {
+                    let t = self.infer_expr(e, env, None);
+                    if let Ty::Object(obj) = self.store.get(t).clone() {
+                        for p in obj.properties {
+                            map.insert(p.name, p.ty);
+                        }
+                        if let Some(isig) = obj.index_signature {
+                            index_sig = Some(match index_sig {
+                                Some(prev) => self.store.union([prev, isig]),
+                                None => isig,
+                            });
+                        }
+                    } else {
+                        index_sig = Some(TypeStore::ANY);
+                    }
+                }
+            }
+        }
+
+        if !deferred_methods.is_empty() {
+            let props_vec = map
+                .iter()
+                .map(|(name, &ty)| PropTy {
+                    name: name.clone(),
+                    ty,
+                    optional: false,
+                    readonly: false,
+                })
+                .collect();
+            let partial_obj = self.store.object_full(props_vec, index_sig, None);
+            for (key, value) in deferred_methods {
+                self.this_stack.push(partial_obj);
+                let t = self.infer_expr(value, env, None);
+                self.this_stack.pop();
+                map.insert(key, t);
+            }
+        }
+
+        let props_vec = map
+            .into_iter()
+            .map(|(name, ty)| PropTy {
+                name,
+                ty,
+                optional: false,
+                readonly: false,
+            })
+            .collect();
+        self.store.object_full(props_vec, index_sig, None)
+    }
+}

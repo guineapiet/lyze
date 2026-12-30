@@ -1,0 +1,128 @@
+use lyze_hir::{Expr, ExprId};
+
+use crate::heap::HeapFact;
+use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
+
+use crate::infer::{FlowEnv, InferCtx};
+
+impl<'a> InferCtx<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_array_hof(
+        &mut self,
+        expr_id: ExprId,
+        receiver: ExprId,
+        arr_ty: TypeId,
+        elem_ty: TypeId,
+        prop: &str,
+        cb_expr: ExprId,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if prop == "reduce" {
+            self.check_reduce_no_init(expr_id, receiver, args, env);
+            let init_ty = args
+                .get(1)
+                .map(|&e| {
+                    let t = self.infer_expr(e, env, None);
+                    self.store.widen_union_literals(t)
+                })
+                .unwrap_or(elem_ty);
+            let ctx_sig = FnSig::simple(
+                vec![
+                    ParamTy {
+                        name: "acc".into(),
+                        ty: init_ty,
+                        optional: false,
+                    },
+                    ParamTy {
+                        name: "value".into(),
+                        ty: elem_ty,
+                        optional: false,
+                    },
+                    ParamTy {
+                        name: "index".into(),
+                        ty: TypeStore::NUMBER,
+                        optional: true,
+                    },
+                    ParamTy {
+                        name: "array".into(),
+                        ty: arr_ty,
+                        optional: true,
+                    },
+                ],
+                None,
+                TypeStore::ANY,
+            );
+            let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
+                let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+                self.record_expr(cb_expr, ty)
+            } else {
+                let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+                self.infer_expr(cb_expr, env, Some(ctx_cb))
+            };
+            return match self.store.get(cb_ty) {
+                Ty::Function(sig) => sig.ret,
+                _ => init_ty,
+            };
+        }
+
+        let ctx_sig = FnSig::simple(
+            vec![
+                ParamTy {
+                    name: "value".into(),
+                    ty: elem_ty,
+                    optional: false,
+                },
+                ParamTy {
+                    name: "index".into(),
+                    ty: TypeStore::NUMBER,
+                    optional: true,
+                },
+                ParamTy {
+                    name: "array".into(),
+                    ty: arr_ty,
+                    optional: true,
+                },
+            ],
+            None,
+            TypeStore::ANY,
+        );
+        let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
+            let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+            self.record_expr(cb_expr, ty)
+        } else {
+            let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+            self.infer_expr(cb_expr, env, Some(ctx_cb))
+        };
+        let cb_ret = match self.store.get(cb_ty) {
+            Ty::Function(sig) => sig.ret,
+            _ => TypeStore::UNKNOWN,
+        };
+        match prop {
+            "map" => {
+                if let Some(alloc) = self.expr_alloc_id(receiver, env)
+                    && let Some(HeapFact::Array(af)) = env.heap.get(alloc)
+                {
+                    self.pending_expr_fact = Some((expr_id, HeapFact::Array(af.mapped())));
+                }
+                self.store.array(cb_ret)
+            }
+            "flatMap" => match self.store.get(cb_ret).clone() {
+                Ty::Array(inner) => self.store.array(inner),
+                _ => self.store.array(cb_ret),
+            },
+            "filter" => {
+                if let Some(alloc) = self.expr_alloc_id(receiver, env)
+                    && let Some(HeapFact::Array(af)) = env.heap.get(alloc)
+                {
+                    self.pending_expr_fact = Some((expr_id, HeapFact::Array(af.filtered())));
+                }
+                self.store.array(elem_ty)
+            }
+            "forEach" => TypeStore::VOID,
+            "find" | "findLast" => self.store.union([elem_ty, TypeStore::UNDEFINED]),
+            "some" | "every" => TypeStore::BOOLEAN,
+            _ => TypeStore::UNKNOWN,
+        }
+    }
+}

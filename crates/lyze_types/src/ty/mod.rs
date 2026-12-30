@@ -1,0 +1,106 @@
+mod assign;
+mod export;
+mod format;
+mod store;
+
+pub use export::{
+    ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty,
+    import_ty,
+};
+pub use store::TypeStore;
+
+use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
+use crate::summary::ExportedFnSummary;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeId(pub u32);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NominalId(pub u32);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DynamicReason {
+    UnannotatedParam,
+    UnsupportedDts,
+    ExternalUrl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ParamTy {
+    pub name: Box<str>,
+    pub ty: TypeId,
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FnSig {
+    pub params: Vec<ParamTy>,
+    pub rest_param: Option<TypeId>,
+    pub ret: TypeId,
+    pub throws: Vec<TypeId>,
+    pub rejects: Vec<TypeId>,
+    pub summary: Option<Box<ExportedFnSummary>>,
+}
+
+impl FnSig {
+    pub fn simple(params: Vec<ParamTy>, rest_param: Option<TypeId>, ret: TypeId) -> Self {
+        Self {
+            params,
+            rest_param,
+            ret,
+            throws: Vec::new(),
+            rejects: Vec::new(),
+            summary: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PropTy {
+    pub name: Box<str>,
+    pub ty: TypeId,
+    pub optional: bool,
+    pub readonly: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ObjectTy {
+    pub properties: Vec<PropTy>,
+    pub index_signature: Option<TypeId>,
+    pub nominal: Option<NominalId>,
+    pub ctor_sig: Option<Box<FnSig>>,
+    pub init_fields: Vec<(Box<str>, TypeId)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Number,
+    String,
+    Boolean,
+    BigInt,
+    Symbol,
+    Null,
+    Undefined,
+    Void,
+    Never,
+    Unknown,
+    Any,
+    Error,
+    Dynamic(DynamicReason),
+    NumberLiteral(u64),
+    StringLiteral(Box<str>),
+    BoolLiteral(bool),
+    RefinedNumber(NumDomain),
+    RefinedString(StrDomain),
+    RefinedBigInt(BigIntDomain),
+    RefinedSymbol(SymbolDomain),
+    Union(Vec<TypeId>),
+    Object(ObjectTy),
+    Function(FnSig),
+    Overloaded(Vec<FnSig>),
+    Array(TypeId),
+    Tuple(Vec<TypeId>),
+    Promise(TypeId),
+    Map(TypeId, TypeId),
+    Set(TypeId),
+}

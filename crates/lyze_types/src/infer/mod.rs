@@ -1,5 +1,7 @@
 mod call;
+mod exports;
 mod expr;
+mod flow;
 mod func;
 mod heap_ops;
 mod narrow;
@@ -8,16 +10,17 @@ mod temporal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lyze_hir::{
-    AssignTarget, BindingId, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, Pattern, Stmt,
-    TypeExpr,
-};
+use lyze_hir::{BindingId, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, Stmt, TypeExpr};
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
-use crate::heap::HeapOverlay;
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::ty::{ExportedTy, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty};
 use crate::type_expr::eval_type_expr;
+use exports::{
+    collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
+    contains_unsupported_dts,
+};
+use flow::{FlowEnv, StoredPredicate};
 use temporal::{HeapMutLogEntry, TemporalFrame, WriteLogEntry};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -102,131 +105,6 @@ pub struct UnitInferenceResult {
 
 const MAX_LIFECYCLE_LITERALS: usize = 4;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct StoredPredicate {
-    pub(super) expr_id: ExprId,
-    pub(super) rev_stamps: Vec<(BindingId, u32)>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct FlowEnv {
-    pub(super) bindings: Vec<TypeId>,
-    pub(super) bind_rev: Vec<u32>,
-    pub(super) member_narrowings: HashMap<(BindingId, Box<str>), TypeId>,
-    pub(super) predicate_aliases: HashMap<BindingId, StoredPredicate>,
-    pub(super) heap: HeapOverlay,
-    pub(super) terminated: bool,
-}
-
-impl FlowEnv {
-    pub(super) fn new(binding_count: usize, init: TypeId) -> Self {
-        Self {
-            bindings: vec![init; binding_count],
-            bind_rev: vec![0; binding_count],
-            member_narrowings: HashMap::new(),
-            predicate_aliases: HashMap::new(),
-            heap: HeapOverlay::new(binding_count),
-            terminated: false,
-        }
-    }
-
-    pub(super) fn get_binding(&self, id: BindingId) -> TypeId {
-        self.bindings
-            .get(id.0 as usize)
-            .copied()
-            .unwrap_or(TypeStore::UNKNOWN)
-    }
-
-    pub(super) fn get_rev(&self, id: BindingId) -> u32 {
-        self.bind_rev.get(id.0 as usize).copied().unwrap_or(0)
-    }
-
-    pub(super) fn set_binding(&mut self, id: BindingId, ty: TypeId) {
-        let idx = id.0 as usize;
-        if let Some(slot) = self.bindings.get_mut(idx) {
-            *slot = ty;
-        }
-        if let Some(rev) = self.bind_rev.get_mut(idx) {
-            *rev = rev.wrapping_add(1);
-        }
-        self.member_narrowings.retain(|(b, _), _| *b != id);
-        self.predicate_aliases.remove(&id);
-    }
-
-    pub(super) fn narrow_binding(&mut self, id: BindingId, ty: TypeId) {
-        if let Some(slot) = self.bindings.get_mut(id.0 as usize) {
-            *slot = ty;
-        }
-    }
-
-    pub(super) fn narrow_member(&mut self, id: BindingId, prop: Box<str>, ty: TypeId) {
-        self.member_narrowings.insert((id, prop), ty);
-    }
-
-    pub(super) fn get_member(&self, id: BindingId, prop: &str) -> Option<TypeId> {
-        self.member_narrowings
-            .iter()
-            .find(|((b, p), _)| *b == id && &**p == prop)
-            .map(|(_, &ty)| ty)
-    }
-
-    pub(super) fn join(&self, other: &FlowEnv, store: &mut TypeStore) -> FlowEnv {
-        if self.terminated && !other.terminated {
-            return other.clone();
-        }
-        if other.terminated && !self.terminated {
-            return self.clone();
-        }
-        self.join_fields(other, store, self.terminated && other.terminated)
-    }
-
-    pub(super) fn join_ignoring_terminated(
-        &self,
-        other: &FlowEnv,
-        store: &mut TypeStore,
-    ) -> FlowEnv {
-        self.join_fields(other, store, false)
-    }
-
-    fn join_fields(&self, other: &FlowEnv, store: &mut TypeStore, terminated: bool) -> FlowEnv {
-        let len = self.bindings.len().min(other.bindings.len());
-        let mut bindings = Vec::with_capacity(len);
-        let mut bind_rev = Vec::with_capacity(len);
-        for i in 0..len {
-            let a = self.bindings[i];
-            let b = other.bindings[i];
-            bindings.push(if a == b { a } else { store.union([a, b]) });
-            let ra = self.bind_rev.get(i).copied().unwrap_or(0);
-            let rb = other.bind_rev.get(i).copied().unwrap_or(0);
-            bind_rev.push(ra.max(rb));
-        }
-        let mut member_narrowings = HashMap::new();
-        for (k, &va) in &self.member_narrowings {
-            if let Some(&vb) = other.member_narrowings.get(k) {
-                let joined = if va == vb { va } else { store.union([va, vb]) };
-                member_narrowings.insert(k.clone(), joined);
-            }
-        }
-        let mut predicate_aliases = HashMap::new();
-        for (k, pa) in &self.predicate_aliases {
-            if let Some(pb) = other.predicate_aliases.get(k)
-                && pa == pb
-            {
-                predicate_aliases.insert(*k, pa.clone());
-            }
-        }
-        let heap = self.heap.join(&other.heap, store);
-        FlowEnv {
-            bindings,
-            bind_rev,
-            member_narrowings,
-            predicate_aliases,
-            heap,
-            terminated,
-        }
-    }
-}
-
 pub(super) struct InferCtx<'a> {
     pub(super) hir: &'a HirUnit,
     pub(super) options: &'a InferOptions,
@@ -243,7 +121,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) return_stack: Vec<Vec<TypeId>>,
     pub(super) return_expected_stack: Vec<Option<TypeId>>,
     pub(super) this_stack: Vec<TypeId>,
-    pub(super) loop_break_envs: Vec<Vec<FlowEnv>>,
+    pub(self) loop_break_envs: Vec<Vec<FlowEnv>>,
     pub(super) empty_obj_bindings: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
     pub(super) empty_arr_bindings: HashMap<BindingId, Vec<TypeId>>,
     pub(super) seeded_imports: HashSet<BindingId>,
@@ -427,181 +305,6 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     }
 }
 
-fn contains_unsupported_dts(store: &TypeStore, id: TypeId) -> bool {
-    match store.get(id) {
-        Ty::Dynamic(crate::ty::DynamicReason::UnsupportedDts) => true,
-        Ty::Union(members) => members.iter().any(|&m| contains_unsupported_dts(store, m)),
-        _ => false,
-    }
-}
-
-fn collect_reassigned_bindings(hir: &HirUnit) -> HashSet<BindingId> {
-    let mut reassigned = HashSet::new();
-    for expr in &hir.exprs {
-        match expr {
-            Expr::Assign {
-                target:
-                    AssignTarget::Binding {
-                        binding: Some(b), ..
-                    },
-                ..
-            } => {
-                reassigned.insert(*b);
-            }
-            Expr::Update {
-                target: Some(b), ..
-            } => {
-                reassigned.insert(*b);
-            }
-            _ => {}
-        }
-    }
-    reassigned
-}
-
-fn collect_loop_thresholds(hir: &HirUnit) -> Vec<f64> {
-    let mut ts = vec![-1.0, 0.0, 1.0];
-    for expr in &hir.exprs {
-        if let Expr::Number(bits) = expr {
-            let v = f64::from_bits(*bits);
-            if v.is_finite() {
-                ts.push(v);
-            }
-        }
-    }
-    ts.sort_by(|a, b| a.total_cmp(b));
-    ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
-    ts
-}
-
-fn collect_pattern_exports(
-    hir: &HirUnit,
-    pattern: &Pattern,
-    env: &FlowEnv,
-    store: &TypeStore,
-    out: &mut BTreeMap<Box<str>, ExportedTy>,
-) {
-    match pattern {
-        Pattern::Ident(binding_id) => {
-            if let Some(binding) = hir.bindings.get(binding_id.0 as usize) {
-                let ty = env.get_binding(*binding_id);
-                out.insert(binding.name.clone(), export_ty(store, ty));
-            }
-        }
-        Pattern::Object { props, rest } => {
-            for (_, sub, _) in props {
-                collect_pattern_exports(hir, sub, env, store, out);
-            }
-            if let Some(rest_pat) = rest {
-                collect_pattern_exports(hir, rest_pat, env, store, out);
-            }
-        }
-        Pattern::Array { elements, rest } => {
-            for (sub_opt, _) in elements {
-                if let Some(sub) = sub_opt {
-                    collect_pattern_exports(hir, sub, env, store, out);
-                }
-            }
-            if let Some(rest_pat) = rest {
-                collect_pattern_exports(hir, rest_pat, env, store, out);
-            }
-        }
-        Pattern::Other => {}
-    }
-}
-
-fn collect_unit_exports(
-    hir: &HirUnit,
-    env: &FlowEnv,
-    expr_types: &[TypeId],
-    store: &TypeStore,
-    default_export_ty: Option<TypeId>,
-) -> Vec<(Box<str>, ExportedTy)> {
-    let mut map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
-    for &stmt_id in &hir.root_stmts {
-        match &hir.stmts[stmt_id.0 as usize] {
-            Stmt::ExportNamed {
-                source: None,
-                specifiers,
-                decl,
-            } => {
-                if let Some(d) = decl {
-                    match &hir.stmts[d.0 as usize] {
-                        Stmt::VarDecl { declarators, .. } => {
-                            for declarator in declarators {
-                                collect_pattern_exports(
-                                    hir,
-                                    &declarator.pattern,
-                                    env,
-                                    store,
-                                    &mut map,
-                                );
-                            }
-                        }
-                        Stmt::FunctionDecl(func) => {
-                            if let Some(b) = func.name
-                                && let Some(binding) = hir.bindings.get(b.0 as usize)
-                            {
-                                map.insert(
-                                    binding.name.clone(),
-                                    export_ty(store, env.get_binding(b)),
-                                );
-                            }
-                        }
-                        Stmt::ClassDecl(class) => {
-                            if let Some(b) = class.name
-                                && let Some(binding) = hir.bindings.get(b.0 as usize)
-                            {
-                                map.insert(
-                                    binding.name.clone(),
-                                    export_ty(store, env.get_binding(b)),
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                for (_, exported, binding_opt) in specifiers {
-                    if let Some(b) = binding_opt {
-                        map.insert(exported.clone(), export_ty(store, env.get_binding(*b)));
-                    }
-                }
-            }
-            Stmt::ExportDefault { expr, decl } => {
-                if let Some(e) = expr {
-                    let ty = expr_types
-                        .get(e.0 as usize)
-                        .copied()
-                        .unwrap_or(TypeStore::UNKNOWN);
-                    map.insert("default".into(), export_ty(store, ty));
-                } else if let Some(d) = decl {
-                    match &hir.stmts[d.0 as usize] {
-                        Stmt::FunctionDecl(func) => {
-                            let ty = func
-                                .name
-                                .map(|b| env.get_binding(b))
-                                .or(default_export_ty)
-                                .unwrap_or(TypeStore::UNKNOWN);
-                            map.insert("default".into(), export_ty(store, ty));
-                        }
-                        Stmt::ClassDecl(class) => {
-                            let ty = class
-                                .name
-                                .map(|b| env.get_binding(b))
-                                .or(default_export_ty)
-                                .unwrap_or(TypeStore::UNKNOWN);
-                            map.insert("default".into(), export_ty(store, ty));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    map.into_iter().collect()
-}
-
 impl<'a> InferCtx<'a> {
     pub(super) fn emit(
         &mut self,
@@ -628,7 +331,7 @@ impl<'a> InferCtx<'a> {
         ty
     }
 
-    pub(super) fn define_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
+    pub(self) fn define_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
         env.set_binding(id, ty);
         self.record_write(id, ty, false);
         let idx = id.0 as usize;
@@ -640,7 +343,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn assign_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
+    pub(self) fn assign_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
         env.set_binding(id, ty);
         self.record_write(id, ty, self.in_for_let_update);
         let idx = id.0 as usize;
@@ -651,94 +354,6 @@ impl<'a> InferCtx<'a> {
                 let joined = self.store.union([*slot, ty]);
                 *slot = self.store.coalesce_literals(joined, MAX_LIFECYCLE_LITERALS);
             }
-        }
-    }
-
-    pub(super) fn join_loop_backedge(&mut self, entry: &FlowEnv, back: &FlowEnv) -> FlowEnv {
-        if back.terminated {
-            return entry.clone();
-        }
-        let len = entry.bindings.len().min(back.bindings.len());
-        let mut bindings = Vec::with_capacity(len);
-        let mut bind_rev = Vec::with_capacity(len);
-        for i in 0..len {
-            let a = entry.bindings[i];
-            let b = back.bindings[i];
-            let joined = if a == b {
-                a
-            } else if let (Some(na), Some(nb)) =
-                (self.store.as_num_domain(a), self.store.as_num_domain(b))
-            {
-                let widened_nd = na.widen_with_thresholds(&nb, &self.loop_thresholds);
-                let widened = self.store.refined_number(widened_nd);
-                if self.reassigned_bindings.contains(&BindingId(i as u32))
-                    && let Some(slot) = self.base_binding_types.get_mut(i)
-                    && *slot != TypeStore::UNKNOWN
-                {
-                    let lu = self.store.union([*slot, widened]);
-                    *slot = self.store.coalesce_literals(lu, MAX_LIFECYCLE_LITERALS);
-                }
-                widened
-            } else if let (Some(sa), Some(sb)) =
-                (self.store.as_str_domain(a), self.store.as_str_domain(b))
-            {
-                let widened_sd = sa.widen(&sb);
-                let widened = self.store.refined_string(widened_sd);
-                if self.reassigned_bindings.contains(&BindingId(i as u32))
-                    && let Some(slot) = self.base_binding_types.get_mut(i)
-                    && *slot != TypeStore::UNKNOWN
-                {
-                    let lu = self.store.union([*slot, widened]);
-                    *slot = self.store.coalesce_literals(lu, MAX_LIFECYCLE_LITERALS);
-                }
-                widened
-            } else {
-                let u = self.store.union([a, b]);
-                let widened = self.store.widen_union_literals(u);
-                if self.reassigned_bindings.contains(&BindingId(i as u32))
-                    && let Some(slot) = self.base_binding_types.get_mut(i)
-                    && *slot != TypeStore::UNKNOWN
-                {
-                    let lu = self.store.union([*slot, widened]);
-                    *slot = self.store.coalesce_literals(lu, MAX_LIFECYCLE_LITERALS);
-                }
-                widened
-            };
-            bindings.push(joined);
-            let ra = entry.bind_rev.get(i).copied().unwrap_or(0);
-            let rb = back.bind_rev.get(i).copied().unwrap_or(0);
-            bind_rev.push(ra.max(rb));
-        }
-        let mut member_narrowings = HashMap::new();
-        for (k, &va) in &entry.member_narrowings {
-            if let Some(&vb) = back.member_narrowings.get(k) {
-                let joined = if va == vb {
-                    va
-                } else {
-                    self.store.union([va, vb])
-                };
-                member_narrowings.insert(k.clone(), joined);
-            }
-        }
-        let mut predicate_aliases = HashMap::new();
-        for (k, pa) in &entry.predicate_aliases {
-            if let Some(pb) = back.predicate_aliases.get(k)
-                && pa == pb
-            {
-                predicate_aliases.insert(*k, pa.clone());
-            }
-        }
-        let heap =
-            entry
-                .heap
-                .join_loop_backedge(&back.heap, &mut self.store, &self.loop_thresholds);
-        FlowEnv {
-            bindings,
-            bind_rev,
-            member_narrowings,
-            predicate_aliases,
-            heap,
-            terminated: false,
         }
     }
 
@@ -761,7 +376,7 @@ impl<'a> InferCtx<'a> {
         )
     }
 
-    pub(super) fn predeclare_hoisted(&mut self, env: &mut FlowEnv) {
+    pub(self) fn predeclare_hoisted(&mut self, env: &mut FlowEnv) {
         for &stmt_id in &self.hir.root_stmts {
             self.predeclare_stmt(stmt_id, env);
         }

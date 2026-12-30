@@ -1,0 +1,439 @@
+use lyze_hir::{BinaryOp, Expr, ExprId, LogicalOp, UnaryOp};
+
+use crate::domain::{NumDomain, StrDomain};
+use crate::summary::{
+    SymBinOp, ThrowState, eval_inline_add_throw, eval_inline_bigint_op_throw,
+};
+use crate::ty::{Ty, TypeId, TypeStore};
+
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
+
+const VALID_TYPEOF_STRINGS: &[&str] = &[
+    "string",
+    "number",
+    "boolean",
+    "bigint",
+    "symbol",
+    "undefined",
+    "object",
+    "function",
+];
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn infer_unary(
+        &mut self,
+        expr_id: ExprId,
+        op: UnaryOp,
+        arg: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let arg_ty = self.infer_expr(arg, env, None);
+        match op {
+            UnaryOp::Typeof => TypeStore::STRING,
+            UnaryOp::Not => TypeStore::BOOLEAN,
+            UnaryOp::Delete => {
+                match self.hir.exprs[arg.0 as usize].clone() {
+                    Expr::Member { object, prop, .. } => {
+                        if !self.check_frozen_mutation(
+                            expr_id,
+                            object,
+                            &format!("delete property `{prop}`"),
+                            env,
+                        ) && let Some(alloc) = self.expr_alloc_id(object, env)
+                        {
+                            if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc)
+                            {
+                                sf.delete_prop(&prop);
+                            }
+                            self.bump_heap_rev(env, alloc);
+                        }
+                    }
+                    Expr::Index { object, .. } => {
+                        if !self.check_frozen_mutation(expr_id, object, "delete element", env)
+                            && let Some(alloc) = self.expr_alloc_id(object, env)
+                        {
+                            if let Some(crate::heap::HeapFact::Array(af)) = env.heap.get_mut(alloc)
+                            {
+                                af.dense = false;
+                            }
+                            self.bump_heap_rev(env, alloc);
+                        }
+                    }
+                    _ => {}
+                }
+                TypeStore::BOOLEAN
+            }
+            UnaryOp::Neg => {
+                if let Some(nd) = self.store.as_num_domain(arg_ty) {
+                    self.store.refined_number(nd.neg())
+                } else if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
+                    self.store.refined_bigint(bd.neg())
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            UnaryOp::Plus | UnaryOp::BitNot => TypeStore::NUMBER,
+            UnaryOp::Void => TypeStore::UNDEFINED,
+        }
+    }
+
+    pub(super) fn expr_to_str_domain(&self, ty: TypeId) -> StrDomain {
+        if let Some(sd) = self.store.as_str_domain(ty) {
+            return sd;
+        }
+        if let Some(nd) = self.store.as_num_domain(ty) {
+            if let Some(bits) = nd.singleton_f64() {
+                let s = crate::domain::num::format_num(f64::from_bits(bits));
+                return StrDomain::from_literal(&s);
+            }
+            return StrDomain::non_empty();
+        }
+        if let Some(bd) = self.store.as_bigint_domain(ty) {
+            if let Some(v) = bd.singleton_value() {
+                return StrDomain::from_literal(&v.to_string());
+            }
+            return StrDomain::non_empty();
+        }
+        match self.store.get(ty) {
+            Ty::BoolLiteral(true) => StrDomain::from_literal("true"),
+            Ty::BoolLiteral(false) => StrDomain::from_literal("false"),
+            Ty::Null => StrDomain::from_literal("null"),
+            Ty::Undefined => StrDomain::from_literal("undefined"),
+            _ => StrDomain::top(),
+        }
+    }
+
+    pub(super) fn infer_add_type(&mut self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
+        if self.is_string_like(l_ty) || self.is_string_like(r_ty) {
+            if (self.is_string_like(l_ty) && self.is_string_like(r_ty))
+                || (matches!(
+                    self.store.get(l_ty),
+                    Ty::StringLiteral(_) | Ty::RefinedString(_)
+                ) && self.store.as_num_domain(r_ty).is_some())
+                || (matches!(
+                    self.store.get(r_ty),
+                    Ty::StringLiteral(_) | Ty::RefinedString(_)
+                ) && self.store.as_num_domain(l_ty).is_some())
+            {
+                let ls = self.expr_to_str_domain(l_ty);
+                let rs = self.expr_to_str_domain(r_ty);
+                return self.store.refined_string(ls.concat(&rs));
+            }
+            TypeStore::STRING
+        } else if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+            if let (Some(lb), Some(rb)) = (
+                self.store.as_bigint_domain(l_ty),
+                self.store.as_bigint_domain(r_ty),
+            ) {
+                self.store.refined_bigint(lb.add(&rb))
+            } else {
+                TypeStore::BIGINT
+            }
+        } else if self.is_number_or_bool_like(l_ty) && self.is_number_or_bool_like(r_ty) {
+            if let (Some(ln), Some(rn)) = (
+                self.store.as_num_domain(l_ty),
+                self.store.as_num_domain(r_ty),
+            ) {
+                self.store.refined_number(ln.add(&rn))
+            } else {
+                TypeStore::NUMBER
+            }
+        } else if self.store.is_gradual(l_ty) || self.store.is_gradual(r_ty) {
+            TypeStore::ANY
+        } else {
+            TypeStore::UNKNOWN
+        }
+    }
+
+    pub(super) fn infer_binary(
+        &mut self,
+        expr_id: ExprId,
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let l_ty = self.infer_expr(left, env, None);
+        let r_ty = self.infer_expr(right, env, None);
+        match op {
+            BinaryOp::Add => {
+                if let Some(err) = eval_inline_add_throw(&self.store, l_ty, r_ty) {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "Operation `+` between `{}` and `{}` always throws {}",
+                                self.store.display(l_ty),
+                                self.store.display(r_ty),
+                                err.display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
+                self.infer_add_type(l_ty, r_ty)
+            }
+            BinaryOp::Sub => {
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.sub(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.sub(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Mul => {
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.mul(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.mul(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Div => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Div, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt division by zero always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
+                if let (Some(lb), Some(rb)) = (
+                    self.store.as_bigint_domain(l_ty),
+                    self.store.as_bigint_domain(r_ty),
+                ) {
+                    self.store.refined_bigint(lb.div(&rb))
+                } else if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.div(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Mod => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Mod, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt remainder by zero always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
+                if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.rem(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Pow => {
+                if let Some(ThrowState::Always(errs)) =
+                    eval_inline_bigint_op_throw(&self.store, SymBinOp::Pow, l_ty, r_ty)
+                {
+                    if !self.in_expected_throw {
+                        self.emit(
+                            TypeDiagCode::AlwaysThrows,
+                            expr_id,
+                            format!(
+                                "BigInt negative exponent always throws {}",
+                                errs[0].display_name()
+                            ),
+                            None,
+                        );
+                    }
+                    return TypeStore::NEVER;
+                }
+                if let (Some(ln), Some(rn)) = (
+                    self.store.as_num_domain(l_ty),
+                    self.store.as_num_domain(r_ty),
+                ) {
+                    self.store.refined_number(ln.pow(&rn))
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::BitOr => {
+                if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                    || matches!(self.store.get(l_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                {
+                    self.store.refined_number(NumDomain::int32())
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::Ushr => {
+                if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                {
+                    self.store.refined_number(NumDomain::uint32())
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
+                TypeStore::NUMBER
+            }
+            BinaryOp::StrictEq | BinaryOp::StrictNeq => {
+                self.check_typeof_typo(expr_id, left, right);
+                if self.store.is_disjoint(l_ty, r_ty) {
+                    self.emit(
+                        TypeDiagCode::ImpossibleComparison,
+                        expr_id,
+                        format!(
+                            "Comparison between `{}` and `{}` appears unintentional because the types have no overlap",
+                            self.store.display(l_ty),
+                            self.store.display(r_ty)
+                        ),
+                        None,
+                    );
+                }
+                TypeStore::BOOLEAN
+            }
+            BinaryOp::Eq | BinaryOp::Neq => {
+                self.check_typeof_typo(expr_id, left, right);
+                TypeStore::BOOLEAN
+            }
+            BinaryOp::Lt
+            | BinaryOp::Lte
+            | BinaryOp::Gt
+            | BinaryOp::Gte
+            | BinaryOp::In
+            | BinaryOp::Instanceof => TypeStore::BOOLEAN,
+        }
+    }
+
+    fn check_typeof_typo(&mut self, expr_id: ExprId, left: ExprId, right: ExprId) {
+        let pair = if matches!(
+            self.hir.exprs[left.0 as usize],
+            Expr::Unary {
+                op: UnaryOp::Typeof,
+                ..
+            }
+        ) {
+            Some(right)
+        } else if matches!(
+            self.hir.exprs[right.0 as usize],
+            Expr::Unary {
+                op: UnaryOp::Typeof,
+                ..
+            }
+        ) {
+            Some(left)
+        } else {
+            None
+        };
+        if let Some(str_expr) = pair
+            && let Expr::Str(s) = self.hir.exprs[str_expr.0 as usize].clone()
+            && !VALID_TYPEOF_STRINGS.contains(&&*s)
+        {
+            self.emit(
+                TypeDiagCode::ImpossibleComparison,
+                expr_id,
+                format!("`typeof` will never return \"{s}\""),
+                Some(format!(
+                    "Valid values are: {}",
+                    VALID_TYPEOF_STRINGS.join(", ")
+                )),
+            );
+        }
+    }
+
+    fn is_string_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_string_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_bigint_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::BigInt | Ty::RefinedBigInt(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_bigint_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Number
+            | Ty::NumberLiteral(_)
+            | Ty::RefinedNumber(_)
+            | Ty::Boolean
+            | Ty::BoolLiteral(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_number_or_bool_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn infer_logical(
+        &mut self,
+        op: LogicalOp,
+        left: ExprId,
+        right: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let l_ty = self.infer_expr(left, env, None);
+        let mut r_env = env.clone();
+        match op {
+            LogicalOp::And => {
+                self.apply_condition_narrowing(left, true, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let falsy_l = self.store.keep_falsy(l_ty);
+                self.store.union([falsy_l, r_ty])
+            }
+            LogicalOp::Or => {
+                self.apply_condition_narrowing(left, false, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let truthy_l = self.store.keep_truthy(l_ty);
+                self.store.union([truthy_l, r_ty])
+            }
+            LogicalOp::NullishCoalesce => {
+                let non_null_l = self.store.remove_nullish(l_ty);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                self.store.union([non_null_l, r_ty])
+            }
+        }
+    }
+}
