@@ -165,9 +165,19 @@ impl<'a> InferCtx<'a> {
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
             let param_ty = if let Some(def_expr) = ast_default {
                 let def_ty = self.infer_expr(def_expr, &mut fn_env, None);
-                if matches!(self.store.get(base_ty), Ty::Unknown | Ty::Dynamic(_)) {
-                    if matches!(self.store.get(def_ty), Ty::Null | Ty::Undefined) {
+                let base_eff = if !self.store.is_nullable(def_ty) {
+                    let stripped = self.store.remove_undefined(base_ty);
+                    if matches!(self.store.get(stripped), Ty::Never) {
                         base_ty
+                    } else {
+                        stripped
+                    }
+                } else {
+                    base_ty
+                };
+                if matches!(self.store.get(base_eff), Ty::Unknown | Ty::Dynamic(_)) {
+                    if matches!(self.store.get(def_ty), Ty::Null | Ty::Undefined) {
+                        base_eff
                     } else if matches!(self.store.get(def_ty), Ty::Array(e) if *e == TypeStore::NEVER)
                     {
                         self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
@@ -176,7 +186,7 @@ impl<'a> InferCtx<'a> {
                     }
                 } else {
                     let widened = self.store.widen_union_literals(def_ty);
-                    self.store.union([base_ty, widened])
+                    self.store.union([base_eff, widened])
                 }
             } else if is_optional && !is_rest {
                 self.store.union([base_ty, TypeStore::UNDEFINED])
@@ -204,6 +214,12 @@ impl<'a> InferCtx<'a> {
                 param_doc_exprs.push((binding, doc_param.and_then(|dp| dp.ty.as_ref())));
             }
         }
+        if !func.is_arrow
+            && rest_param.is_none()
+            && super::func_summary::fn_uses_arguments(self.hir, func)
+        {
+            rest_param = Some(self.unannotated_param_ty());
+        }
         if !self.options.strict && jsdoc.is_some() {
             for i in (0..params.len()).rev() {
                 if params[i].optional {
@@ -211,10 +227,12 @@ impl<'a> InferCtx<'a> {
                 }
                 let (binding, doc_expr) = param_doc_exprs[i];
                 let nullable_doc = doc_expr.is_some_and(super::func_params::is_optional_jsdoc_type);
+                let unused = binding
+                    .is_some_and(|b| super::func_params::param_is_unused_in_fn(self.hir, func, b));
                 let undef_guarded = binding.is_some_and(|b| {
                     super::func_params::param_undef_guarded_in_body(self.hir, &func.body, b)
                 });
-                if nullable_doc || undef_guarded {
+                if nullable_doc || unused || undef_guarded {
                     params[i].optional = true;
                 } else {
                     break;
@@ -247,7 +265,10 @@ impl<'a> InferCtx<'a> {
             } else {
                 raw_ret
             };
-            let arity = if super::func_params::has_typed_jsdoc_params(jsdoc) {
+            let is_abstract_stub = jsdoc.is_some_and(|j| j.is_abstract)
+                && func.body.is_empty()
+                && func.expr_body.is_none();
+            let arity = if !is_abstract_stub && super::func_params::has_typed_jsdoc_params(jsdoc) {
                 ArityMode::Declared
             } else {
                 ArityMode::PlainJs
@@ -280,6 +301,8 @@ impl<'a> InferCtx<'a> {
                     is_async: func.is_async,
                 }))
             };
+            let returns_this =
+                is_method && !func.is_arrow && super::func_summary::fn_returns_this(self.hir, func);
             return self.store.function(FnSig {
                 params,
                 rest_param,
@@ -290,6 +313,7 @@ impl<'a> InferCtx<'a> {
                 arity,
                 call_kind,
                 this_ty: None,
+                returns_this,
             });
         }
 
@@ -389,6 +413,32 @@ impl<'a> InferCtx<'a> {
             self.fn_summaries.insert(b, summary_box.clone());
         }
 
+        if !self.options.strict && jsdoc.is_some() {
+            for i in (0..params.len()).rev() {
+                if params[i].optional {
+                    continue;
+                }
+                let (binding, _) = param_doc_exprs[i];
+                let forwarded_opt = binding.is_some_and(|b| {
+                    super::func_params::param_only_forwarded_to_optional(
+                        self.hir,
+                        &self.store,
+                        &self.expr_types,
+                        func,
+                        b,
+                    )
+                });
+                if forwarded_opt {
+                    params[i].optional = true;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let is_abstract_stub = jsdoc.is_some_and(|j| j.is_abstract)
+            && func.body.is_empty()
+            && func.expr_body.is_none();
         let raw_ret = if let Some(exp) = body_expected_ret {
             if let Ty::Object(exp_obj) = self.store.get(exp).clone()
                 && returns.iter().any(
@@ -414,11 +464,26 @@ impl<'a> InferCtx<'a> {
                     nominal: exp_obj.nominal,
                     open: true,
                 })
+            } else if !self.options.strict
+                && matches!(
+                    self.store.get(exp),
+                    Ty::Object(o) if o.open && o.nominal.is_none() && o.properties.is_empty() && o.string_index.is_none()
+                )
+                && !returns.is_empty()
+                && returns.iter().all(|&r| {
+                    matches!(self.store.get(r), Ty::Object(o) if o.nominal.is_some() || !o.properties.is_empty())
+                })
+            {
+                self.store.union(returns)
             } else {
                 exp
             }
         } else if returns.is_empty() {
-            TypeStore::VOID
+            if is_abstract_stub {
+                self.placeholder_ty()
+            } else {
+                TypeStore::VOID
+            }
         } else {
             let widened: Vec<TypeId> = returns
                 .into_iter()
@@ -452,7 +517,7 @@ impl<'a> InferCtx<'a> {
             raw_ret
         };
 
-        let arity = if super::func_params::has_typed_jsdoc_params(jsdoc) {
+        let arity = if !is_abstract_stub && super::func_params::has_typed_jsdoc_params(jsdoc) {
             ArityMode::Declared
         } else {
             ArityMode::PlainJs
@@ -471,6 +536,9 @@ impl<'a> InferCtx<'a> {
             None
         };
 
+        let returns_this =
+            is_method && !func.is_arrow && super::func_summary::fn_returns_this(self.hir, func);
+
         self.store.function(FnSig {
             params,
             rest_param,
@@ -481,6 +549,7 @@ impl<'a> InferCtx<'a> {
             arity,
             call_kind,
             this_ty,
+            returns_this,
         })
     }
 }

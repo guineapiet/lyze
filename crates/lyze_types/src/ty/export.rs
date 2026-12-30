@@ -26,6 +26,7 @@ pub struct ExportedFnSig {
     pub arity: ArityMode,
     pub call_kind: FnCallKind,
     pub this_ty: Option<Box<ExportedTy>>,
+    pub returns_this: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -599,5 +600,6 @@ fn export_fn_sig(
         this_ty: sig
             .this_ty
             .map(|t| Box::new(export_ty_inline(store, t, depth, seen_nominals, arena))),
+        returns_this: sig.returns_this,
     }
 }

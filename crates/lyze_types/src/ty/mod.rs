@@ -79,6 +79,7 @@ pub struct FnSig {
     pub arity: ArityMode,
     pub call_kind: FnCallKind,
     pub this_ty: Option<TypeId>,
+    pub returns_this: bool,
 }
 
 impl FnSig {
@@ -93,6 +94,7 @@ impl FnSig {
             arity: ArityMode::Declared,
             call_kind: FnCallKind::Function,
             this_ty: None,
+            returns_this: false,
         }
     }
 }

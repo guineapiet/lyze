@@ -257,9 +257,23 @@ impl TypeStore {
                 .all(|&m| self.is_assignable_inner(m, dst, depth + 1));
         }
         if let Ty::Union(dst_members) = d {
-            return dst_members
+            if dst_members
                 .iter()
-                .any(|&m| self.is_assignable_inner(src, m, depth + 1));
+                .any(|&m| self.is_assignable_inner(src, m, depth + 1))
+            {
+                return true;
+            }
+            if let Ty::Array(se) = s
+                && let Ty::Union(src_elems) = self.get(*se)
+                && src_elems.iter().all(|&em| {
+                    dst_members.iter().any(|&dm| {
+                        matches!(self.get(dm), Ty::Array(de) if self.is_assignable_inner(em, *de, depth + 1))
+                    })
+                })
+            {
+                return true;
+            }
+            return false;
         }
 
         match (s, d) {
@@ -298,6 +312,36 @@ impl TypeStore {
             (Ty::Tuple(se), Ty::Array(de)) => se
                 .iter()
                 .all(|&a| self.is_assignable_inner(a, *de, depth + 1)),
+            (
+                Ty::Array(_) | Ty::Tuple(_) | Ty::Callable(_) | Ty::Map(..) | Ty::Set(_),
+                Ty::Object(do_),
+            ) if do_.open
+                && do_.nominal.is_none()
+                && do_.properties.is_empty()
+                && do_.string_index.is_none() =>
+            {
+                true
+            }
+            (Ty::Object(so), Ty::Array(de))
+                if so.nominal.is_some_and(|sn| {
+                    self.is_stdlib_nominal(sn)
+                        && matches!(
+                            self.nominal_name(sn),
+                            "Int8Array"
+                                | "Uint8Array"
+                                | "Uint8ClampedArray"
+                                | "Int16Array"
+                                | "Uint16Array"
+                                | "Int32Array"
+                                | "Uint32Array"
+                                | "Float16Array"
+                                | "Float32Array"
+                                | "Float64Array"
+                        )
+                }) && self.is_assignable_inner(TypeStore::NUMBER, *de, depth + 1) =>
+            {
+                true
+            }
             (Ty::Promise(si), Ty::Promise(di)) => self.is_assignable_inner(*si, *di, depth + 1),
             (Ty::Map(sk, sv), Ty::Map(dk, dv)) => {
                 self.is_assignable_inner(*sk, *dk, depth + 1)

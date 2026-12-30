@@ -83,6 +83,214 @@ fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
     }
 }
 
+pub(super) fn fn_uses_arguments(hir: &HirUnit, func: &FunctionData) -> bool {
+    if func.is_arrow {
+        return false;
+    }
+    if let Some(e) = func.expr_body
+        && expr_uses_arguments(hir, e)
+    {
+        return true;
+    }
+    stmts_use_arguments(hir, &func.body)
+}
+
+fn stmts_use_arguments(hir: &HirUnit, stmts: &[StmtId]) -> bool {
+    stmts.iter().any(|&sid| stmt_uses_arguments(hir, sid))
+}
+
+fn stmt_uses_arguments(hir: &HirUnit, sid: StmtId) -> bool {
+    match &hir.stmts[sid.0 as usize] {
+        Stmt::Expr(e) | Stmt::Throw(e) => expr_uses_arguments(hir, *e),
+        Stmt::Return(Some(e)) => expr_uses_arguments(hir, *e),
+        Stmt::VarDecl { declarators, .. } => declarators
+            .iter()
+            .any(|d| d.init.is_some_and(|e| expr_uses_arguments(hir, e))),
+        Stmt::Block(ss) => stmts_use_arguments(hir, ss),
+        Stmt::If {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_uses_arguments(hir, *test)
+                || stmt_uses_arguments(hir, *consequent)
+                || alternate.is_some_and(|a| stmt_uses_arguments(hir, a))
+        }
+        Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
+            expr_uses_arguments(hir, *test) || stmt_uses_arguments(hir, *body)
+        }
+        Stmt::For {
+            init,
+            test,
+            update,
+            body,
+        } => {
+            init.is_some_and(|i| stmt_uses_arguments(hir, i))
+                || test.is_some_and(|t| expr_uses_arguments(hir, t))
+                || update.is_some_and(|u| expr_uses_arguments(hir, u))
+                || stmt_uses_arguments(hir, *body)
+        }
+        Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
+            expr_uses_arguments(hir, *right) || stmt_uses_arguments(hir, *body)
+        }
+        Stmt::Switch {
+            discriminant,
+            cases,
+        } => {
+            expr_uses_arguments(hir, *discriminant)
+                || cases.iter().any(|c| {
+                    c.test.is_some_and(|t| expr_uses_arguments(hir, t))
+                        || stmts_use_arguments(hir, &c.stmts)
+                })
+        }
+        Stmt::Try {
+            block,
+            catch_body,
+            finally_body,
+            ..
+        } => {
+            stmts_use_arguments(hir, block)
+                || catch_body
+                    .as_deref()
+                    .is_some_and(|cb| stmts_use_arguments(hir, cb))
+                || finally_body
+                    .as_deref()
+                    .is_some_and(|fb| stmts_use_arguments(hir, fb))
+        }
+        _ => false,
+    }
+}
+
+fn expr_uses_arguments(hir: &HirUnit, eid: ExprId) -> bool {
+    match &hir.exprs[eid.0 as usize] {
+        Expr::Ident { ref_id } => {
+            let r = &hir.references[ref_id.0 as usize];
+            r.resolved.is_none() && r.name.as_ref() == "arguments"
+        }
+        Expr::Function(f) if f.is_arrow => {
+            f.expr_body.is_some_and(|e| expr_uses_arguments(hir, e))
+                || stmts_use_arguments(hir, &f.body)
+        }
+        Expr::Function(_) | Expr::Class(_) => false,
+        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
+            expr_uses_arguments(hir, *object)
+        }
+        Expr::Index { object, index, .. } => {
+            expr_uses_arguments(hir, *object) || expr_uses_arguments(hir, *index)
+        }
+        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+            expr_uses_arguments(hir, *callee)
+                || args.iter().any(|&a| expr_uses_arguments(hir, a.expr_id()))
+        }
+        Expr::Sequence(exprs) => exprs.iter().any(|&e| expr_uses_arguments(hir, e)),
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            expr_uses_arguments(hir, *left) || expr_uses_arguments(hir, *right)
+        }
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_uses_arguments(hir, *test)
+                || expr_uses_arguments(hir, *consequent)
+                || expr_uses_arguments(hir, *alternate)
+        }
+        Expr::Assign { target, value, .. } => {
+            let target_uses = match target {
+                lyze_hir::AssignTarget::Member { object, .. } => expr_uses_arguments(hir, *object),
+                lyze_hir::AssignTarget::Index { object, index } => {
+                    expr_uses_arguments(hir, *object) || expr_uses_arguments(hir, *index)
+                }
+                lyze_hir::AssignTarget::Binding { .. }
+                | lyze_hir::AssignTarget::Pattern { .. }
+                | lyze_hir::AssignTarget::Other => false,
+            };
+            target_uses || expr_uses_arguments(hir, *value)
+        }
+        Expr::Array(items) => items.iter().any(|it| match it {
+            ArrayItem::Expr(e) | ArrayItem::Spread(e) => expr_uses_arguments(hir, *e),
+        }),
+        Expr::Object(props) => props.iter().any(|p| match p {
+            ObjectProp::Prop { value, .. } | ObjectProp::Spread(value) => {
+                expr_uses_arguments(hir, *value)
+            }
+            ObjectProp::Computed { key, value } => {
+                expr_uses_arguments(hir, *key) || expr_uses_arguments(hir, *value)
+            }
+        }),
+        Expr::Template { exprs, .. } => exprs.iter().any(|&e| expr_uses_arguments(hir, e)),
+        _ => false,
+    }
+}
+
+pub(super) fn fn_returns_this(hir: &HirUnit, func: &FunctionData) -> bool {
+    if func.is_arrow || func.is_async {
+        return false;
+    }
+    if let Some(e) = func.expr_body {
+        return matches!(hir.exprs[e.0 as usize], Expr::This);
+    }
+    let mut saw_return_this = false;
+    let mut ok = true;
+    check_stmts_return_this(hir, &func.body, &mut saw_return_this, &mut ok);
+    saw_return_this && ok
+}
+
+fn check_stmts_return_this(hir: &HirUnit, stmts: &[StmtId], saw: &mut bool, ok: &mut bool) {
+    for &sid in stmts {
+        if !*ok {
+            return;
+        }
+        match &hir.stmts[sid.0 as usize] {
+            Stmt::Return(Some(e)) => {
+                if matches!(hir.exprs[e.0 as usize], Expr::This) {
+                    *saw = true;
+                } else {
+                    *ok = false;
+                }
+            }
+            Stmt::Return(None) => *ok = false,
+            Stmt::Block(ss) => check_stmts_return_this(hir, ss, saw, ok),
+            Stmt::If {
+                consequent,
+                alternate,
+                ..
+            } => {
+                check_stmts_return_this(hir, &[*consequent], saw, ok);
+                if let Some(a) = alternate {
+                    check_stmts_return_this(hir, &[*a], saw, ok);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
+                check_stmts_return_this(hir, &[*body], saw, ok);
+            }
+            Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } => {
+                check_stmts_return_this(hir, &[*body], saw, ok);
+            }
+            Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    check_stmts_return_this(hir, &c.stmts, saw, ok);
+                }
+            }
+            Stmt::Try {
+                block,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                check_stmts_return_this(hir, block, saw, ok);
+                if let Some(cb) = catch_body.as_deref() {
+                    check_stmts_return_this(hir, cb, saw, ok);
+                }
+                if let Some(fb) = finally_body.as_deref() {
+                    check_stmts_return_this(hir, fb, saw, ok);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
     match &hir.exprs[eid.0 as usize] {
         Expr::This | Expr::Super => true,

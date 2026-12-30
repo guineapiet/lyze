@@ -236,5 +236,6 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
         arity: sig.arity,
         call_kind: sig.call_kind,
         this_ty: sig.this_ty.as_deref().map(|t| import_ty(store, t)),
+        returns_this: sig.returns_this,
     }
 }

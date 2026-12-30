@@ -4,6 +4,7 @@ mod member;
 mod regex;
 mod sig;
 mod special;
+mod special_builtins;
 
 use lyze_hir::{CallArg, Expr, ExprId};
 
@@ -584,6 +585,21 @@ impl<'a> InferCtx<'a> {
         }
         if let Some(ret) = summary_ret {
             return ret;
+        }
+        if sig.returns_this
+            && let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+        {
+            let recv_ty = self
+                .expr_types
+                .get(recv.0 as usize)
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN);
+            let non_null_recv = self.store.remove_nullish(recv_ty);
+            if matches!(self.store.get(non_null_recv), Ty::Object(o) if o.nominal.is_some())
+                && self.store.is_assignable(non_null_recv, sig.ret)
+            {
+                return non_null_recv;
+            }
         }
         self.instantiate_sig_ret(sig, &arg_tys)
     }
