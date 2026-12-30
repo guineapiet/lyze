@@ -1,11 +1,13 @@
 mod call;
 mod class;
+mod dom;
 mod exports;
 mod expr;
 mod flow;
 mod func;
 mod heap_ops;
 mod narrow;
+mod setup;
 mod stmt;
 mod temporal;
 
@@ -90,12 +92,20 @@ pub struct TypeDiagnostic {
     pub help: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HtmlDomContext {
+    pub element_ids: Vec<(Box<str>, Box<str>, u32)>,
+    pub script_index: u32,
+    pub is_module_or_defer: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct InferOptions {
     pub strict: bool,
     pub env: EnvKind,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
     pub imported_types: Vec<(BindingId, ExportedTy)>,
+    pub html_dom: Option<HtmlDomContext>,
 }
 
 impl Default for InferOptions {
@@ -105,6 +115,7 @@ impl Default for InferOptions {
             env: EnvKind::Browser,
             external_globals: Vec::new(),
             imported_types: Vec::new(),
+            html_dom: None,
         }
     }
 }
@@ -180,12 +191,31 @@ pub(super) struct InferCtx<'a> {
     pub(super) pending_arm_deltas:
         HashMap<ExprId, (crate::heap::AllocId, Vec<(TypeId, HeapDelta)>)>,
     pub(super) class_init_fields: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
+    pub(super) in_fn_depth: u32,
+    pub(super) top_level_fn_decls: HashMap<BindingId, FunctionData>,
+    pub(super) top_level_fn_order: Vec<BindingId>,
+    pub(super) checked_top_level_fns: HashSet<BindingId>,
+    pub(super) in_setup_fn_stack: HashSet<BindingId>,
+    pub(super) setup_call_depth: u8,
+    pub(super) setup_fn_writes: HashMap<BindingId, HashMap<BindingId, TypeId>>,
+    pub(super) uninit_or_placeholder_bindings: HashSet<BindingId>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
     let mut store = TypeStore::new();
     let builtins = populate_builtins(&mut store, options.env);
     let mut globals = builtins.globals.clone();
+    if !options.strict
+        && let Some(dom) = &options.html_dom
+    {
+        for (id, tag, _) in &dom.element_ids {
+            if dom::is_valid_js_ident(id) && !globals.contains_key(id.as_ref()) {
+                let iface = dom::html_tag_to_interface_name(tag);
+                let ty = crate::stdlib_bridge::ensure_stdlib_nominal(&mut store, iface);
+                globals.insert(id.clone(), ty);
+            }
+        }
+    }
     for (name, exp_ty) in &options.external_globals {
         let id = import_ty(&mut store, exp_ty);
         globals.insert(name.clone(), id);
@@ -264,6 +294,14 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         pending_expr_fact: None,
         pending_arm_deltas: HashMap::new(),
         class_init_fields: HashMap::new(),
+        in_fn_depth: 0,
+        top_level_fn_decls: HashMap::new(),
+        top_level_fn_order: Vec::new(),
+        checked_top_level_fns: HashSet::new(),
+        in_setup_fn_stack: HashSet::new(),
+        setup_call_depth: 0,
+        setup_fn_writes: HashMap::new(),
+        uninit_or_placeholder_bindings: HashSet::new(),
     };
 
     let init_ty = if options.strict {
@@ -280,7 +318,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     }
 
     ctx.predeclare_hoisted(&mut env);
-    ctx.infer_stmt_list(&hir.root_stmts, &mut env);
+    ctx.collect_top_level_fn_decls(&hir.root_stmts);
+    ctx.infer_root_stmt_list(&hir.root_stmts, &mut env);
     ctx.drain_temporal_frame();
 
     for i in 0..bind_len {

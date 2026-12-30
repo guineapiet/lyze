@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use lyze_hir::{
     AssignTarget, ClassData, ClassMethodKind, Expr, ExprId, FunctionData, JsDocInfo, ObjectProp,
@@ -140,15 +140,26 @@ impl<'a> InferCtx<'a> {
         }
 
         let mut literal_init_fields: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
+        let mut annotated_fields: HashSet<Box<str>> = HashSet::new();
+        let mut placeholder_null_fields: HashSet<Box<str>> = HashSet::new();
         for field in &class.fields {
             let f_jsdoc = field.jsdoc.as_ref();
             let ann_ty = f_jsdoc
                 .and_then(|j| j.type_ann.as_ref())
                 .map(|expr| self.eval_type(expr));
+            if ann_ty.is_some() && !field.is_static {
+                annotated_fields.insert(field.name.clone());
+            }
             let field_ty = if let Some(init) = field.init {
                 let raw = self.infer_expr(init, env, ann_ty);
                 if !field.is_static && field.name.starts_with('#') {
                     literal_init_fields.insert(field.name.clone(), raw);
+                }
+                if !field.is_static
+                    && ann_ty.is_none()
+                    && matches!(self.store.get(raw), Ty::Null | Ty::Undefined)
+                {
+                    placeholder_null_fields.insert(field.name.clone());
                 }
                 if let Some(a) = ann_ty {
                     a
@@ -158,6 +169,9 @@ impl<'a> InferCtx<'a> {
                     self.store.widen_union_literals(raw)
                 }
             } else {
+                if !field.is_static && ann_ty.is_none() {
+                    placeholder_null_fields.insert(field.name.clone());
+                }
                 ann_ty.unwrap_or(TypeStore::UNDEFINED)
             };
             let entry = PropEntry {
@@ -280,7 +294,17 @@ impl<'a> InferCtx<'a> {
                     let ann_ty = e_jsdoc
                         .and_then(|j| j.type_ann.as_ref())
                         .map(|expr| self.eval_type(expr));
+                    if ann_ty.is_some() {
+                        annotated_fields.insert(prop.clone());
+                        placeholder_null_fields.remove(&prop);
+                    }
                     let val_ty = self.infer_expr(value, &mut ctor_env, ann_ty);
+                    if ann_ty.is_none()
+                        && !annotated_fields.contains(&prop)
+                        && matches!(self.store.get(val_ty), Ty::Null | Ty::Undefined)
+                    {
+                        placeholder_null_fields.insert(prop.clone());
+                    }
                     let widened = if let Some(a) = ann_ty {
                         a
                     } else if matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
@@ -367,6 +391,40 @@ impl<'a> InferCtx<'a> {
                     visibility: prop_visibility(&method.name, m_jsdoc),
                 },
             );
+        }
+
+        if !placeholder_null_fields.is_empty() {
+            let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
+            for method in class.methods.iter().filter(|m| !m.is_static) {
+                self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
+            }
+            for prop_name in &placeholder_null_fields {
+                if annotated_fields.contains(prop_name) {
+                    continue;
+                }
+                let Some(written_tys) = method_writes.get(prop_name) else {
+                    continue;
+                };
+                let non_null_tys: Vec<TypeId> = written_tys
+                    .iter()
+                    .copied()
+                    .filter(|&t| t != TypeStore::UNKNOWN && !self.store.is_nullable(t))
+                    .collect();
+                if non_null_tys.is_empty() {
+                    continue;
+                }
+                let merged_non_null = self.store.union(non_null_tys);
+                if let Some(entry) = instance_props.get_mut(prop_name) {
+                    if self.options.strict {
+                        entry.ty = self.store.union([entry.ty, merged_non_null]);
+                    } else if matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined) {
+                        entry.ty = merged_non_null;
+                    } else {
+                        let stripped = self.store.remove_nullish(entry.ty);
+                        entry.ty = self.store.union([stripped, merged_non_null]);
+                    }
+                }
+            }
         }
 
         let final_inst_base =
@@ -591,6 +649,75 @@ impl<'a> InferCtx<'a> {
                             }
                         }
                     }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_this_writes_in_stmts(
+        &self,
+        stmts: &[StmtId],
+        out: &mut BTreeMap<Box<str>, Vec<TypeId>>,
+    ) {
+        for &sid in stmts {
+            self.collect_this_writes_in_stmt(sid, out);
+        }
+    }
+
+    fn collect_this_writes_in_stmt(
+        &self,
+        sid: StmtId,
+        out: &mut BTreeMap<Box<str>, Vec<TypeId>>,
+    ) {
+        match &self.hir.stmts[sid.0 as usize] {
+            Stmt::Expr(eid) => {
+                if let Expr::Assign {
+                    target: AssignTarget::Member { object, prop },
+                    value,
+                    ..
+                } = &self.hir.exprs[eid.0 as usize]
+                    && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                {
+                    let vt = self.expr_types[value.0 as usize];
+                    if vt != TypeStore::UNKNOWN {
+                        out.entry(prop.clone()).or_default().push(vt);
+                    }
+                }
+            }
+            Stmt::Block(stmts) => self.collect_this_writes_in_stmts(stmts, out),
+            Stmt::If {
+                consequent,
+                alternate,
+                ..
+            } => {
+                self.collect_this_writes_in_stmt(*consequent, out);
+                if let Some(alt) = alternate {
+                    self.collect_this_writes_in_stmt(*alt, out);
+                }
+            }
+            Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForIn { body, .. }
+            | Stmt::ForOf { body, .. } => self.collect_this_writes_in_stmt(*body, out),
+            Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    self.collect_this_writes_in_stmts(&c.stmts, out);
+                }
+            }
+            Stmt::Try {
+                block,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                self.collect_this_writes_in_stmts(block, out);
+                if let Some(cb) = catch_body {
+                    self.collect_this_writes_in_stmts(cb, out);
+                }
+                if let Some(fb) = finally_body {
+                    self.collect_this_writes_in_stmts(fb, out);
                 }
             }
             _ => {}

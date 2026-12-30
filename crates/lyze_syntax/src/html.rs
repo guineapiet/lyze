@@ -36,6 +36,7 @@ pub struct ScriptDescriptor {
 pub struct HtmlStructure {
     pub base_href: Option<BaseHref>,
     pub scripts: Vec<ScriptDescriptor>,
+    pub element_ids: Vec<(Box<str>, Box<str>, u32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +146,7 @@ enum TrackedAttr {
     Src,
     Type,
     Href,
+    Id,
 }
 
 #[derive(Default)]
@@ -212,6 +214,8 @@ struct ScriptEmitter<'a> {
     attr_value_end: usize,
     attr_value_had_bytes: bool,
     attr_is_duplicate: bool,
+    has_id: bool,
+    id_val: Vec<u8>,
     script_attrs: ScriptAttrs,
     base_attrs: BaseAttrs,
 
@@ -237,6 +241,8 @@ impl<'a> ScriptEmitter<'a> {
             attr_value_end: 0,
             attr_value_had_bytes: false,
             attr_is_duplicate: false,
+            has_id: false,
+            id_val: Vec::new(),
             script_attrs: ScriptAttrs::default(),
             base_attrs: BaseAttrs::default(),
             template_depth: 0,
@@ -296,6 +302,19 @@ impl<'a> ScriptEmitter<'a> {
     }
 
     fn classify_current_attr(&mut self) {
+        if self.template_depth == 0
+            && self.tracked_tag != TrackedTag::Template
+            && self.attr_name.eq_ignore_ascii_case(b"id")
+        {
+            if self.has_id {
+                self.attr_is_duplicate = true;
+            } else {
+                self.has_id = true;
+                self.tracked_attr = TrackedAttr::Id;
+            }
+            self.attr_name.clear();
+            return;
+        }
         match self.tracked_tag {
             TrackedTag::Script => {
                 if self.attr_name.eq_ignore_ascii_case(b"src") {
@@ -418,6 +437,8 @@ impl Emitter for ScriptEmitter<'_> {
         self.tracked_attr = TrackedAttr::None;
         self.attr_is_duplicate = false;
         self.attr_value_had_bytes = false;
+        self.has_id = false;
+        self.id_val.clear();
     }
 
     fn init_end_tag(&mut self) {
@@ -439,6 +460,22 @@ impl Emitter for ScriptEmitter<'_> {
             Some(TagKind::Start) => {
                 self.last_start_tag.clear();
                 self.last_start_tag.extend_from_slice(&self.tag_name);
+
+                if self.template_depth == 0
+                    && self.tracked_tag != TrackedTag::Template
+                    && self.has_id
+                    && !self.id_val.is_empty()
+                {
+                    let id_str = bytes_to_box_str(&self.id_val);
+                    let tag_lower = String::from_utf8_lossy(&self.tag_name)
+                        .to_ascii_lowercase()
+                        .into_boxed_str();
+                    let before_script_index = to_u32(self.out.structure.scripts.len());
+                    self.out
+                        .structure
+                        .element_ids
+                        .push((id_str, tag_lower, before_script_index));
+                }
 
                 match self.tracked_tag {
                     TrackedTag::Script => {
@@ -565,7 +602,9 @@ impl Emitter for ScriptEmitter<'_> {
     }
 
     fn push_attribute_name(&mut self, s: &[u8]) {
-        if matches!(self.tracked_tag, TrackedTag::Script | TrackedTag::Base) {
+        if matches!(self.tracked_tag, TrackedTag::Script | TrackedTag::Base)
+            || (self.template_depth == 0 && self.tracked_tag != TrackedTag::Template)
+        {
             self.attr_name.extend_from_slice(s);
         }
     }
@@ -577,6 +616,10 @@ impl Emitter for ScriptEmitter<'_> {
         self.attr_value_end = self.position;
         self.attr_value_had_bytes = true;
         if self.attr_is_duplicate {
+            return;
+        }
+        if self.tracked_attr == TrackedAttr::Id {
+            self.id_val.extend_from_slice(s);
             return;
         }
         match (self.tracked_tag, self.tracked_attr) {

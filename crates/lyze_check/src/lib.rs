@@ -138,6 +138,7 @@ pub fn check_file_with_options(
                     env: env_kind,
                     external_globals: Vec::new(),
                     imported_types,
+                    html_dom: None,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
                 push_type_diagnostics(
@@ -199,6 +200,7 @@ pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) ->
                     env: env_kind,
                     external_globals: Vec::new(),
                     imported_types,
+                    html_dom: None,
                 },
             );
             vec![InferredUnit {

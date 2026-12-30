@@ -91,6 +91,9 @@ impl<'a> InferCtx<'a> {
         }
 
         let _ = env;
+        if let Some(doc_ty) = self.phase_aware_document_prop(obj_ty, prop) {
+            return self.record_expr(expr_id, doc_ty);
+        }
         self.check_member_visibility(expr_id, obj_ty, prop);
         let ty = self.lookup_member_union(expr_id, obj_ty, prop, false);
         self.record_expr(expr_id, ty)

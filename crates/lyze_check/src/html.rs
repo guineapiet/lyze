@@ -9,7 +9,9 @@ use lyze_hir::{
 };
 
 use lyze_resolve::{ResolutionResult, document_import_map, resolve_html_script_src};
-use lyze_types::{EnvKind, ExportedTy, InferOptions, UnitInferenceResult, infer_unit};
+use lyze_types::{
+    EnvKind, ExportedTy, HtmlDomContext, InferOptions, UnitInferenceResult, infer_unit,
+};
 
 use crate::builtins::{is_builtin_global, is_restricted_global};
 use crate::modules::{
@@ -202,12 +204,25 @@ fn script_base_offset(script_spans: Option<&ScriptSpans>) -> u32 {
         .map_or(0, |span| span.start)
 }
 
+fn is_valid_html_global_id(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_embedded_script(
     db: &dyn Db,
     file: SourceFile,
     script: &ScriptDescriptor,
     base_offset: u32,
     options: CheckOptions,
+    structure: &lyze_hir::HtmlStructure,
     env: Option<&ClassicGlobalEnv>,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
 ) -> InferredUnit {
@@ -233,6 +248,11 @@ fn process_embedded_script(
         Vec::new()
     };
 
+    let html_dom = Some(HtmlDomContext {
+        element_ids: structure.element_ids.clone(),
+        script_index: script.index,
+        is_module_or_defer: script.kind == ScriptKind::Module || script.defer,
+    });
     let external_globals = env.map_or_else(Vec::new, |e| e.top_level_types.clone());
     let inference = infer_unit(
         &hir,
@@ -241,6 +261,7 @@ fn process_embedded_script(
             env: EnvKind::Browser,
             external_globals,
             imported_types,
+            html_dom,
         },
     );
 
@@ -258,9 +279,18 @@ fn process_embedded_script(
             &unit_sm,
             base_offset,
             false,
-            |name| match env {
-                Some(e) => e.is_allowed_global(name),
-                None => is_builtin_global(name, EnvKind::Browser),
+            |name| {
+                let is_named_elem = !options.strict
+                    && is_valid_html_global_id(name)
+                    && structure
+                        .element_ids
+                        .iter()
+                        .any(|(id, _, _)| id.as_ref() == name);
+                is_named_elem
+                    || match env {
+                        Some(e) => e.is_allowed_global(name),
+                        None => is_builtin_global(name, EnvKind::Browser),
+                    }
             },
             suppress_unresolved,
             diags,
@@ -453,6 +483,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            structure,
             Some(&env),
             diagnostics.as_deref_mut(),
         );
@@ -516,6 +547,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            structure,
             Some(&env),
             diagnostics.as_deref_mut(),
         );
@@ -564,6 +596,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            structure,
             Some(&env),
             diagnostics.as_deref_mut(),
         );
@@ -583,6 +616,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            structure,
             None,
             diagnostics.as_deref_mut(),
         );

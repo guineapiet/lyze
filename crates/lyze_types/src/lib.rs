@@ -18,7 +18,7 @@ pub use crate::heap::{
     KeyLit, KeyWitness, MutabilityTier, ReduceThrow, ShapeFact, TupleCorrelation, UpperBoundEdge,
 };
 pub use crate::infer::{
-    InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
+    HtmlDomContext, InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
 };
 pub use crate::summary::{
     BddArena, BddNode, CallEvalResult, CallThrowInfo, CallbackTemporal, CompiledSummary, ErrShape,
@@ -289,8 +289,14 @@ mod tests {
         );
         assert_eq!(diag_codes(&r3_strict), vec![TypeDiagCode::WrongArity]);
 
-        let (_, r3_many) = infer_js(
+        let (_, r3_many_plain) = infer_js(
             "function f(a, b) { return a; } f(1, 2, 3);\n",
+            InferOptions::default(),
+        );
+        assert!(r3_many_plain.diagnostics.is_empty());
+
+        let (_, r3_many) = infer_js(
+            "/** @param {number} a @param {number} b */\nfunction f(a, b) { return a; } f(1, 2, 3);\n",
             InferOptions::default(),
         );
         assert_eq!(diag_codes(&r3_many), vec![TypeDiagCode::WrongArity]);

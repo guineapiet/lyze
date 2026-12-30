@@ -186,7 +186,7 @@ impl<'a> InferCtx<'a> {
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "document"
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
-            && matches!(prop, "createElement" | "querySelector")
+            && matches!(prop, "createElement" | "querySelector" | "getElementById")
             && let Some(&arg0) = args.first()
             && let Expr::Str(tag) = self.hir.exprs[arg0.0 as usize].clone()
         {
@@ -197,13 +197,42 @@ impl<'a> InferCtx<'a> {
             if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
                 self.record_expr(callee, mty);
             }
-            if let Some(elem_ty) =
-                crate::stdlib_bridge::tag_name_element_type(&mut self.store, &tag)
+            if prop == "getElementById" {
+                if let Some(elem_ty) = self.lookup_html_id_type(&tag) {
+                    return Some(elem_ty);
+                }
+            } else if prop == "querySelector"
+                && let Some(id) = tag.strip_prefix('#')
+                && !id.is_empty()
+                && !id.contains([' ', '.', '>', '+', '~', '[', ':', ','])
+                && let Some(elem_ty) = self.lookup_html_id_type(id)
+            {
+                return Some(elem_ty);
+            } else if prop != "getElementById"
+                && let Some(elem_ty) =
+                    crate::stdlib_bridge::tag_name_element_type(&mut self.store, &tag)
             {
                 if prop == "createElement" {
                     return Some(elem_ty);
                 }
                 return Some(self.store.union([elem_ty, TypeStore::NULL]));
+            }
+        }
+
+        if prop == "getContext"
+            && self.is_canvas_type(recv_ty)
+            && let Some(&arg0) = args.first()
+            && let Expr::Str(kind) = self.hir.exprs[arg0.0 as usize].clone()
+        {
+            let _ = self.infer_expr(arg0, env, None);
+            for &extra in args.iter().skip(1) {
+                let _ = self.infer_expr(extra, env, None);
+            }
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            if let Some(ctx_ty) = self.canvas_context_type(&kind) {
+                return Some(ctx_ty);
             }
         }
 

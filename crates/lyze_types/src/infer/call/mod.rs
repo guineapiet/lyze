@@ -134,6 +134,14 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        let setup_fn_ty = if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
+            && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+        {
+            self.maybe_run_sync_setup_call(fn_b, env)
+        } else {
+            None
+        };
+
         let callee_ty = if let Some((receiver, recv_ty, prop, mem_opt)) = pre_member {
             if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(receiver)
                 && let Some(narrowed) = env.get_member(b, &prop)
@@ -144,6 +152,8 @@ impl<'a> InferCtx<'a> {
             }
         } else if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, None);
+            self.record_expr(callee, ty)
+        } else if let Some(ty) = setup_fn_ty {
             self.record_expr(callee, ty)
         } else {
             self.infer_expr(callee, env, None)

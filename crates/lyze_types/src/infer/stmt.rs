@@ -395,6 +395,13 @@ impl<'a> InferCtx<'a> {
             }
 
             self.bind_pattern(&decl.pattern, final_ty, env);
+            if let Pattern::Ident(b) = &decl.pattern
+                && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0)
+                && annotated_ty.is_none()
+                && matches!(self.store.get(init_ty), Ty::Undefined | Ty::Null)
+            {
+                self.uninit_or_placeholder_bindings.insert(*b);
+            }
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
                 if let Some((pid, fact)) = self.pending_expr_fact.take()
                     && pid == init_expr

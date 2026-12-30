@@ -199,6 +199,7 @@ impl<'a> InferCtx<'a> {
         self.throws_stack.push((Vec::new(), false));
         self.temporal_stack
             .push(super::temporal::TemporalFrame::default());
+        self.in_fn_depth += 1;
         if let Some(expr_body) = func.expr_body {
             let ty = self.infer_expr(expr_body, &mut fn_env, None);
             if let Some(exp) = body_expected_ret
@@ -234,6 +235,7 @@ impl<'a> InferCtx<'a> {
         } else {
             self.drain_temporal_frame();
         }
+        self.in_fn_depth -= 1;
         let (collected_throws, _) = self.throws_stack.pop().unwrap_or_default();
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();

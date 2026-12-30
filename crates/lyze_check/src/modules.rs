@@ -179,6 +179,7 @@ pub fn module_summary<'db>(
             env,
             external_globals: Vec::new(),
             imported_types,
+            html_dom: None,
         },
     );
 
@@ -277,6 +278,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             env: EnvKind::Browser,
             external_globals: Vec::new(),
             imported_types: Vec::new(),
+            html_dom: None,
         },
     );
 
