@@ -9,6 +9,7 @@ use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resol
 const MAX_DEP_FILES: usize = 256;
 const MAX_DEP_DEPTH: usize = 8;
 const MAX_DEP_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_NODE_MODULES_DTS_BYTES: u64 = 1024 * 1024;
 
 fn has_node_modules_component(path: &Path) -> bool {
     path.components()
@@ -148,10 +149,18 @@ pub fn hydrate_reachable_dependencies(db: &mut RootDatabase, seeds: &[SourceFile
             if loaded_count >= MAX_DEP_FILES {
                 break;
             }
-            if has_node_modules_component(&raw_path) {
-                continue;
-            }
-            let path = find_disk_sibling_dts(&raw_path).unwrap_or(raw_path);
+            let in_node_modules = has_node_modules_component(&raw_path);
+            let path = if in_node_modules {
+                if FileKind::from_path(&raw_path) == Some(FileKind::Dts) {
+                    raw_path
+                } else if let Some(dts) = find_disk_sibling_dts(&raw_path) {
+                    dts
+                } else {
+                    continue;
+                }
+            } else {
+                find_disk_sibling_dts(&raw_path).unwrap_or(raw_path)
+            };
             if let Some(existing) = db.file_for_path(&path) {
                 if visited.insert(existing) {
                     queue.push_back((existing, depth + 1, next_host));
@@ -167,7 +176,12 @@ pub fn hydrate_reachable_dependencies(db: &mut RootDatabase, seeds: &[SourceFile
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
-            if meta.len() > MAX_DEP_FILE_BYTES {
+            let max_bytes = if in_node_modules {
+                MAX_NODE_MODULES_DTS_BYTES
+            } else {
+                MAX_DEP_FILE_BYTES
+            };
+            if meta.len() > max_bytes {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {

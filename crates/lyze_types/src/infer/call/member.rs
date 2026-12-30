@@ -347,12 +347,11 @@ impl<'a> InferCtx<'a> {
                     if let Some(nom) = obj.nominal
                         && self.store.is_stdlib_nominal(nom)
                     {
-                        match self.store.nominal_name(nom) {
-                            "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array"
-                            | "Uint16Array" | "Int32Array" | "Uint32Array" | "Float16Array"
-                            | "Float32Array" | "Float64Array" => return TypeStore::NUMBER,
-                            "BigInt64Array" | "BigUint64Array" => return TypeStore::BIGINT,
-                            _ => {}
+                        let name = self.store.nominal_name(nom).to_owned();
+                        if let Some(elem) =
+                            crate::ty::typed_array_elem_ty_for_name(&mut self.store, &name)
+                        {
+                            return elem;
                         }
                     }
                 }

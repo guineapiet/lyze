@@ -15,20 +15,9 @@ pub(super) struct MethodTarget<'a> {
 
 impl<'a> InferCtx<'a> {
     pub(super) fn unpack_spread_elem(&mut self, ty: TypeId) -> TypeId {
-        match self.store.get(ty).clone() {
-            Ty::Array(elem) | Ty::Set(elem) => elem,
-            Ty::Tuple(items) => {
-                if items.is_empty() {
-                    TypeStore::NEVER
-                } else {
-                    self.store.union(items)
-                }
-            }
-            Ty::Object(obj) => obj.number_index.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED),
-            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => TypeStore::STRING,
-            Ty::Dynamic(_) | Ty::Any => TypeStore::DYNAMIC_UNRESOLVED,
-            _ => TypeStore::DYNAMIC_UNRESOLVED,
-        }
+        self.store
+            .iterable_elem_ty(ty)
+            .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
     }
 
     fn infer_descriptor_with_this(
@@ -224,6 +213,69 @@ impl<'a> InferCtx<'a> {
                 sig.this_ty = None;
             }
             return Some(self.store.callable(c));
+        }
+        if prop == "addEventListener" && arg_ids.len() >= 2 {
+            let ev_arg = arg_ids[0];
+            let listener_arg = arg_ids[1];
+            let ev_ty_arg = self.infer_expr(ev_arg, env, None);
+            let event_iface = match &self.hir.exprs[ev_arg.0 as usize] {
+                Expr::Str(name) => Some(dom_event_interface_name(name)),
+                _ => match self.store.get(ev_ty_arg) {
+                    Ty::StringLiteral(name) => Some(dom_event_interface_name(name)),
+                    _ => None,
+                },
+            };
+            if let Some(iface) = event_iface {
+                let ev_obj_ty = crate::stdlib_bridge::ensure_stdlib_nominal(&mut self.store, iface);
+                let listener_sig = crate::ty::FnSig::simple(
+                    vec![crate::ty::ParamTy {
+                        name: "event".into(),
+                        ty: ev_obj_ty,
+                        optional: false,
+                    }],
+                    None,
+                    TypeStore::VOID,
+                );
+                let listener_fn_ty = self.store.function(listener_sig);
+                let handle_ev_obj = self.store.object(vec![crate::ty::PropTy {
+                    name: "handleEvent".into(),
+                    ty: listener_fn_ty,
+                    optional: false,
+                    readonly: false,
+                    visibility: crate::ty::PropVisibility::Public,
+                }]);
+                let ctx_listener = match self.hir.exprs[listener_arg.0 as usize] {
+                    Expr::Object(_) => handle_ev_obj,
+                    _ => listener_fn_ty,
+                };
+                let mut arg_env = env.clone();
+                self.narrow_optional_callee_bases(callee, &mut arg_env);
+                if let Expr::Function(func) = self.hir.exprs[listener_arg.0 as usize].clone() {
+                    let sig = crate::ty::FnSig::simple(
+                        vec![crate::ty::ParamTy {
+                            name: "event".into(),
+                            ty: ev_obj_ty,
+                            optional: false,
+                        }],
+                        None,
+                        TypeStore::VOID,
+                    );
+                    let ty = self.infer_deferred_callback(
+                        listener_arg,
+                        &func,
+                        &arg_env,
+                        Some(&sig),
+                        true,
+                    );
+                    self.record_expr(listener_arg, ty);
+                } else {
+                    let _ = self.infer_expr(listener_arg, &mut arg_env, Some(ctx_listener));
+                }
+                for &extra in arg_ids.iter().skip(2) {
+                    let _ = self.infer_expr(extra, &mut arg_env, None);
+                }
+                return Some(TypeStore::VOID);
+            }
         }
         if prop == "assign"
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
@@ -571,5 +623,59 @@ impl<'a> InferCtx<'a> {
             env,
             contextual,
         )
+    }
+
+    pub(in crate::infer) fn narrow_optional_callee_bases(
+        &mut self,
+        callee: ExprId,
+        env: &mut FlowEnv,
+    ) {
+        let mut cur = callee;
+        let mut steps = 0usize;
+        while steps < 16 {
+            steps += 1;
+            match self.hir.exprs[cur.0 as usize].clone() {
+                Expr::Member {
+                    object, optional, ..
+                } => {
+                    if optional && let Some(target) = self.extract_binding_or_member(object) {
+                        let ty = self.get_target_type(&target, env);
+                        let non_null = self.store.remove_nullish(ty);
+                        if !matches!(self.store.get(non_null), Ty::Never) {
+                            self.set_target_type(&target, non_null, env);
+                        }
+                    }
+                    cur = object;
+                }
+                Expr::Call { callee: inner, .. } => {
+                    cur = inner;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn dom_event_interface_name(event_name: &str) -> &'static str {
+    match event_name {
+        "keydown" | "keyup" | "keypress" => "KeyboardEvent",
+        "pointerdown" | "pointermove" | "pointerup" | "pointercancel" | "pointerenter"
+        | "pointerleave" | "pointerover" | "pointerout" | "gotpointercapture"
+        | "lostpointercapture" => "PointerEvent",
+        "click" | "dblclick" | "mousedown" | "mousemove" | "mouseup" | "mouseenter"
+        | "mouseleave" | "mouseover" | "mouseout" | "contextmenu" => "MouseEvent",
+        "wheel" => "WheelEvent",
+        "input" | "beforeinput" => "InputEvent",
+        "submit" => "SubmitEvent",
+        "focus" | "blur" | "focusin" | "focusout" => "FocusEvent",
+        "drag" | "dragstart" | "dragover" | "dragenter" | "dragleave" | "dragend" | "drop" => {
+            "DragEvent"
+        }
+        "touchstart" | "touchmove" | "touchend" | "touchcancel" => "TouchEvent",
+        "message" | "messageerror" => "MessageEvent",
+        "error" => "ErrorEvent",
+        "pagehide" | "pageshow" => "PageTransitionEvent",
+        "resize" => "UIEvent",
+        _ => "Event",
     }
 }

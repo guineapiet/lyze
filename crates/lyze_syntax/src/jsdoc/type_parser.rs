@@ -338,6 +338,7 @@ impl<'a> TypeParser<'a> {
         Some(TypeExpr::Function(TypeExprFnSig {
             params,
             ret: Box::new(ret),
+            this_ty: None,
         }))
     }
 

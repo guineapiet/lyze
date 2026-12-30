@@ -84,11 +84,23 @@ impl<'a> InferCtx<'a> {
         })
     }
 
-    pub(super) fn infer_proxy_new(&mut self, args: &[ExprId], env: &FlowEnv) -> Option<TypeId> {
+    pub(super) fn infer_proxy_new_with_context(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+    ) -> Option<TypeId> {
         let &target_expr = args.first()?;
-        let target_ty = self.expr_types[target_expr.0 as usize];
+        let target_ty = self.infer_expr(target_expr, env, None);
+        let handler_ctx = self.build_proxy_handler_ctx(target_ty);
         let handler_expr = args.get(1).copied();
-        let handler_ty = handler_expr.map(|he| self.expr_types[he.0 as usize]);
+        let handler_ty = handler_expr.map(|he| self.infer_expr(he, env, Some(handler_ctx)));
+        for &extra in args.iter().skip(2) {
+            let _ = self.infer_expr(extra, env, None);
+        }
+        if let Some(&g_ty) = self.globals.get("Proxy") {
+            self.record_expr(callee, g_ty);
+        }
         let apply_ret = handler_ty.and_then(|ht| {
             let apply_m = crate::builtins::lookup_member_on_type(&mut self.store, ht, "apply")?;
             if let Ty::Callable(c) = self.store.get(apply_m)
@@ -161,6 +173,76 @@ impl<'a> InferCtx<'a> {
             return Some(self.store.intern(Ty::Object(o)));
         }
         Some(self.store.open_object(delegated_props, None, None))
+    }
+
+    fn build_proxy_handler_ctx(&mut self, target_ty: TypeId) -> TypeId {
+        let str_or_sym = self.store.union([TypeStore::STRING, TypeStore::SYMBOL]);
+        let key_arr = self.store.array(str_or_sym);
+        let opt_prop = |name: &str, ty: TypeId| crate::ty::PropTy {
+            name: name.into(),
+            ty,
+            optional: true,
+            readonly: false,
+            visibility: crate::ty::PropVisibility::Public,
+        };
+        let p = |name: &str, ty: TypeId| ParamTy {
+            name: name.into(),
+            ty,
+            optional: false,
+        };
+        let get_fn = self.store.function(FnSig::simple(
+            vec![
+                p("target", target_ty),
+                p("prop", str_or_sym),
+                ParamTy {
+                    name: "receiver".into(),
+                    ty: TypeStore::ANY,
+                    optional: true,
+                },
+            ],
+            None,
+            TypeStore::ANY,
+        ));
+        let set_fn = self.store.function(FnSig::simple(
+            vec![
+                p("target", target_ty),
+                p("prop", str_or_sym),
+                p("value", TypeStore::ANY),
+                ParamTy {
+                    name: "receiver".into(),
+                    ty: TypeStore::ANY,
+                    optional: true,
+                },
+            ],
+            None,
+            TypeStore::BOOLEAN,
+        ));
+        let has_fn = self.store.function(FnSig::simple(
+            vec![p("target", target_ty), p("prop", str_or_sym)],
+            None,
+            TypeStore::BOOLEAN,
+        ));
+        let delete_fn = self.store.function(FnSig::simple(
+            vec![p("target", target_ty), p("prop", str_or_sym)],
+            None,
+            TypeStore::BOOLEAN,
+        ));
+        let own_keys_fn =
+            self.store
+                .function(FnSig::simple(vec![p("target", target_ty)], None, key_arr));
+        let desc_fn = self.store.function(FnSig::simple(
+            vec![p("target", target_ty), p("prop", str_or_sym)],
+            None,
+            TypeStore::ANY,
+        ));
+        self.store.object(vec![
+            opt_prop("get", get_fn),
+            opt_prop("set", set_fn),
+            opt_prop("has", has_fn),
+            opt_prop("deleteProperty", delete_fn),
+            opt_prop("ownKeys", own_keys_fn),
+            opt_prop("getOwnPropertyDescriptor", desc_fn),
+        ])
     }
 
     fn fn_calls_binding_zero_arg_only(

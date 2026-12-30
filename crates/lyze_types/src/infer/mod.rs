@@ -29,7 +29,7 @@ use crate::ty::{
 use crate::type_expr::eval_type_expr_full;
 use exports::{
     CjsExports, collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
-    contains_unsupported_dts,
+    contains_unsupported_dts, merge_props_onto_type,
 };
 use flow::{FlowEnv, StoredPredicate};
 use lifecycle::{BindingState, HeapMutLogEntry, LifecycleFrame, WriteLogEntry};
@@ -116,6 +116,7 @@ pub struct InferOptions {
     pub env: EnvKind,
     pub file_hash: u64,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
+    pub window_globals: Vec<(Box<str>, ExportedTy)>,
     pub imported_nominals: Vec<std::sync::Arc<ExportedNominalDef>>,
     pub imported_types: Vec<(BindingId, ExportedTy)>,
     pub imported_regexes: Vec<(BindingId, Box<str>, Box<str>)>,
@@ -135,6 +136,7 @@ impl Default for InferOptions {
             env: EnvKind::Browser,
             file_hash: 0,
             external_globals: Vec::new(),
+            window_globals: Vec::new(),
             imported_nominals: Vec::new(),
             imported_types: Vec::new(),
             imported_regexes: Vec::new(),
@@ -156,6 +158,7 @@ pub struct UnitInferenceResult {
     pub binding_types: Vec<TypeId>,
     pub binding_init_types: Vec<TypeId>,
     pub top_level_types: Vec<(Box<str>, ExportedTy)>,
+    pub window_globals: Vec<(Box<str>, ExportedTy)>,
     pub exports: Vec<(Box<str>, ExportedTy)>,
     pub exported_nominals: Vec<std::sync::Arc<ExportedNominalDef>>,
     pub exported_regexes: Vec<(Box<str>, Box<str>, Box<str>)>,
@@ -207,6 +210,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) cjs_requires: FxHashMap<Box<str>, ExportedTy>,
     pub(super) typedefs: FxHashMap<Box<str>, TypeExpr>,
     pub(super) jsdoc_map: FxHashMap<BindingId, &'a JsDocInfo>,
+    pub(super) annotated_var_types: FxHashMap<BindingId, TypeId>,
     pub(super) expr_jsdoc: FxHashMap<ExprId, &'a JsDocInfo>,
     pub(super) current_class_nominal: Vec<crate::ty::NominalId>,
     pub(super) super_parent_stack: Vec<Option<crate::ty::NominalId>>,
@@ -350,6 +354,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         cjs_requires: options.cjs_requires.iter().cloned().collect(),
         typedefs,
         jsdoc_map,
+        annotated_var_types: FxHashMap::default(),
         expr_jsdoc,
         current_class_nominal: Vec::new(),
         super_parent_stack: Vec::new(),
@@ -413,6 +418,26 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
             .insert(*binding_id, (pattern.clone(), flags.clone()));
     }
 
+    if !options.window_globals.is_empty() {
+        for win_name in ["window", "globalThis", "self"] {
+            if let Some(&base_ty) = ctx.globals.get(win_name) {
+                let mut extra_props = Vec::new();
+                for (name, exp_ty) in &options.window_globals {
+                    let ty = import_ty(&mut ctx.store, exp_ty);
+                    extra_props.push(crate::ty::PropTy {
+                        name: name.clone(),
+                        ty,
+                        optional: false,
+                        readonly: false,
+                        visibility: crate::ty::PropVisibility::Public,
+                    });
+                }
+                let merged = merge_props_onto_type(&mut ctx.store, base_ty, extra_props);
+                ctx.globals.insert(win_name.into(), merged);
+            }
+        }
+    }
+
     ctx.predeclare_hoisted(&mut env);
     ctx.infer_root_stmt_list(&hir.root_stmts, &mut env);
     ctx.drain_lifecycle_frame(Some(&mut env));
@@ -434,6 +459,32 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
             out.push((decl.name.clone(), exp));
         }
         out
+    } else {
+        Vec::new()
+    };
+
+    let window_globals = if options.export_top_level {
+        let mut wg = Vec::new();
+        for &stmt_id in &hir.root_stmts {
+            if let lyze_hir::Stmt::Expr(eid) = hir.stmts[stmt_id.0 as usize]
+                && let lyze_hir::Expr::Assign {
+                    target: lyze_hir::AssignTarget::Member { object, ref prop },
+                    ..
+                } = hir.exprs[eid.0 as usize]
+                && let lyze_hir::Expr::Ident { ref_id } = hir.exprs[object.0 as usize]
+                && hir.references[ref_id.0 as usize].resolved.is_none()
+                && matches!(
+                    hir.references[ref_id.0 as usize].name.as_ref(),
+                    "window" | "globalThis"
+                )
+            {
+                let ty = ctx.expr_types[eid.0 as usize];
+                if !matches!(ctx.store.get(ty), Ty::Unknown) {
+                    wg.push((prop.clone(), export_ty(&ctx.store, ty)));
+                }
+            }
+        }
+        wg
     } else {
         Vec::new()
     };
@@ -484,6 +535,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         binding_types: ctx.base_binding_types,
         binding_init_types: ctx.init_binding_types,
         top_level_types,
+        window_globals,
         exports,
         exported_nominals,
         exported_regexes,

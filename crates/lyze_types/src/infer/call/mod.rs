@@ -325,6 +325,18 @@ impl<'a> InferCtx<'a> {
                 }
                 if c.call_sigs.len() == 1 {
                     let sig = &c.call_sigs[0];
+                    let has_opt = matches!(
+                        self.hir.exprs[callee.0 as usize],
+                        Expr::Member { optional: true, .. }
+                    );
+                    let mut opt_env = if has_opt {
+                        let mut cloned = env.clone();
+                        self.narrow_optional_callee_bases(callee, &mut cloned);
+                        Some(cloned)
+                    } else {
+                        None
+                    };
+                    let call_env = opt_env.as_mut().unwrap_or(env);
                     self.call_fn_sig(
                         expr_id,
                         callee,
@@ -332,13 +344,14 @@ impl<'a> InferCtx<'a> {
                         args,
                         is_deferred_call,
                         is_entrypoint_call,
-                        env,
+                        call_env,
                         contextual,
                     )
                 } else if !c.call_sigs.is_empty() {
                     let arg_tys: Vec<TypeId> = arg_ids
                         .iter()
-                        .map(|&a| {
+                        .enumerate()
+                        .map(|(idx, &a)| {
                             if is_deferred_call
                                 && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                             {
@@ -351,7 +364,24 @@ impl<'a> InferCtx<'a> {
                                 );
                                 return self.record_expr(a, ty);
                             }
-                            self.infer_expr(a, env, None)
+                            let ctx = if matches!(self.hir.exprs[a.0 as usize], Expr::Object(_)) {
+                                c.call_sigs.iter().find_map(|s| {
+                                    let p = s.params.get(idx)?;
+                                    match self.store.get(p.ty) {
+                                        Ty::Object(o)
+                                            if o.properties
+                                                .iter()
+                                                .any(|pr| self.has_literal_type(pr.ty)) =>
+                                        {
+                                            Some(p.ty)
+                                        }
+                                        _ => None,
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            self.infer_expr(a, env, ctx)
                         })
                         .collect();
                     self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);

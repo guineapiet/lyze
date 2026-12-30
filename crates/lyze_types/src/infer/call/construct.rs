@@ -29,6 +29,12 @@ impl<'a> InferCtx<'a> {
             {
                 return res;
             }
+            if resolved.is_none()
+                && &*name == "Proxy"
+                && let Some(res) = self.infer_proxy_new_with_context(callee, args, env)
+            {
+                return res;
+            }
         }
         for &a in args {
             let _ = self.infer_expr(a, env, None);
@@ -70,7 +76,7 @@ impl<'a> InferCtx<'a> {
             }
             if resolved.is_none()
                 && &*name == "Proxy"
-                && let Some(res) = self.infer_proxy_new(args, env)
+                && let Some(res) = self.infer_proxy_new_with_context(callee, args, env)
             {
                 return res;
             }

@@ -8,7 +8,9 @@ mod trace;
 mod ty;
 mod type_expr;
 
-pub use crate::builtins::{EnvKind, builtin_globals, list_properties};
+pub use crate::builtins::{
+    EnvKind, builtin_globals, is_node_builtin_specifier, list_properties, node_builtin_exports,
+};
 pub use crate::domain::{
     BigIntDomain, BigIntInterval, Bound, BoundVal, CHAR_ALL, CHAR_ASCII_OTHER, CHAR_DIGIT,
     CHAR_IDENT_EXTRA, CHAR_LOWER, CHAR_NON_ASCII, CHAR_UPPER, CmpMask, Interval, NanState,

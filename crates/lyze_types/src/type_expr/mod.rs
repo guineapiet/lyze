@@ -565,17 +565,118 @@ pub(crate) fn eval_type_expr_full(
             );
             eval_indexed_access(store, obj_ty, key_ty, unsupported_count)
         }
-        TypeExpr::Named { name, args: _ } => resolve_named_type(
-            store,
-            name,
-            typedefs,
-            builtins,
-            local_types,
-            jsdoc_imports,
-            mode,
-            depth,
-            unsupported_count,
-        ),
+        TypeExpr::Named { name, args } => {
+            match name.as_ref() {
+                "NoInfer" => {
+                    if let Some(first) = args.first() {
+                        return eval_type_expr_full(
+                            store,
+                            first,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        );
+                    }
+                    return TypeStore::UNKNOWN;
+                }
+                "Iterable" => {
+                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        )
+                    });
+                    return store.make_iterable(elem);
+                }
+                "Iterator" => {
+                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        )
+                    });
+                    return store.make_iterator(elem);
+                }
+                "IterableIterator" | "Generator" => {
+                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        )
+                    });
+                    return store.make_iterable_iterator(elem);
+                }
+                "AsyncIterable" => {
+                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        )
+                    });
+                    return store.make_async_iterable(elem);
+                }
+                "AsyncIterableIterator" | "AsyncGenerator" => {
+                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            mode,
+                            depth + 1,
+                            unsupported_count,
+                        )
+                    });
+                    return store.make_async_iterable_iterator(elem);
+                }
+                _ => {}
+            }
+            resolve_named_type(
+                store,
+                name,
+                typedefs,
+                builtins,
+                local_types,
+                jsdoc_imports,
+                mode,
+                depth,
+                unsupported_count,
+            )
+        }
         TypeExpr::TypePredicate { asserts, .. } => {
             if *asserts {
                 TypeStore::VOID

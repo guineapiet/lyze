@@ -264,7 +264,13 @@ impl<'a> InferCtx<'a> {
                             match self.store.get(t).clone() {
                                 Ty::Array(et) => elem_tys.push(et),
                                 Ty::Tuple(ts) => elem_tys.extend(ts),
-                                _ => elem_tys.push(TypeStore::UNKNOWN),
+                                _ => {
+                                    if let Some(et) = self.store.iterable_elem_ty(t) {
+                                        elem_tys.push(et);
+                                    } else {
+                                        elem_tys.push(TypeStore::UNKNOWN);
+                                    }
+                                }
                             }
                         }
                     }

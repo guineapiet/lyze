@@ -449,85 +449,176 @@ impl TypeStore {
                 }
                 true
             }
+            (src_ty, Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && self.extract_iterable_target_elem(do_).is_some()
+                    && !matches!(src_ty, Ty::Callable(_)) =>
+            {
+                let (dest_elem, dest_is_async) = self.extract_iterable_target_elem(do_).unwrap();
+                if self.is_iterable_assignable(src_ty, dest_elem, dest_is_async, depth + 1) {
+                    return true;
+                }
+                if let Ty::Object(so) = src_ty {
+                    return self.is_object_assignable_to_object(so, do_, depth + 1);
+                }
+                false
+            }
             (Ty::Object(so), Ty::Object(do_)) => {
-                if let Some(dn) = do_.nominal
-                    && let Some(sn) = so.nominal
-                {
-                    if self.is_nominal_subtype(sn, dn) {
-                        return true;
-                    }
-                    if self.is_stdlib_nominal(dn)
-                        && self.is_stdlib_nominal(sn)
-                        && self.nominal_name(dn) == "ArrayBufferView"
-                        && matches!(
-                            self.nominal_name(sn),
-                            "Int8Array"
-                                | "Uint8Array"
-                                | "Uint8ClampedArray"
-                                | "Int16Array"
-                                | "Uint16Array"
-                                | "Int32Array"
-                                | "Uint32Array"
-                                | "Float16Array"
-                                | "Float32Array"
-                                | "Float64Array"
-                                | "BigInt64Array"
-                                | "BigUint64Array"
-                                | "DataView"
-                        )
-                    {
-                        return true;
-                    }
-                }
-                if let Some(dn) = do_.nominal
-                    && !so.nominal.is_some_and(|sn| self.is_nominal_subtype(sn, dn))
-                {
-                    if so.nominal.is_none()
-                        && self.is_stdlib_nominal(dn)
-                        && do_.properties.is_empty()
-                        && do_.string_index.is_none()
-                        && self.is_object_assignable_to_stdlib_dict(so, self.nominal_name(dn))
-                    {
-                        return true;
-                    }
-                    return false;
-                }
-                for dprop in &do_.properties {
-                    if let Some(sprop) = so.properties.iter().find(|p| p.name == dprop.name) {
-                        if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
-                            return false;
-                        }
-                    } else if let Some(idx_ty) = so.string_index {
-                        if !self.is_assignable_inner(idx_ty, dprop.ty, depth + 1) {
-                            return false;
-                        }
-                    } else if !dprop.optional {
-                        return false;
-                    }
-                }
-                if let Some(d_idx) = do_.string_index {
-                    if let Some(s_idx) = so.string_index {
-                        if !self.is_assignable_inner(s_idx, d_idx, depth + 1) {
-                            return false;
-                        }
-                    } else if !so
-                        .properties
-                        .iter()
-                        .all(|p| self.is_assignable_inner(p.ty, d_idx, depth + 1))
-                    {
-                        return false;
-                    }
-                }
-                if let Some(d_num) = do_.number_index
-                    && let Some(s_num) = so.number_index
-                    && !self.is_assignable_inner(s_num, d_num, depth + 1)
-                {
-                    return false;
-                }
-                true
+                self.is_object_assignable_to_object(so, do_, depth)
             }
             _ => false,
         }
+    }
+
+    fn is_iterable_assignable(
+        &self,
+        src: &Ty,
+        dest_elem: TypeId,
+        dest_is_async: bool,
+        depth: usize,
+    ) -> bool {
+        let dest_any = matches!(self.get(dest_elem), Ty::Unknown | Ty::Any);
+        match src {
+            Ty::Array(e) => {
+                !dest_is_async
+                    && (dest_any
+                        || matches!(self.get(*e), Ty::Never)
+                        || self.is_assignable_inner(*e, dest_elem, depth))
+            }
+            Ty::Tuple(items) => {
+                !dest_is_async
+                    && (dest_any
+                        || items
+                            .iter()
+                            .all(|&i| self.is_assignable_inner(i, dest_elem, depth)))
+            }
+            Ty::Set(e) => {
+                !dest_is_async && (dest_any || self.is_assignable_inner(*e, dest_elem, depth))
+            }
+            Ty::Map(k, v) => {
+                if dest_is_async {
+                    return false;
+                }
+                if dest_any {
+                    return true;
+                }
+                match self.get(dest_elem) {
+                    Ty::Tuple(dt) if dt.len() == 2 => {
+                        self.is_assignable_inner(*k, dt[0], depth)
+                            && self.is_assignable_inner(*v, dt[1], depth)
+                    }
+                    Ty::Array(de) => {
+                        self.is_assignable_inner(*k, *de, depth)
+                            && self.is_assignable_inner(*v, *de, depth)
+                    }
+                    _ => false,
+                }
+            }
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => {
+                !dest_is_async
+                    && (dest_any || self.is_assignable_inner(TypeStore::STRING, dest_elem, depth))
+            }
+            Ty::Object(so) => {
+                if let Some(sn) = so.nominal
+                    && self.is_stdlib_nominal(sn)
+                {
+                    let name = self.nominal_name(sn);
+                    if !dest_is_async && crate::ty::is_numeric_typed_array_name(name) {
+                        return dest_any
+                            || self.is_assignable_inner(TypeStore::NUMBER, dest_elem, depth);
+                    }
+                    if !dest_is_async && matches!(name, "BigInt64Array" | "BigUint64Array") {
+                        return dest_any
+                            || self.is_assignable_inner(TypeStore::BIGINT, dest_elem, depth);
+                    }
+                }
+                if let Some((src_elem, src_is_async)) = self.extract_iterable_target_elem(so)
+                    && src_is_async == dest_is_async
+                {
+                    return dest_any || self.is_assignable_inner(src_elem, dest_elem, depth);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn is_object_assignable_to_object(&self, so: &ObjectTy, do_: &ObjectTy, depth: usize) -> bool {
+        if let Some(dn) = do_.nominal
+            && let Some(sn) = so.nominal
+        {
+            if self.is_nominal_subtype(sn, dn) {
+                return true;
+            }
+            if self.is_stdlib_nominal(dn)
+                && self.is_stdlib_nominal(sn)
+                && self.nominal_name(dn) == "ArrayBufferView"
+                && matches!(
+                    self.nominal_name(sn),
+                    "Int8Array"
+                        | "Uint8Array"
+                        | "Uint8ClampedArray"
+                        | "Int16Array"
+                        | "Uint16Array"
+                        | "Int32Array"
+                        | "Uint32Array"
+                        | "Float16Array"
+                        | "Float32Array"
+                        | "Float64Array"
+                        | "BigInt64Array"
+                        | "BigUint64Array"
+                        | "DataView"
+                )
+            {
+                return true;
+            }
+        }
+        if let Some(dn) = do_.nominal
+            && !so.nominal.is_some_and(|sn| self.is_nominal_subtype(sn, dn))
+        {
+            if so.nominal.is_none()
+                && self.is_stdlib_nominal(dn)
+                && do_.properties.is_empty()
+                && do_.string_index.is_none()
+                && self.is_object_assignable_to_stdlib_dict(so, self.nominal_name(dn))
+            {
+                return true;
+            }
+            return false;
+        }
+        for dprop in &do_.properties {
+            if let Some(sprop) = so.properties.iter().find(|p| p.name == dprop.name) {
+                if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                    return false;
+                }
+            } else if let Some(idx_ty) = so.string_index {
+                if !self.is_assignable_inner(idx_ty, dprop.ty, depth + 1) {
+                    return false;
+                }
+            } else if !dprop.optional {
+                return false;
+            }
+        }
+        if let Some(d_idx) = do_.string_index {
+            if let Some(s_idx) = so.string_index {
+                if !self.is_assignable_inner(s_idx, d_idx, depth + 1) {
+                    return false;
+                }
+            } else if !so
+                .properties
+                .iter()
+                .all(|p| self.is_assignable_inner(p.ty, d_idx, depth + 1))
+            {
+                return false;
+            }
+        }
+        if let Some(d_num) = do_.number_index
+            && let Some(s_num) = so.number_index
+            && !self.is_assignable_inner(s_num, d_num, depth + 1)
+        {
+            return false;
+        }
+        true
     }
 
     fn is_object_assignable_to_stdlib_dict(&self, so: &ObjectTy, iface_name: &str) -> bool {

@@ -656,7 +656,7 @@ impl<'a> InferCtx<'a> {
                 (ret_ty, pred)
             } else {
                 let exp = self.eval_type(ret_expr);
-                let ret_ty = if func.is_async {
+                let ret_ty = if func.is_async && !func.is_generator {
                     let inner = self.store.awaited(exp);
                     self.store.promise(inner)
                 } else {

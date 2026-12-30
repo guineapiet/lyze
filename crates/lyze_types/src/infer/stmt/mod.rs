@@ -104,8 +104,46 @@ impl<'a> InferCtx<'a> {
                         }
                         _ => false,
                     };
+                    let is_assert_eq = match &self.hir.exprs[callee.0 as usize] {
+                        Expr::Member { object, prop, .. } => {
+                            matches!(
+                                prop.as_ref(),
+                                "equal" | "strictEqual" | "deepEqual" | "deepStrictEqual"
+                            ) && matches!(
+                                &self.hir.exprs[object.0 as usize],
+                                Expr::Ident { ref_id } if &*self.hir.references[ref_id.0 as usize].name == "assert"
+                            )
+                        }
+                        _ => false,
+                    };
                     if is_assert_call {
                         self.apply_condition_narrowing(arg0.expr_id(), true, env);
+                    } else if is_assert_eq && args.len() >= 2 {
+                        let a_expr = args[0].expr_id();
+                        let b_expr = args[1].expr_id();
+                        let a_ty = self.expr_types[a_expr.0 as usize];
+                        let b_ty = self.expr_types[b_expr.0 as usize];
+                        if !self.store.is_nullable(b_ty)
+                            && !self.store.is_gradual(b_ty)
+                            && !matches!(self.store.get(b_ty), Ty::Unknown)
+                            && let Some(target) = self.extract_binding_or_member(a_expr)
+                        {
+                            let cur = self.get_target_type(&target, env);
+                            let non_null = self.store.remove_nullish(cur);
+                            if !matches!(self.store.get(non_null), Ty::Never) {
+                                self.set_target_type(&target, non_null, env);
+                            }
+                        } else if !self.store.is_nullable(a_ty)
+                            && !self.store.is_gradual(a_ty)
+                            && !matches!(self.store.get(a_ty), Ty::Unknown)
+                            && let Some(target) = self.extract_binding_or_member(b_expr)
+                        {
+                            let cur = self.get_target_type(&target, env);
+                            let non_null = self.store.remove_nullish(cur);
+                            if !matches!(self.store.get(non_null), Ty::Never) {
+                                self.set_target_type(&target, non_null, env);
+                            }
+                        }
                     } else {
                         let callee_ty = self.expr_types[callee.0 as usize];
                         if let Ty::Callable(c) = self.store.get(callee_ty).clone()
@@ -217,37 +255,12 @@ impl<'a> InferCtx<'a> {
                 body,
             } => {
                 let r_ty = self.infer_expr(right, env, None);
-                let elem_ty = match self.store.get(r_ty).clone() {
-                    Ty::Array(e) => e,
-                    Ty::Tuple(items) => self.store.union(items),
-                    Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
-                    Ty::Set(v) => v,
-                    Ty::Object(obj) => {
-                        let next_ret = obj
-                            .properties
-                            .iter()
-                            .find(|p| p.name.as_ref() == "next")
-                            .and_then(|p| match self.store.get(p.ty) {
-                                Ty::Callable(c) => c.call_sigs.first().map(|s| s.ret),
-                                _ => None,
-                            });
-                        if let Some(nr) = next_ret {
-                            let unwrapped = if is_await { self.store.awaited(nr) } else { nr };
-                            match self.store.get(unwrapped) {
-                                Ty::Object(res_obj) => res_obj
-                                    .properties
-                                    .iter()
-                                    .find(|p| p.name.as_ref() == "value")
-                                    .map_or(TypeStore::UNKNOWN, |p| p.ty),
-                                _ => TypeStore::UNKNOWN,
-                            }
-                        } else {
-                            TypeStore::UNKNOWN
-                        }
-                    }
-                    Ty::Any | Ty::Dynamic(_) | Ty::Error => r_ty,
-                    _ => TypeStore::UNKNOWN,
-                };
+                let elem_ty = if is_await {
+                    self.store.async_iterable_elem_ty(r_ty)
+                } else {
+                    self.store.iterable_elem_ty(r_ty)
+                }
+                .unwrap_or(TypeStore::UNKNOWN);
                 if let Some(b) = binding {
                     if !is_decl
                         && matches!(
@@ -625,6 +638,9 @@ impl<'a> InferCtx<'a> {
             };
 
             let final_ty = if let Some(expected_ty) = annotated_ty {
+                if let Pattern::Ident(b) = decl.pattern {
+                    self.annotated_var_types.insert(b, expected_ty);
+                }
                 if let Some(init_expr) = decl.init
                     && !self.store.is_assignable(init_ty, expected_ty)
                 {

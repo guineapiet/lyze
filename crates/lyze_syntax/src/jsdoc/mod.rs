@@ -26,6 +26,7 @@ pub struct TypeExprParam {
 pub struct TypeExprFnSig {
     pub params: Vec<TypeExprParam>,
     pub ret: Box<TypeExpr>,
+    pub this_ty: Option<Box<TypeExpr>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

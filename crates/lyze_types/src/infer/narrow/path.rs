@@ -6,7 +6,7 @@ use super::super::flow::{AccessPath, AccessRoot};
 use super::super::{FlowEnv, InferCtx, StoredPredicate};
 use super::NarrowTarget;
 
-const MAX_PREDICATE_DEPTH: u8 = 4;
+const MAX_PREDICATE_DEPTH: u8 = 16;
 
 impl<'a> InferCtx<'a> {
     pub(in crate::infer) fn extract_access_path(&self, expr_id: ExprId) -> Option<AccessPath> {

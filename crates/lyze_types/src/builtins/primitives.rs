@@ -1,10 +1,7 @@
-use std::collections::HashSet;
-
 use crate::domain::NumDomain;
-use crate::stdlib_bridge::collect_stdlib_properties;
 use crate::ty::{Ty, TypeId, TypeStore};
 
-use super::{fn_rest, fn_ty, lookup_member_on_type, opt_param, param, store_parent};
+use super::{fn_rest, fn_ty, opt_param, param, prop};
 
 pub(super) const STRING_MEMBERS: &[&str] = &[
     "length",
@@ -33,6 +30,7 @@ pub(super) const STRING_MEMBERS: &[&str] = &[
     "repeat",
     "concat",
     "match",
+    "matchAll",
 ];
 
 pub(super) const NUMBER_MEMBERS: &[&str] = &[
@@ -178,6 +176,23 @@ pub(super) fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<
             let ret = store.union([arr, TypeStore::NULL]);
             Some(fn_ty(store, vec![param("regexp", TypeStore::UNKNOWN)], ret))
         }
+        "matchAll" => {
+            let groups_dict = store.object_full(vec![], Some(str_), None);
+            let groups_ty = store.union([groups_dict, TypeStore::UNDEFINED]);
+            let match_obj = store.object(vec![
+                prop("0", str_),
+                prop("index", num),
+                prop("input", str_),
+                prop("length", num),
+                prop("groups", groups_ty),
+            ]);
+            let iter = store.make_iterable_iterator(match_obj);
+            Some(fn_ty(
+                store,
+                vec![param("regexp", TypeStore::UNKNOWN)],
+                iter,
+            ))
+        }
         _ => None,
     }
 }
@@ -217,7 +232,12 @@ pub(super) fn lookup_array_member(
         "length" => Some(store.refined_number(NumDomain::non_negative_int())),
         "push" | "unshift" => Some(fn_rest(store, vec![], elem, num)),
         "pop" | "shift" => {
-            let ret = store.union([elem, TypeStore::UNDEFINED]);
+            let base = if elem == TypeStore::NEVER {
+                TypeStore::DYNAMIC_UNRESOLVED
+            } else {
+                elem
+            };
+            let ret = store.union([base, TypeStore::UNDEFINED]);
             Some(fn_ty(store, vec![], ret))
         }
         "at" => {
@@ -254,13 +274,16 @@ pub(super) fn lookup_array_member(
             arr,
         )),
         "keys" => {
-            let ret = store.array(num);
+            let ret = store.make_iterable_iterator(num);
             Some(fn_ty(store, vec![], ret))
         }
-        "values" => Some(fn_ty(store, vec![], arr)),
+        "values" => {
+            let ret = store.make_iterable_iterator(elem);
+            Some(fn_ty(store, vec![], ret))
+        }
         "entries" => {
             let pair = store.intern(Ty::Tuple(vec![num, elem]));
-            let ret = store.array(pair);
+            let ret = store.make_iterable_iterator(pair);
             Some(fn_ty(store, vec![], ret))
         }
         "concat" => Some(fn_rest(store, vec![], TypeStore::UNKNOWN, arr)),
@@ -470,16 +493,16 @@ pub(super) fn lookup_map_member(
         "has" | "delete" => Some(fn_ty(store, vec![param("key", k)], TypeStore::BOOLEAN)),
         "clear" => Some(fn_ty(store, vec![], TypeStore::VOID)),
         "keys" => {
-            let ret = store.array(k);
+            let ret = store.make_iterable_iterator(k);
             Some(fn_ty(store, vec![], ret))
         }
         "values" => {
-            let ret = store.array(v);
+            let ret = store.make_iterable_iterator(v);
             Some(fn_ty(store, vec![], ret))
         }
         "entries" => {
             let pair = store.intern(Ty::Tuple(vec![k, v]));
-            let ret = store.array(pair);
+            let ret = store.make_iterable_iterator(pair);
             Some(fn_ty(store, vec![], ret))
         }
         "forEach" => {
@@ -510,12 +533,12 @@ pub(super) fn lookup_set_member(store: &mut TypeStore, v: TypeId, name: &str) ->
         "has" | "delete" => Some(fn_ty(store, vec![param("value", v)], TypeStore::BOOLEAN)),
         "clear" => Some(fn_ty(store, vec![], TypeStore::VOID)),
         "keys" | "values" => {
-            let ret = store.array(v);
+            let ret = store.make_iterable_iterator(v);
             Some(fn_ty(store, vec![], ret))
         }
         "entries" => {
             let pair = store.intern(Ty::Tuple(vec![v, v]));
-            let ret = store.array(pair);
+            let ret = store.make_iterable_iterator(pair);
             Some(fn_ty(store, vec![], ret))
         }
         "forEach" => {
@@ -527,169 +550,5 @@ pub(super) fn lookup_set_member(store: &mut TypeStore, v: TypeId, name: &str) ->
             Some(fn_ty(store, vec![param("callback", cb)], TypeStore::VOID))
         }
         _ => None,
-    }
-}
-
-pub fn list_properties(store: &mut TypeStore, ty: TypeId) -> Vec<(Box<str>, TypeId)> {
-    let mut out = Vec::new();
-    collect_properties(store, ty, &mut out, 0);
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out.dedup_by(|a, b| a.0 == b.0);
-    out
-}
-
-fn merge_stdlib_props(store: &mut TypeStore, iface_name: &str, out: &mut Vec<(Box<str>, TypeId)>) {
-    let existing: HashSet<Box<str>> = out.iter().map(|(n, _)| n.clone()).collect();
-    for (name, ty) in collect_stdlib_properties(store, iface_name) {
-        if !existing.contains(&name) {
-            out.push((name, ty));
-        }
-    }
-}
-
-fn collect_properties(
-    store: &mut TypeStore,
-    ty: TypeId,
-    out: &mut Vec<(Box<str>, TypeId)>,
-    depth: usize,
-) {
-    if depth > 8 {
-        return;
-    }
-    let cloned = store.get(ty).clone();
-    match cloned {
-        Ty::Null | Ty::Undefined | Ty::Void | Ty::Never => {}
-        Ty::Union(members) => {
-            for member in members {
-                collect_properties(store, member, out, depth + 1);
-            }
-        }
-        Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => {
-            for &n in STRING_MEMBERS {
-                if let Some(t) = lookup_string_member(store, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "String", out);
-        }
-        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => {
-            for &n in NUMBER_MEMBERS {
-                if let Some(t) = lookup_number_member(store, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Number", out);
-        }
-        Ty::Boolean | Ty::BoolLiteral(_) => {
-            for &n in BOOLEAN_MEMBERS {
-                if let Some(t) = lookup_boolean_member(store, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Boolean", out);
-        }
-        Ty::Array(elem) => {
-            for &n in ARRAY_MEMBERS {
-                if let Some(t) = lookup_array_member(store, elem, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Array", out);
-        }
-        Ty::Tuple(items) => {
-            let elem = store.union(items);
-            for &n in ARRAY_MEMBERS {
-                if let Some(t) = lookup_array_member(store, elem, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Array", out);
-        }
-        Ty::Promise(inner) => {
-            for &n in PROMISE_MEMBERS {
-                if let Some(t) = lookup_promise_member(store, inner, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Promise", out);
-        }
-        Ty::Map(k, v) => {
-            for &n in MAP_MEMBERS {
-                if let Some(t) = lookup_map_member(store, k, v, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Map", out);
-        }
-        Ty::Set(v) => {
-            for &n in SET_MEMBERS {
-                if let Some(t) = lookup_set_member(store, v, n) {
-                    out.push((n.into(), t));
-                }
-            }
-            merge_stdlib_props(store, "Set", out);
-        }
-        Ty::Object(obj) => {
-            if let Some(nom) = obj.nominal
-                && store.is_lazy_namespace(nom)
-                && let Some(inst) = store.hydrate_lazy_namespace(nom)
-                && let Ty::Object(ns_obj) = store.get(inst)
-            {
-                for p in &ns_obj.properties {
-                    out.push((p.name.clone(), p.ty));
-                }
-            } else {
-                for p in &obj.properties {
-                    out.push((p.name.clone(), p.ty));
-                }
-            }
-            if let Some(mut parent) = store_parent(store, obj.nominal) {
-                let mut steps = 0usize;
-                while let Some(pid) = parent {
-                    if let Some(pty) = store.nominal_instance_ty(pid)
-                        && let Ty::Object(pobj) = store.get(pty)
-                    {
-                        for p in &pobj.properties {
-                            out.push((p.name.clone(), p.ty));
-                        }
-                    }
-                    parent = store.nominal_parent(pid);
-                    steps += 1;
-                    if steps > 32 {
-                        break;
-                    }
-                }
-            }
-            if let Some(nom) = obj.nominal {
-                let nom_name = store.nominal_name(nom).to_owned();
-                merge_stdlib_props(store, &nom_name, out);
-            }
-            for &n in OBJECT_PROTO_MEMBERS {
-                if let Some(t) = lookup_object_proto_member(store, n) {
-                    out.push((n.into(), t));
-                }
-            }
-        }
-        Ty::Callable(c) => {
-            let static_props: Vec<(Box<str>, TypeId)> = c
-                .static_props
-                .iter()
-                .map(|p| (p.name.clone(), p.ty))
-                .collect();
-            let stdlib_nom = c
-                .nominal
-                .filter(|&nom| store.is_stdlib_nominal(nom))
-                .map(|nom| store.nominal_name(nom).to_owned());
-            out.extend(static_props);
-            if let Some(nom_name) = stdlib_nom {
-                merge_stdlib_props(store, &nom_name, out);
-            }
-            for &n in FUNCTION_MEMBERS {
-                if let Some(t) = lookup_member_on_type(store, ty, n) {
-                    out.push((n.into(), t));
-                }
-            }
-        }
-        _ => {}
     }
 }

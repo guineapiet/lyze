@@ -337,7 +337,7 @@ impl<'a> InferCtx<'a> {
                 (self.dedup_types_by_name(jsdoc_throws), Vec::new())
             };
             let raw_ret = body_expected_ret.unwrap_or_else(|| self.placeholder_ty());
-            let ret = if func.is_async {
+            let ret = if func.is_async && !func.is_generator {
                 let inner = self.store.awaited(raw_ret);
                 self.store.promise(inner)
             } else {
@@ -746,6 +746,10 @@ impl<'a> InferCtx<'a> {
                 None,
                 None,
             )
+        } else if func.is_generator
+            && let Some(expected) = body_expected_ret
+        {
+            expected
         } else if func.is_async && !func.is_generator {
             let inner = self.store.awaited(raw_ret);
             self.store.promise(inner)
@@ -791,7 +795,7 @@ impl<'a> InferCtx<'a> {
             ret,
             throws,
             rejects,
-            summary: summary_box,
+            summary: if func.is_generator { None } else { summary_box },
             arity,
             call_kind,
             this_ty,

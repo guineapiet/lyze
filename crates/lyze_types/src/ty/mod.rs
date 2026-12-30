@@ -2,9 +2,12 @@ mod assign;
 mod export;
 mod format;
 mod import;
+mod iter;
 mod nominal;
 mod store;
 mod subst;
+
+pub(crate) use iter::{int_range, is_numeric_typed_array_name, typed_array_elem_ty_for_name};
 
 pub(crate) use export::export_ty_nominal_ref;
 pub use export::{

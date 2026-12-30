@@ -351,3 +351,26 @@ pub(super) fn collect_regex_exports(
         .map(|(name, (pat, flags))| (name, pat, flags))
         .collect()
 }
+
+pub(super) fn merge_props_onto_type(
+    store: &mut TypeStore,
+    base_ty: crate::ty::TypeId,
+    extra: Vec<crate::ty::PropTy>,
+) -> crate::ty::TypeId {
+    if extra.is_empty() {
+        return base_ty;
+    }
+    match store.get(base_ty).clone() {
+        Ty::Object(mut obj) => {
+            for ep in extra {
+                if let Some(existing) = obj.properties.iter_mut().find(|p| p.name == ep.name) {
+                    existing.ty = ep.ty;
+                } else {
+                    obj.properties.push(ep);
+                }
+            }
+            store.intern(Ty::Object(obj))
+        }
+        _ => store.open_object(extra, None, None),
+    }
+}

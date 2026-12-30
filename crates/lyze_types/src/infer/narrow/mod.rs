@@ -11,7 +11,7 @@ use crate::ty::{Ty, TypeId, TypeStore};
 use super::flow::{AccessPath, AccessRoot};
 use super::{FlowEnv, InferCtx};
 
-const MAX_PREDICATE_DEPTH: u8 = 4;
+const MAX_PREDICATE_DEPTH: u8 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum NarrowTarget {

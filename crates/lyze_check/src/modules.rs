@@ -215,9 +215,57 @@ pub fn module_summary<'db>(
     let unit = JsUnit::Standalone(file);
     let hir = unit_hir(db, unit);
     if file.kind(db) == FileKind::Dts {
-        let mut exports = infer_dts_exports(&hir);
-        exports.sort_by(|a, b| a.0.cmp(&b.0));
-        let exports: ExportedNamespace = exports
+        let html_host = html_host_of(db, host_ctx);
+        let mut export_map: BTreeMap<Box<str>, ExportedTy> =
+            infer_dts_exports(&hir).into_iter().collect();
+        for &stmt_id in &hir.root_stmts {
+            match &hir.stmts[stmt_id.0 as usize] {
+                Stmt::ExportNamed {
+                    source: Some(source),
+                    specifiers,
+                    ..
+                } => {
+                    if let ResolutionResult::LocalFile(path) =
+                        resolve_module_target(db, file, source, html_host)
+                        && let Some(target) = target_file_preferring_dts(db, &path)
+                        && target != file
+                    {
+                        let target_summary = module_summary(db, target, host_ctx);
+                        for (local, exported, _) in specifiers {
+                            if let Some(ty) = lookup_export(&target_summary.exports, local) {
+                                export_map
+                                    .entry(exported.clone())
+                                    .or_insert_with(|| (**ty).clone());
+                            }
+                        }
+                    }
+                }
+                Stmt::ExportAll { source, exported } => {
+                    if let ResolutionResult::LocalFile(path) =
+                        resolve_module_target(db, file, source, html_host)
+                        && let Some(target) = target_file_preferring_dts(db, &path)
+                        && target != file
+                    {
+                        let target_summary = module_summary(db, target, host_ctx);
+                        if let Some(alias) = exported {
+                            export_map
+                                .entry(alias.clone())
+                                .or_insert_with(|| build_namespace_export(&target_summary.exports));
+                        } else {
+                            for (name, ty) in target_summary.exports.iter() {
+                                if name.as_ref() != "default" {
+                                    export_map
+                                        .entry(name.clone())
+                                        .or_insert_with(|| (**ty).clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let exports: ExportedNamespace = export_map
             .into_iter()
             .map(|(n, ty)| (n, Arc::new(ty)))
             .collect::<Vec<_>>()
@@ -260,6 +308,7 @@ pub fn module_summary<'db>(
             env,
             file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
+            window_globals: Vec::new(),
             imported_nominals: imported_nominals.clone(),
             imported_types,
             imported_regexes,
@@ -396,6 +445,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             env: EnvKind::Browser,
             file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
+            window_globals: Vec::new(),
             imported_nominals: Vec::new(),
             imported_types: Vec::new(),
             imported_regexes: Vec::new(),

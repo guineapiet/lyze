@@ -1,219 +1,23 @@
-use std::collections::HashMap;
+#[path = "html_env.rs"]
+mod html_env;
 
 use lyze_db::{Db, JsUnit, ScriptId, SourceFile};
 use lyze_hir::{
-    BindingKind, DiagnosticLabel, ImportMapDiagnostic, ImportMapDiagnosticSeverity,
-    ScriptDescriptor, ScriptKind, ScriptSpans, TextSpan, html_importmap_diagnostics,
-    html_source_map, html_structure, html_syntax_diagnostics, unit_hir, unit_source_map,
-    unit_syntax_diagnostics,
+    ScriptDescriptor, ScriptKind, TextSpan, html_importmap_diagnostics, html_source_map,
+    html_structure, html_syntax_diagnostics, unit_hir, unit_source_map, unit_syntax_diagnostics,
 };
 
 use lyze_resolve::{ResolutionResult, document_import_map, resolve_html_script_src};
-use lyze_types::{
-    EnvKind, ExportedTy, HtmlDomContext, InferOptions, UnitInferenceResult, infer_unit,
-};
+use lyze_types::{EnvKind, HtmlDomContext, InferOptions, infer_unit};
 
-use crate::builtins::{is_builtin_global, is_restricted_global};
-use crate::modules::{
-    ClassicScriptSummary, HostContext, HostContextKind, classic_script_summary,
-    resolve_unit_imports,
+use self::html_env::{
+    ClassicGlobalEnv, importmap_diagnostic, is_valid_html_global_id, script_base_offset,
 };
+use crate::builtins::is_builtin_global;
+use crate::modules::{HostContext, HostContextKind, classic_script_summary, resolve_unit_imports};
 use crate::{
     CheckOptions, Diagnostic, InferredUnit, Severity, check_unit_hir, push_type_diagnostics,
 };
-
-struct ClassicGlobalEnv {
-    decls: HashMap<Box<str>, (BindingKind, TextSpan)>,
-    top_level_types: Vec<(Box<str>, ExportedTy)>,
-    has_external_classic: bool,
-}
-
-impl ClassicGlobalEnv {
-    fn new() -> Self {
-        Self {
-            decls: HashMap::new(),
-            top_level_types: Vec::new(),
-            has_external_classic: false,
-        }
-    }
-
-    fn is_allowed_global(&self, name: &str) -> bool {
-        is_builtin_global(name, EnvKind::Browser) || self.decls.contains_key(name)
-    }
-
-    fn fold_script(
-        &mut self,
-        db: &dyn Db,
-        file: SourceFile,
-        script: &ScriptDescriptor,
-        base_offset: u32,
-        inference: &UnitInferenceResult,
-        mut diagnostics: Option<&mut Vec<Diagnostic>>,
-    ) {
-        let unit = JsUnit::Embedded {
-            host: file,
-            script: ScriptId(script.index),
-        };
-        let hir = unit_hir(db, unit);
-        let unit_sm = unit_source_map(db, unit);
-
-        for decl in &hir.top_level_decls {
-            let decl_span = unit_sm
-                .binding_spans
-                .get(decl.binding.0 as usize)
-                .copied()
-                .unwrap_or_else(|| TextSpan::new(0, 0))
-                .offset_by(base_offset);
-
-            if decl.kind.is_lexical() && is_restricted_global(&decl.name) {
-                if let Some(diags) = diagnostics.as_deref_mut() {
-                    diags.push(Diagnostic {
-                        code: "redeclared-binding",
-                        severity: Severity::Error,
-                        message: format!(
-                            "Cannot redeclare restricted global `{}` with `{}`",
-                            decl.name,
-                            binding_kind_keyword(decl.kind)
-                        ),
-                        span: decl_span,
-                        help: None,
-                        labels: Vec::new(),
-                    });
-                }
-                continue;
-            }
-
-            if let Some(&(prev_kind, prev_span)) = self.decls.get(&decl.name) {
-                if (prev_kind.is_lexical() || decl.kind.is_lexical())
-                    && let Some(diags) = diagnostics.as_deref_mut()
-                {
-                    diags.push(Diagnostic {
-                        code: "redeclared-binding",
-                        severity: Severity::Error,
-                        message: format!(
-                            "Cannot redeclare global binding `{}` across classic scripts",
-                            decl.name
-                        ),
-                        span: decl_span,
-                        help: None,
-                        labels: vec![DiagnosticLabel {
-                            message: Some("previously declared here".to_string()),
-                            span: prev_span,
-                        }],
-                    });
-                }
-            } else {
-                self.decls.insert(decl.name.clone(), (decl.kind, decl_span));
-            }
-        }
-
-        for (name, ty) in &inference.top_level_types {
-            if let Some(slot) = self.top_level_types.iter_mut().find(|(n, _)| n == name) {
-                slot.1 = ty.clone();
-            } else {
-                self.top_level_types.push((name.clone(), ty.clone()));
-            }
-        }
-    }
-
-    fn fold_external_classic(
-        &mut self,
-        summary: &ClassicScriptSummary,
-        src_span: TextSpan,
-        mut diagnostics: Option<&mut Vec<Diagnostic>>,
-    ) {
-        for (name, kind, ty) in &summary.top_level_decls {
-            if kind.is_lexical() && is_restricted_global(name) {
-                if let Some(diags) = diagnostics.as_deref_mut() {
-                    diags.push(Diagnostic {
-                        code: "redeclared-binding",
-                        severity: Severity::Error,
-                        message: format!(
-                            "Cannot redeclare restricted global `{name}` with `{}`",
-                            binding_kind_keyword(*kind)
-                        ),
-                        span: src_span,
-                        help: None,
-                        labels: Vec::new(),
-                    });
-                }
-                continue;
-            }
-
-            if let Some(&(prev_kind, prev_span)) = self.decls.get(name) {
-                if (prev_kind.is_lexical() || kind.is_lexical())
-                    && let Some(diags) = diagnostics.as_deref_mut()
-                {
-                    diags.push(Diagnostic {
-                        code: "redeclared-binding",
-                        severity: Severity::Error,
-                        message: format!(
-                            "Cannot redeclare global binding `{name}` across classic scripts"
-                        ),
-                        span: src_span,
-                        help: None,
-                        labels: vec![DiagnosticLabel {
-                            message: Some("previously declared here".to_string()),
-                            span: prev_span,
-                        }],
-                    });
-                }
-            } else {
-                self.decls.insert(name.clone(), (*kind, src_span));
-            }
-
-            if let Some(slot) = self.top_level_types.iter_mut().find(|(n, _)| n == name) {
-                slot.1 = ty.clone();
-            } else {
-                self.top_level_types.push((name.clone(), ty.clone()));
-            }
-        }
-    }
-}
-
-fn binding_kind_keyword(kind: BindingKind) -> &'static str {
-    match kind {
-        BindingKind::Let => "let",
-        BindingKind::Const => "const",
-        BindingKind::Class => "class",
-        BindingKind::Import => "import",
-        BindingKind::Var => "var",
-        BindingKind::Function => "function",
-        BindingKind::Param => "param",
-        BindingKind::CatchParam => "catch",
-    }
-}
-
-fn importmap_diagnostic(diag: &ImportMapDiagnostic, base_offset: u32) -> Diagnostic {
-    Diagnostic {
-        code: "importmap-invalid",
-        severity: match diag.severity {
-            ImportMapDiagnosticSeverity::Error => Severity::Error,
-            ImportMapDiagnosticSeverity::Warning => Severity::Warning,
-        },
-        message: diag.message.clone(),
-        span: diag.span.offset_by(base_offset),
-        help: None,
-        labels: Vec::new(),
-    }
-}
-
-fn script_base_offset(script_spans: Option<&ScriptSpans>) -> u32 {
-    script_spans
-        .and_then(|spans| spans.body_span)
-        .map_or(0, |span| span.start)
-}
-
-fn is_valid_html_global_id(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-}
 
 #[allow(clippy::too_many_arguments)]
 fn process_embedded_script(
@@ -260,6 +64,7 @@ fn process_embedded_script(
         is_module_or_defer: script.kind == ScriptKind::Module || script.defer,
     });
     let external_globals = env.map_or_else(Vec::new, |e| e.top_level_types.clone());
+    let window_globals = env.map_or_else(Vec::new, |e| e.window_globals.clone());
     let inference = infer_unit(
         &hir,
         &InferOptions {
@@ -267,6 +72,7 @@ fn process_embedded_script(
             env: EnvKind::Browser,
             file_hash: crate::path_file_hash(db, file),
             external_globals,
+            window_globals,
             imported_nominals,
             imported_types,
             imported_regexes,

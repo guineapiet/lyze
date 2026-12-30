@@ -21,8 +21,27 @@ impl<'a> InferCtx<'a> {
                 let mut excluded: HashSet<&str> = HashSet::new();
                 for (key, sub_pat, default_expr) in props {
                     excluded.insert(key.as_ref());
-                    let mut prop_ty = lookup_member_on_type(&mut self.store, ty, key)
-                        .unwrap_or_else(|| {
+                    let mut prop_ty = match self.store.get(ty).clone() {
+                        Ty::Union(members) => {
+                            let mut parts = Vec::new();
+                            for m in members {
+                                if let Some(pt) = lookup_member_on_type(&mut self.store, m, key) {
+                                    parts.push(pt);
+                                } else if !self.options.strict
+                                    && matches!(self.store.get(m), Ty::Object(o) if o.open)
+                                {
+                                    parts.push(TypeStore::DYNAMIC_OPEN_PROP);
+                                } else if matches!(self.store.get(m), Ty::Undefined | Ty::Null) {
+                                    parts.push(TypeStore::UNDEFINED);
+                                }
+                            }
+                            if parts.is_empty() {
+                                TypeStore::UNKNOWN
+                            } else {
+                                self.store.union(parts)
+                            }
+                        }
+                        _ => lookup_member_on_type(&mut self.store, ty, key).unwrap_or_else(|| {
                             if !self.options.strict
                                 && matches!(self.store.get(ty), Ty::Object(o) if o.open)
                             {
@@ -30,7 +49,8 @@ impl<'a> InferCtx<'a> {
                             } else {
                                 TypeStore::UNKNOWN
                             }
-                        });
+                        }),
+                    };
                     if let Some(def) = default_expr {
                         let def_ty = self.infer_expr(*def, env, None);
                         let stripped = self.store.remove_undefined(prop_ty);

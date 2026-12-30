@@ -145,7 +145,22 @@ pub(super) fn eval_fn_sig(
         depth,
         unsupported_count,
     );
-    FnSig::simple(params, rest_param, ret)
+    let this_ty = sig.this_ty.as_deref().map(|t| {
+        eval_type_expr_full(
+            store,
+            t,
+            typedefs,
+            builtins,
+            local_types,
+            jsdoc_imports,
+            prefer_open_dom_collision,
+            depth,
+            unsupported_count,
+        )
+    });
+    let mut fn_sig = FnSig::simple(params, rest_param, ret);
+    fn_sig.this_ty = this_ty;
+    fn_sig
 }
 
 pub(super) fn eval_keyof(store: &mut TypeStore, target: TypeId) -> TypeId {

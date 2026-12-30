@@ -82,7 +82,25 @@ impl<'a> InferCtx<'a> {
                         );
                     }
                     let result_ty = match op {
-                        AssignOp::Assign => val_ty,
+                        AssignOp::Assign => {
+                            if let Some(&declared_ty) = self.annotated_var_types.get(&b) {
+                                if !self.store.is_assignable(val_ty, declared_ty) {
+                                    self.emit(
+                                        TypeDiagCode::TypeMismatch,
+                                        value,
+                                        format!(
+                                            "Type `{}` is not assignable to `{}`",
+                                            self.store.display(val_ty),
+                                            self.store.display(declared_ty)
+                                        ),
+                                        None,
+                                    );
+                                }
+                                declared_ty
+                            } else {
+                                val_ty
+                            }
+                        }
                         AssignOp::AddAssign => {
                             let cur = env.get_binding(b);
                             self.infer_add_type(cur, widened)

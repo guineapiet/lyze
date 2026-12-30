@@ -292,6 +292,7 @@ fn flush_callback(active: &mut Option<ActiveCallback>, out: &mut Vec<TypeDefDecl
         let ty = TypeExpr::Function(TypeExprFnSig {
             params: cb.params,
             ret: Box::new(cb.ret.unwrap_or(TypeExpr::Void)),
+            this_ty: None,
         });
         out.push(TypeDefDecl {
             name: cb.name,

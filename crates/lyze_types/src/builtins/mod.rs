@@ -1,6 +1,8 @@
 mod dom;
 pub(crate) mod exceptions;
+mod list;
 mod lookup;
+mod node;
 mod primitives;
 
 use std::collections::HashMap;
@@ -12,8 +14,10 @@ use crate::ty::{FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
 pub(crate) use self::dom::abort_signal_with_reason;
 use self::dom::{build_dom_overlay, make_error_hierarchy};
 use self::exceptions::apply_global_effects;
+pub use self::list::list_properties;
 pub(crate) use self::lookup::lookup_member_on_type;
-pub use self::primitives::list_properties;
+use self::node::build_buffer_instance_ty;
+pub use self::node::{is_node_builtin_specifier, node_builtin_exports};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EnvKind {
@@ -484,7 +488,18 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         let versions_obj = store.object_full(vec![], Some(str_), None);
         let proc_exit = fn_ty(store, vec![opt_param("code", num)], TypeStore::NEVER);
         let next_tick = fn_rest(store, vec![param("callback", unknown)], unknown, void);
-        let hrtime_fn = fn_ty(store, vec![opt_param("time", any)], any_arr);
+        let num_pair = store.intern(Ty::Tuple(vec![num, num]));
+        let hrtime_sig = FnSig::simple(vec![opt_param("time", num_pair)], None, num_pair);
+        let hrtime_bigint = fn_ty(store, vec![], TypeStore::BIGINT);
+        let hrtime_fn = store.callable(crate::ty::CallableTy {
+            call_sigs: vec![hrtime_sig],
+            ctor_sigs: Vec::new(),
+            is_abstract_ctor: false,
+            static_props: vec![prop("bigint", hrtime_bigint)],
+            prototype_ty: None,
+            nominal: None,
+            open: false,
+        });
         let ev_on = fn_ty(
             store,
             vec![param("event", str_), param("listener", unknown)],
@@ -495,6 +510,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("env", env_obj),
             prop("argv", str_arr),
             prop("platform", str_),
+            prop("arch", str_),
             prop("version", str_),
             prop("versions", versions_obj),
             prop("pid", num),
@@ -510,15 +526,49 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("off", ev_on),
             prop("emit", ev_emit),
         ]);
+        let uint8_ty = ensure_stdlib_nominal(store, "Uint8Array");
+        let uint8_arr = store.array(uint8_ty);
+        let buf_instance = build_buffer_instance_ty(store, uint8_ty, num, str_, bool_);
         let buf_from = fn_ty(
             store,
             vec![param("data", unknown), opt_param("encoding", str_)],
-            any,
+            buf_instance,
         );
-        let buf_alloc = fn_ty(store, vec![param("size", num)], any);
+        let buf_alloc = fn_ty(
+            store,
+            vec![
+                param("size", num),
+                opt_param("fill", unknown),
+                opt_param("encoding", str_),
+            ],
+            buf_instance,
+        );
+        let buf_alloc_unsafe = fn_ty(store, vec![param("size", num)], buf_instance);
+        let buf_concat = fn_ty(
+            store,
+            vec![param("list", uint8_arr), opt_param("totalLength", num)],
+            buf_instance,
+        );
+        let buf_byte_len = fn_ty(
+            store,
+            vec![param("string", unknown), opt_param("encoding", str_)],
+            num,
+        );
+        let buf_is_encoding = fn_ty(store, vec![param("encoding", str_)], bool_);
+        let buf_compare = fn_ty(
+            store,
+            vec![param("buf1", uint8_ty), param("buf2", uint8_ty)],
+            num,
+        );
         let buffer_ctor = store.object(vec![
             prop("from", buf_from),
             prop("alloc", buf_alloc),
+            prop("allocUnsafe", buf_alloc_unsafe),
+            prop("allocUnsafeSlow", buf_alloc_unsafe),
+            prop("concat", buf_concat),
+            prop("byteLength", buf_byte_len),
+            prop("isEncoding", buf_is_encoding),
+            prop("compare", buf_compare),
             prop("isBuffer", unknown_to_bool),
         ]);
         let module_ty = store.object(vec![

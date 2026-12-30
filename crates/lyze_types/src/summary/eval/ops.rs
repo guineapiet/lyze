@@ -178,7 +178,11 @@ pub(super) fn eval_binary(
             }
         }
         SymBinOp::BitOr | SymBinOp::BitAnd | SymBinOp::BitXor | SymBinOp::Shl | SymBinOp::Shr => {
-            if is_bigint_like(store, l) && is_bigint_like(store, r) {
+            let l_bigint = is_bigint_like(store, l);
+            let r_bigint = is_bigint_like(store, r);
+            let l_open = store.is_gradual(l) || matches!(store.get(l), Ty::Unknown);
+            let r_open = store.is_gradual(r) || matches!(store.get(r), Ty::Unknown);
+            if (l_bigint && (r_bigint || r_open)) || (r_bigint && l_open) {
                 TypeStore::BIGINT
             } else {
                 store.refined_number(NumDomain::int32())

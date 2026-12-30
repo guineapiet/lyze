@@ -178,6 +178,26 @@ impl<'a> SummaryCompiler<'a> {
                 {
                     return self.intern_node(SymNode::Param(idx));
                 }
+                if let Some(&ty_id) = self.expr_types.get(expr_id.0 as usize) {
+                    match self.store.get(ty_id) {
+                        crate::ty::Ty::BigInt => {
+                            return self.intern_const(ExportedTy::BigInt);
+                        }
+                        crate::ty::Ty::RefinedBigInt(dom) => {
+                            return self.intern_const(ExportedTy::RefinedBigInt(dom.clone()));
+                        }
+                        crate::ty::Ty::NumberLiteral(bits) => {
+                            return self.intern_const(ExportedTy::NumberLiteral(*bits));
+                        }
+                        crate::ty::Ty::StringLiteral(s) => {
+                            return self.intern_const(ExportedTy::StringLiteral(s.clone()));
+                        }
+                        crate::ty::Ty::BoolLiteral(b) => {
+                            return self.intern_const(ExportedTy::BoolLiteral(*b));
+                        }
+                        _ => {}
+                    }
+                }
                 self.intern_const(ExportedTy::Unknown)
             }
             Expr::Member { object, prop, .. } => {
