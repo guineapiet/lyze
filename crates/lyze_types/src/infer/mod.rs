@@ -114,6 +114,7 @@ pub struct InferOptions {
     pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
     pub trace_flow: bool,
+    pub interface_only: bool,
 }
 
 impl Default for InferOptions {
@@ -128,6 +129,7 @@ impl Default for InferOptions {
             cjs_requires: Vec::new(),
             html_dom: None,
             trace_flow: false,
+            interface_only: false,
         }
     }
 }
@@ -274,7 +276,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         class_ctors: HashMap::new(),
         lexical_types: HashMap::new(),
         diagnostics: Vec::new(),
-        suppress_diagnostics: false,
+        suppress_diagnostics: options.interface_only,
         return_stack: Vec::new(),
         return_expected_stack: Vec::new(),
         this_stack: Vec::new(),

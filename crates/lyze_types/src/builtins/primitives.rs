@@ -140,11 +140,12 @@ pub(super) fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<
             ],
             str_,
         )),
-        "indexOf" | "lastIndexOf" | "charCodeAt" => Some(fn_ty(
+        "indexOf" | "lastIndexOf" => Some(fn_ty(
             store,
             vec![param("search", str_), opt_param("position", num)],
             num,
         )),
+        "charCodeAt" => Some(fn_ty(store, vec![opt_param("index", num)], num)),
         "charAt" | "at" => Some(fn_ty(store, vec![opt_param("index", num)], str_)),
         "padStart" | "padEnd" => Some(fn_ty(
             store,
@@ -227,7 +228,7 @@ pub(super) fn lookup_array_member(
         "fill" => Some(fn_ty(
             store,
             vec![
-                param("value", elem),
+                opt_param("value", elem),
                 opt_param("start", num),
                 opt_param("end", num),
             ],
@@ -435,10 +436,18 @@ pub(super) fn lookup_map_member(
         "forEach" => {
             let cb = fn_ty(
                 store,
-                vec![param("value", v), opt_param("key", k)],
+                vec![
+                    param("value", v),
+                    opt_param("key", k),
+                    opt_param("map", map_ty),
+                ],
                 TypeStore::VOID,
             );
-            Some(fn_ty(store, vec![param("callback", cb)], TypeStore::VOID))
+            Some(fn_ty(
+                store,
+                vec![param("callback", cb), opt_param("thisArg", TypeStore::ANY)],
+                TypeStore::VOID,
+            ))
         }
         _ => None,
     }

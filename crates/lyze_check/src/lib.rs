@@ -1,4 +1,5 @@
 mod builtins;
+mod deps;
 pub mod explain;
 mod html;
 mod invariants;
@@ -20,6 +21,7 @@ use lyze_hir::{
 use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
 
 use crate::builtins::{is_builtin_global, is_node_cjs_global};
+pub use crate::deps::hydrate_reachable_dependencies;
 pub use crate::explain::{
     BindingFlowSummary, CallableAnatomy, ExplainDiag, ExplainReport, HotspotEntry, PointExplain,
     TimelineEntry, TypeAnatomy, explain_file,
@@ -180,6 +182,7 @@ fn check_file_impl(
                     cjs_requires,
                     html_dom: None,
                     trace_flow: false,
+                    interface_only: false,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
                 if collect_stats {
@@ -290,6 +293,7 @@ fn infer_file_units_impl(
                     cjs_requires,
                     html_dom: None,
                     trace_flow,
+                    interface_only: false,
                 },
             );
             vec![InferredUnit {

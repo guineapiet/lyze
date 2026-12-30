@@ -236,7 +236,8 @@ fn process_embedded_script(
 
     let mut imported_nominals = Vec::new();
     let imported_types = if script.kind == ScriptKind::Module {
-        let host_ctx = HostContext::new(db, HostContextKind::HtmlHost(file));
+        let canonical = crate::modules::canonical_importmap_host(db, file);
+        let host_ctx = HostContext::new(db, HostContextKind::HtmlHost(canonical));
         resolve_unit_imports(
             db,
             file,
@@ -269,6 +270,7 @@ fn process_embedded_script(
             cjs_requires: Vec::new(),
             html_dom,
             trace_flow,
+            interface_only: false,
         },
     );
 

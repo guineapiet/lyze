@@ -4,10 +4,11 @@ use super::{
 };
 
 pub fn import_nominal_arena(store: &mut TypeStore, defs: &[ExportedNominalDef]) {
+    let mut ids = Vec::with_capacity(defs.len());
     for def in defs {
-        store.new_nominal_with_key(def.key.clone(), None);
+        ids.push(store.new_nominal_with_key(def.key.clone(), None));
     }
-    for def in defs {
+    for (def, &id) in defs.iter().zip(ids.iter()) {
         if let Some(parent_key) = &def.parent {
             let parent_id = if matches!(parent_key.origin, NominalOrigin::Stdlib) {
                 let _ = crate::stdlib_bridge::ensure_stdlib_nominal(store, &parent_key.name);
@@ -15,13 +16,10 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[ExportedNominalDef]) 
             } else {
                 Some(store.new_nominal_with_key(parent_key.clone(), None))
             };
-            if let Some(id) = store.nominal_by_key(&def.key) {
-                store.set_nominal_parent(id, parent_id);
-            }
+            store.set_nominal_parent(id, parent_id);
         }
     }
-    for def in defs {
-        let nom = store.new_nominal_with_key(def.key.clone(), None);
+    for (def, &nom) in defs.iter().zip(ids.iter()) {
         let properties: Vec<PropTy> = def
             .properties
             .iter()

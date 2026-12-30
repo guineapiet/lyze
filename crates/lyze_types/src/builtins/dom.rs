@@ -212,7 +212,7 @@ pub(super) fn build_dom_overlay(
     let promise_str = store.promise(str_);
     let promise_unknown = store.promise(unknown);
     let non_neg_int = store.refined_number(NumDomain::non_negative_int());
-    let num_or_str = store.union([num, str_]);
+    let num_or_str = store.union([num, str_, null, TypeStore::UNDEFINED]);
     let (type_err, syn_err) = (errs["TypeError"], errs["SyntaxError"]);
     let (abort_err, not_allowed_err, timeout_err) = (
         errs["AbortError"],

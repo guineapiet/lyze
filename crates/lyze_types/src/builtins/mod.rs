@@ -401,7 +401,8 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         unknown,
         num,
     );
-    let clear_timer = fn_ty(store, vec![opt_param("id", num)], void);
+    let num_nullish = store.union([num, TypeStore::NULL, undef]);
+    let clear_timer = fn_ty(store, vec![opt_param("id", num_nullish)], void);
     let queue_mt = fn_ty(store, vec![param("cb", void_fn_0)], void);
     let uri_fn = fn_ty_throws(store, vec![param("s", str_)], str_, vec![uri_err]);
     let b64_fn = fn_ty_throws(store, vec![param("s", str_)], str_, vec![inv_char_err]);
@@ -480,15 +481,34 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
 
     if matches!(env, EnvKind::NodeCjs | EnvKind::Universal) {
         let env_obj = store.object_full(vec![], Some(str_or_undef), None);
+        let versions_obj = store.object_full(vec![], Some(str_), None);
         let proc_exit = fn_ty(store, vec![opt_param("code", num)], TypeStore::NEVER);
+        let next_tick = fn_rest(store, vec![param("callback", unknown)], unknown, void);
+        let hrtime_fn = fn_ty(store, vec![opt_param("time", any)], any_arr);
+        let ev_on = fn_ty(
+            store,
+            vec![param("event", str_), param("listener", unknown)],
+            any,
+        );
+        let ev_emit = fn_rest(store, vec![param("event", str_)], unknown, bool_);
         let process_ty = store.object(vec![
             prop("env", env_obj),
             prop("argv", str_arr),
             prop("platform", str_),
             prop("version", str_),
+            prop("versions", versions_obj),
             prop("pid", num),
             prop("cwd", str_fn_0),
             prop("exit", proc_exit),
+            prop("stdin", any),
+            prop("stdout", any),
+            prop("stderr", any),
+            prop("nextTick", next_tick),
+            prop("hrtime", hrtime_fn),
+            prop("on", ev_on),
+            prop("once", ev_on),
+            prop("off", ev_on),
+            prop("emit", ev_emit),
         ]);
         let buf_from = fn_ty(
             store,

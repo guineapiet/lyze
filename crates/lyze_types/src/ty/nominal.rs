@@ -62,6 +62,17 @@ impl TypeStore {
         self.nominal_by_key.get(&key).copied()
     }
 
+    pub fn module_nominal_instance_by_name(&self, name: &str) -> Option<crate::ty::TypeId> {
+        self.nominal_keys
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, key)| {
+                matches!(key.origin, NominalOrigin::Module { .. }) && key.name.as_ref() == name
+            })
+            .and_then(|(idx, _)| self.nominal_instance_tys[idx])
+    }
+
     pub fn nominal_key(&self, id: NominalId) -> &NominalKey {
         &self.nominal_keys[id.0 as usize]
     }

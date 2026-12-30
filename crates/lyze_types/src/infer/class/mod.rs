@@ -326,6 +326,7 @@ impl<'a> InferCtx<'a> {
                     if let Some(slot) = self.this_stack.last_mut() {
                         *slot = updated_inst;
                     }
+                    self.record_expr(eid, updated_inst);
                     self.store.set_nominal_instance_ty(nom, updated_inst);
                     continue;
                 }
@@ -357,7 +358,10 @@ impl<'a> InferCtx<'a> {
                             annotated_nullable_fields.insert(prop.clone());
                         }
                     }
+                    let cur_this = self.this_stack.last().copied().unwrap_or(phase1_inst);
+                    self.record_expr(object, cur_this);
                     let val_ty = self.infer_expr(value, &mut ctor_env, ann_ty);
+                    self.record_expr(eid, val_ty);
                     if ann_ty.is_none()
                         && !annotated_fields.contains(&prop)
                         && matches!(self.store.get(val_ty), Ty::Null | Ty::Undefined)
@@ -384,22 +388,30 @@ impl<'a> InferCtx<'a> {
                             existing.merge_from(new_entry.clone(), &mut self.store);
                         })
                         .or_insert(new_entry);
-                    let updated_inst = build_object_from_entries(
-                        &mut self.store,
-                        &instance_props,
-                        Some(nom),
-                        true,
-                    );
-                    if let Some(slot) = self.this_stack.last_mut() {
-                        *slot = updated_inst;
+                    if !self.options.interface_only {
+                        let updated_inst = build_object_from_entries(
+                            &mut self.store,
+                            &instance_props,
+                            Some(nom),
+                            true,
+                        );
+                        if let Some(slot) = self.this_stack.last_mut() {
+                            *slot = updated_inst;
+                        }
+                        self.store.set_nominal_instance_ty(nom, updated_inst);
                     }
-                    self.store.set_nominal_instance_ty(nom, updated_inst);
                     continue;
                 }
-                self.infer_stmt(sid, &mut ctor_env);
+                if !self.options.interface_only {
+                    self.infer_stmt(sid, &mut ctor_env);
+                }
             }
 
-            self.drain_lifecycle_frame(Some(&mut ctor_env));
+            if !self.options.interface_only {
+                self.drain_lifecycle_frame(Some(&mut ctor_env));
+            } else {
+                let _ = self.lifecycle_frames.pop();
+            }
             self.branch_depth = prev_branch_depth;
             self.super_ctor_stack.pop();
             self.super_parent_stack.pop();
@@ -424,15 +436,23 @@ impl<'a> InferCtx<'a> {
 
         let instance_methods: Vec<&lyze_hir::ClassMethod> =
             class.methods.iter().filter(|m| !m.is_static).collect();
-        let method_order = super::lifecycle::topo::sort_class_methods(self.hir, &instance_methods);
-        let init_narrowed_fields = super::lifecycle::init_view::compute_monotonic_init_fields(
-            self.hir,
-            &self.store,
-            class,
-            &annotated_nullable_fields,
-            &self.expr_types,
-            self.options.strict,
-        );
+        let method_order: Vec<usize> = if self.options.interface_only {
+            (0..instance_methods.len()).collect()
+        } else {
+            super::lifecycle::topo::sort_class_methods(self.hir, &instance_methods)
+        };
+        let init_narrowed_fields = if self.options.interface_only {
+            HashSet::new()
+        } else {
+            super::lifecycle::init_view::compute_monotonic_init_fields(
+                self.hir,
+                &self.store,
+                class,
+                &annotated_nullable_fields,
+                &self.expr_types,
+                self.options.strict,
+            )
+        };
         let narrowed_this_ty = if !init_narrowed_fields.is_empty() {
             let mut narrowed_props = instance_props.clone();
             for fname in &init_narrowed_fields {
@@ -456,6 +476,12 @@ impl<'a> InferCtx<'a> {
         for &m_idx in &method_order {
             let method = instance_methods[m_idx];
             let m_jsdoc = method.jsdoc.as_ref();
+            if self.options.interface_only
+                && method.kind == ClassMethodKind::Method
+                && m_jsdoc.is_some_and(|j| j.returns.is_some())
+            {
+                continue;
+            }
             let this_ty = if let Some(n_ty) = narrowed_this_ty
                 && !super::lifecycle::init_view::is_init_excluded_method(&method.name)
             {
@@ -502,7 +528,10 @@ impl<'a> InferCtx<'a> {
                     visibility: prop_visibility(&method.name, m_jsdoc),
                 },
             );
-            if !placeholder_null_fields.is_empty() && !self.options.strict {
+            if !self.options.interface_only
+                && !placeholder_null_fields.is_empty()
+                && !self.options.strict
+            {
                 let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
                 self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
                 for prop_name in &placeholder_null_fields {
@@ -530,7 +559,7 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if !placeholder_null_fields.is_empty() {
+        if !self.options.interface_only && !placeholder_null_fields.is_empty() {
             let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
             for method in class.methods.iter().filter(|m| !m.is_static) {
                 self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
@@ -589,6 +618,23 @@ impl<'a> InferCtx<'a> {
 
         for method in class.methods.iter().filter(|m| m.is_static) {
             let m_jsdoc = method.jsdoc.as_ref();
+            if self.options.interface_only
+                && method.kind == ClassMethodKind::Method
+                && m_jsdoc.is_some_and(|j| j.returns.is_some())
+            {
+                let stub_sig = self.make_placeholder_fn_sig(&method.func, m_jsdoc);
+                let stub_ty = self.store.function(stub_sig);
+                static_props.insert(
+                    method.name.clone(),
+                    PropEntry {
+                        ty: stub_ty,
+                        optional: false,
+                        readonly: m_jsdoc.is_some_and(|j| j.readonly),
+                        visibility: prop_visibility(&method.name, m_jsdoc),
+                    },
+                );
+                continue;
+            }
             self.current_class_nominal.push(nom);
             let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
             let m_fn_ty = if method.kind == ClassMethodKind::Method {

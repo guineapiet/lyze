@@ -66,6 +66,7 @@ interface ObjectConstructor {
  * [MDN Reference](https://developer.mozilla.org/en-US/docs/Web/API/GPU)
  */
 interface GPU {
+    readonly wgslLanguageFeatures: any;
     requestAdapter(options?: any): Promise<GPUAdapter | null>;
     getPreferredCanvasFormat(): string;
 }
@@ -170,6 +171,16 @@ interface GPUComputePassEncoder {
 
 interface GPUCommandBuffer {}
 
+interface GPURenderBundleEncoder {
+    setPipeline(pipeline: GPURenderPipeline): void;
+    setBindGroup(index: number, bindGroup: GPUBindGroup | null, dynamicOffsets?: number[]): void;
+    setVertexBuffer(slot: number, buffer: GPUBuffer | null, offset?: number, size?: number): void;
+    setIndexBuffer(buffer: GPUBuffer, indexFormat: string, offset?: number, size?: number): void;
+    draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): void;
+    drawIndexed(indexCount: number, instanceCount?: number, firstIndex?: number, baseVertex?: number, firstInstance?: number): void;
+    finish(descriptor?: any): any;
+}
+
 interface GPUQueue {
     submit(commandBuffers: GPUCommandBuffer[]): void;
     writeBuffer(buffer: GPUBuffer, bufferOffset: number, data: ArrayBuffer | ArrayBufferView, dataOffset?: number, size?: number): void;
@@ -232,6 +243,7 @@ declare var GPUColorWrite: {
 interface XRSystem extends EventTarget {
     isSessionSupported(mode: string): Promise<boolean>;
     requestSession(mode: string, options?: any): Promise<XRSession>;
+    offerSession(mode: string, options?: any): Promise<XRSession>;
 }
 
 interface XRSession extends EventTarget {
@@ -299,6 +311,38 @@ interface XRInputSource {
     readonly gripSpace?: any;
     readonly gamepad?: any;
     readonly profiles: string[];
+}
+
+interface XRWebGLBinding {
+    readonly nativeProjectionScaleFactor: number;
+    readonly usesDepthValues: boolean;
+    createProjectionLayer(init?: any): any;
+    createQuadLayer(init?: any): any;
+    createCubeLayer(init?: any): any;
+    createCylinderLayer(init?: any): any;
+    createEquirectLayer(init?: any): any;
+    getSubImage(layer: any, frame: XRFrame, eye?: string): any;
+    getViewSubImage(layer: any, view: XRView): any;
+    getReflectionCubeMap(lightProbe: any): any;
+    getDepthInformation(view: XRView): any;
+}
+
+declare var XRWebGLBinding: {
+    new (session: XRSession, context: any): XRWebGLBinding;
+};
+
+interface XRMediaBinding {
+    createQuadLayer(video: any, init?: any): any;
+    createCylinderLayer(video: any, init?: any): any;
+    createEquirectLayer(video: any, init?: any): any;
+}
+
+declare var XRMediaBinding: {
+    new (session: XRSession): XRMediaBinding;
+};
+
+interface Performance {
+    readonly memory?: any;
 }
 
 interface Navigator {

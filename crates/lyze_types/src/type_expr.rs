@@ -443,6 +443,9 @@ pub(crate) fn eval_type_expr(
             {
                 return local_ty;
             }
+            if let Some(inst) = store.module_nominal_instance_by_name(name) {
+                return inst;
+            }
             if let Some(&inst) = builtins.ctor_instances.get(name) {
                 return inst;
             }

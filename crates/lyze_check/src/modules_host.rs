@@ -1,10 +1,40 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
 use lyze_hir::{HirUnit, ScriptKind, Stmt, html_structure, unit_hir};
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
 
 use super::{HostContext, HostContextKind};
+
+pub(crate) fn canonical_importmap_host(db: &dyn Db, html: SourceFile) -> SourceFile {
+    let target_map = lyze_resolve::document_import_map(db, html);
+    if !target_map.map.scopes.is_empty() {
+        return html;
+    }
+    let target_dir = html.path(db).parent();
+    let target_base = html_structure(db, html).base_href.clone();
+    let mut best = html;
+    for candidate in db.all_files() {
+        if candidate.kind(db) != FileKind::Html {
+            continue;
+        }
+        if candidate.path(db) >= best.path(db) {
+            continue;
+        }
+        if candidate.path(db).parent() != target_dir {
+            continue;
+        }
+        if html_structure(db, candidate).base_href != target_base {
+            continue;
+        }
+        let cand_map = lyze_resolve::document_import_map(db, candidate);
+        if cand_map.map == target_map.map {
+            best = candidate;
+        }
+    }
+    best
+}
 
 pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
     if file.kind(db) == FileKind::Html {
@@ -19,15 +49,17 @@ pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostCont
     html_files.sort_by(|a, b| a.path(db).cmp(b.path(db)));
 
     for html in html_files {
-        if html_loads_module(db, html, file) {
-            return HostContext::new(db, HostContextKind::HtmlHost(html));
+        if html_reachable_modules(db, html).contains(&file) {
+            let canonical = canonical_importmap_host(db, html);
+            return HostContext::new(db, HostContextKind::HtmlHost(canonical));
         }
     }
 
     HostContext::new(db, HostContextKind::Standalone)
 }
 
-fn html_loads_module(db: &dyn Db, html: SourceFile, target_file: SourceFile) -> bool {
+#[salsa::tracked]
+fn html_reachable_modules(db: &dyn Db, html: SourceFile) -> Arc<HashSet<SourceFile>> {
     let structure = html_structure(db, html);
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
@@ -39,13 +71,9 @@ fn html_loads_module(db: &dyn Db, html: SourceFile, target_file: SourceFile) -> 
         if let Some(src) = &script.src {
             if let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, html, src)
                 && let Some(mod_file) = db.file_for_path(&path)
+                && visited.insert(mod_file)
             {
-                if mod_file == target_file {
-                    return true;
-                }
-                if visited.insert(mod_file) {
-                    stack.push(mod_file);
-                }
+                stack.push(mod_file);
             }
         } else if script.is_inline {
             let unit = JsUnit::Embedded {
@@ -57,13 +85,9 @@ fn html_loads_module(db: &dyn Db, html: SourceFile, target_file: SourceFile) -> 
                 if let ResolutionResult::LocalFile(path) =
                     resolve_specifier(db, html, &specifier, ResolveMode::Esm, Some(html))
                     && let Some(mod_file) = db.file_for_path(&path)
+                    && visited.insert(mod_file)
                 {
-                    if mod_file == target_file {
-                        return true;
-                    }
-                    if visited.insert(mod_file) {
-                        stack.push(mod_file);
-                    }
+                    stack.push(mod_file);
                 }
             }
         }
@@ -75,18 +99,14 @@ fn html_loads_module(db: &dyn Db, html: SourceFile, target_file: SourceFile) -> 
             if let ResolutionResult::LocalFile(path) =
                 resolve_specifier(db, current, &specifier, ResolveMode::Esm, Some(html))
                 && let Some(next) = db.file_for_path(&path)
+                && visited.insert(next)
             {
-                if next == target_file {
-                    return true;
-                }
-                if visited.insert(next) {
-                    stack.push(next);
-                }
+                stack.push(next);
             }
         }
     }
 
-    false
+    Arc::new(visited)
 }
 
 pub(super) fn collect_module_specifiers(hir: &HirUnit) -> Vec<Box<str>> {

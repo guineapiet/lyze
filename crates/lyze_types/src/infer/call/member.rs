@@ -202,7 +202,17 @@ impl<'a> InferCtx<'a> {
             for m in members {
                 if let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) {
                     results.push(pt);
-                } else if matches!(self.store.get(m), Ty::Object(obj) if obj.open) {
+                } else if matches!(self.store.get(m), Ty::Object(obj) if obj.open)
+                    || (!self.options.strict
+                        && matches!(
+                            self.store.get(m),
+                            Ty::Object(obj)
+                                if obj.nominal.is_some_and(|nom| {
+                                    self.store.is_stdlib_nominal(nom)
+                                        && self.store.nominal_name(nom) == "Window"
+                                })
+                        ))
+                {
                     any_missing_open = true;
                 } else {
                     any_missing_closed = true;
@@ -234,6 +244,15 @@ impl<'a> InferCtx<'a> {
             pt
         } else if matches!(self.store.get(ty), Ty::Object(obj) if obj.open)
             || matches!(self.store.get(ty), Ty::Callable(c) if c.open)
+            || (!self.options.strict
+                && matches!(
+                    self.store.get(ty),
+                    Ty::Object(obj)
+                        if obj.nominal.is_some_and(|nom| {
+                            self.store.is_stdlib_nominal(nom)
+                                && self.store.nominal_name(nom) == "Window"
+                        })
+                ))
         {
             TypeStore::DYNAMIC_OPEN_PROP
         } else {

@@ -31,7 +31,27 @@ fn string_lit_value(hir: &HirUnit, expr_id: ExprId) -> Option<&str> {
     }
 }
 
+fn window_member_guard_name(hir: &HirUnit, expr_id: ExprId) -> Option<Box<str>> {
+    if let Expr::Member {
+        object,
+        prop,
+        optional: _,
+    } = hir.exprs.get(expr_id.0 as usize)?
+        && let Expr::Ident { ref_id } = hir.exprs.get(object.0 as usize)?
+    {
+        let r = hir.references.get(ref_id.0 as usize)?;
+        if r.resolved.is_none() && matches!(r.name.as_ref(), "window" | "globalThis") {
+            return Some(prop.clone());
+        }
+    }
+    None
+}
+
 fn extract_typeof_guards(hir: &HirUnit, expr_id: ExprId, out: &mut Vec<Box<str>>) {
+    if let Some(name) = window_member_guard_name(hir, expr_id) {
+        out.push(name);
+        return;
+    }
     match hir.exprs.get(expr_id.0 as usize) {
         Some(Expr::Binary { op, left, right }) => {
             if matches!(op, BinaryOp::StrictNeq | BinaryOp::Neq) {
@@ -41,6 +61,20 @@ fn extract_typeof_guards(hir: &HirUnit, expr_id: ExprId, out: &mut Vec<Box<str>>
                     out.push(name);
                 } else if let Some(name) = typeof_ident_name(hir, *right)
                     && string_lit_value(hir, *left) == Some("undefined")
+                {
+                    out.push(name);
+                } else if let Some(name) = window_member_guard_name(hir, *left)
+                    && matches!(
+                        hir.exprs.get(right.0 as usize),
+                        Some(Expr::Undefined | Expr::Null)
+                    )
+                {
+                    out.push(name);
+                } else if let Some(name) = window_member_guard_name(hir, *right)
+                    && matches!(
+                        hir.exprs.get(left.0 as usize),
+                        Some(Expr::Undefined | Expr::Null)
+                    )
                 {
                     out.push(name);
                 }

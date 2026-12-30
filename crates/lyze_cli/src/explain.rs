@@ -93,7 +93,7 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
         db.set_workspace_root(root);
     }
     let file = db.set_file(path.clone(), kind, text, Durability::LOW);
-    crate::deps::load_reachable_dependencies(&mut db, &[file]);
+    lyze_check::hydrate_reachable_dependencies(&mut db, &[file]);
 
     let options = CheckOptions {
         strict: args.strict,

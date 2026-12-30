@@ -1,5 +1,5 @@
 use std::collections::{HashSet, VecDeque};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use lyze_db::{Durability, FileKind, JsUnit, RootDatabase, SourceFile};
@@ -8,11 +8,23 @@ use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resol
 
 const MAX_DEP_FILES: usize = 256;
 const MAX_DEP_DEPTH: usize = 8;
-const MAX_DEP_FILE_BYTES: u64 = 512 * 1024;
+const MAX_DEP_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 fn has_node_modules_component(path: &Path) -> bool {
     path.components()
         .any(|c| matches!(c, Component::Normal(name) if name == "node_modules"))
+}
+
+fn find_disk_sibling_dts(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    let dts_ext = match ext.to_ascii_lowercase().as_str() {
+        "js" | "jsx" => "d.ts",
+        "mjs" => "d.mts",
+        "cjs" => "d.cts",
+        _ => return None,
+    };
+    let candidate = path.with_extension(dts_ext);
+    candidate.is_file().then_some(candidate)
 }
 
 fn collect_static_requires(hir: &HirUnit, out: &mut Vec<Box<str>>) {
@@ -51,12 +63,12 @@ fn collect_unit_specifiers(hir: &HirUnit) -> (Vec<Box<str>>, Vec<Box<str>>) {
     (esm, cjs)
 }
 
-pub(crate) fn load_reachable_dependencies(db: &mut RootDatabase, targets: &[SourceFile]) {
+pub fn hydrate_reachable_dependencies(db: &mut RootDatabase, seeds: &[SourceFile]) {
     let mut queue: VecDeque<(SourceFile, usize, Option<SourceFile>)> = VecDeque::new();
     let mut visited: HashSet<SourceFile> = HashSet::new();
     let mut loaded_count = 0usize;
 
-    for &file in targets {
+    for &file in seeds {
         if visited.insert(file) {
             let html_host = if file.kind(db) == FileKind::Html {
                 Some(file)
@@ -72,7 +84,7 @@ pub(crate) fn load_reachable_dependencies(db: &mut RootDatabase, targets: &[Sour
             continue;
         }
 
-        let mut resolved_paths: Vec<(std::path::PathBuf, Option<SourceFile>)> = Vec::new();
+        let mut resolved_paths: Vec<(PathBuf, Option<SourceFile>)> = Vec::new();
 
         if file.kind(db) == FileKind::Html {
             let structure = html_structure(db, file);
@@ -129,13 +141,14 @@ pub(crate) fn load_reachable_dependencies(db: &mut RootDatabase, targets: &[Sour
             }
         }
 
-        for (path, next_host) in resolved_paths {
+        for (raw_path, next_host) in resolved_paths {
             if loaded_count >= MAX_DEP_FILES {
                 break;
             }
-            if has_node_modules_component(&path) {
+            if has_node_modules_component(&raw_path) {
                 continue;
             }
+            let path = find_disk_sibling_dts(&raw_path).unwrap_or(raw_path);
             if let Some(existing) = db.file_for_path(&path) {
                 if visited.insert(existing) {
                     queue.push_back((existing, depth + 1, next_host));

@@ -9,15 +9,13 @@ crossbeam-channel.workspace = true
 gen-lsp-types.workspace = true
 ignore.workspace = true
 lsp-server.workspace = true
+lyze_check.workspace = true
 lyze_db.workspace = true
 lyze_hir.workspace = true
 lyze_ide.workspace = true
 salsa.workspace = true
 serde_json.workspace = true
 url.workspace = true
-
-[dev-dependencies]
-lyze_check.workspace = true
 
 [lints]
 workspace = true

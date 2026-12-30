@@ -222,6 +222,46 @@ impl<'a> InferCtx<'a> {
             outer_expected_ret
         };
 
+        if self.options.interface_only {
+            let jsdoc_throws: Vec<TypeId> = jsdoc
+                .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
+                .unwrap_or_default();
+            let (throws, rejects) = if func.is_async {
+                (Vec::new(), self.dedup_types_by_name(jsdoc_throws))
+            } else {
+                (self.dedup_types_by_name(jsdoc_throws), Vec::new())
+            };
+            let raw_ret = body_expected_ret.unwrap_or_else(|| self.placeholder_ty());
+            let ret = if func.is_async {
+                let inner = self.store.awaited(raw_ret);
+                self.store.promise(inner)
+            } else {
+                raw_ret
+            };
+            let arity = if super::func_params::has_typed_jsdoc_params(jsdoc) {
+                ArityMode::Declared
+            } else {
+                ArityMode::PlainJs
+            };
+            let call_kind =
+                if func.is_arrow || func.is_async || (is_method && func.is_concise_method) {
+                    FnCallKind::NonConstructible
+                } else {
+                    FnCallKind::Function
+                };
+            return self.store.function(FnSig {
+                params,
+                rest_param,
+                ret,
+                throws,
+                rejects,
+                summary: None,
+                arity,
+                call_kind,
+                this_ty: None,
+            });
+        }
+
         let prev_entrypoint = self.in_entrypoint_callback;
         self.in_entrypoint_callback = is_entrypoint;
         let prev_async = self.in_async_fn;

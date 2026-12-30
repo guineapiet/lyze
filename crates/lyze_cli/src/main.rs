@@ -1,5 +1,4 @@
 mod args;
-mod deps;
 mod explain;
 mod render;
 mod sarif;
@@ -14,7 +13,7 @@ use clap::Parser;
 use ignore::WalkBuilder;
 use lyze_check::{
     CheckOptions, Diagnostic, EpistemicStats, Severity, check_file_with_options,
-    check_file_with_options_and_stats,
+    check_file_with_options_and_stats, hydrate_reachable_dependencies,
 };
 use lyze_db::{Durability, FileKind, RootDatabase, SourceFile, canonicalize_or_normalize};
 use rayon::prelude::*;
@@ -96,7 +95,7 @@ fn run_check(args: &CheckArgs) -> u8 {
     }
 
     let target_files: Vec<SourceFile> = loaded.values().map(|(f, _)| *f).collect();
-    deps::load_reachable_dependencies(&mut db, &target_files);
+    hydrate_reachable_dependencies(&mut db, &target_files);
 
     let (error_count, warning_count) = match check_and_render(&db, &loaded, args) {
         Ok(counts) => counts,

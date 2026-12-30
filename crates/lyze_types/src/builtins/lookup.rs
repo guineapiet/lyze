@@ -69,6 +69,15 @@ pub(crate) fn lookup_member_on_type(
             .or_else(|| materialize_stdlib_member(store, "Set", prop_name)),
         Ty::Object(obj) => {
             if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop_name) {
+                if matches!(p.ty, TypeStore::UNKNOWN | TypeStore::DYNAMIC_UNRESOLVED)
+                    && let Some(nom) = obj.nominal
+                    && let Some(canon_ty) = store.nominal_instance_ty(nom)
+                    && let Ty::Object(canon_obj) = store.get(canon_ty)
+                    && let Some(cp) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
+                    && !matches!(cp.ty, TypeStore::UNKNOWN | TypeStore::DYNAMIC_UNRESOLVED)
+                {
+                    return Some(cp.ty);
+                }
                 return Some(p.ty);
             }
             if let Some(nom) = obj.nominal

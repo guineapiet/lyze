@@ -183,10 +183,7 @@ impl<'a> ScriptEmitter<'a> {
     }
 
     fn classify_current_attr(&mut self) {
-        if self.template_depth == 0
-            && self.tracked_tag != TrackedTag::Template
-            && self.attr_name.eq_ignore_ascii_case(b"id")
-        {
+        if self.template_depth == 0 && self.attr_name.eq_ignore_ascii_case(b"id") {
             if self.has_id {
                 self.attr_is_duplicate = true;
             } else {
@@ -342,11 +339,7 @@ impl Emitter for ScriptEmitter<'_> {
                 self.last_start_tag.clear();
                 self.last_start_tag.extend_from_slice(&self.tag_name);
 
-                if self.template_depth == 0
-                    && self.tracked_tag != TrackedTag::Template
-                    && self.has_id
-                    && !self.id_val.is_empty()
-                {
+                if self.template_depth == 0 && self.has_id && !self.id_val.is_empty() {
                     let id_str = bytes_to_box_str(&self.id_val);
                     let tag_lower = String::from_utf8_lossy(&self.tag_name)
                         .to_ascii_lowercase()
@@ -484,7 +477,7 @@ impl Emitter for ScriptEmitter<'_> {
 
     fn push_attribute_name(&mut self, s: &[u8]) {
         if matches!(self.tracked_tag, TrackedTag::Script | TrackedTag::Base)
-            || (self.template_depth == 0 && self.tracked_tag != TrackedTag::Template)
+            || self.template_depth == 0
         {
             self.attr_name.extend_from_slice(s);
         }

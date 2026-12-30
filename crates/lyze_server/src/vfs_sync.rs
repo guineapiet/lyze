@@ -9,6 +9,7 @@ use gen_lsp_types::{
 };
 use ignore::WalkBuilder;
 use lsp_server::{Connection, Message, Notification, RequestId};
+use lyze_check::hydrate_reachable_dependencies;
 use lyze_db::{
     Durability, FileKind, LineCol, RootDatabase, SourceFile, SourceLineIndex, line_index,
     normalize_path,
@@ -43,6 +44,7 @@ pub(crate) fn load_initial_workspace(db: &mut RootDatabase, params: &InitializeP
         db.set_workspace_root(first.clone());
     }
 
+    let mut loaded_files = Vec::new();
     for root in &roots {
         if !root.is_dir() {
             continue;
@@ -62,9 +64,13 @@ pub(crate) fn load_initial_workspace(db: &mut RootDatabase, params: &InitializeP
                 && (kind.is_js_like() || kind.is_html())
                 && let Ok(text) = std::fs::read_to_string(&path)
             {
-                db.set_file(path, kind, Arc::<str>::from(text), Durability::LOW);
+                let file = db.set_file(path, kind, Arc::<str>::from(text), Durability::LOW);
+                loaded_files.push(file);
             }
         }
+    }
+    if !loaded_files.is_empty() {
+        hydrate_reachable_dependencies(db, &loaded_files);
     }
 }
 
@@ -92,6 +98,7 @@ pub(crate) fn handle_notification(
                 return;
             };
             state.open_files.insert(normalized);
+            hydrate_reachable_dependencies(&mut state.db, &[file]);
             if !state.pull_diagnostics {
                 publish_diagnostics(connection, state, file, &uri);
             }
@@ -143,6 +150,9 @@ pub(crate) fn handle_notification(
             else {
                 return;
             };
+            if updated.kind(&state.db) == FileKind::Html {
+                hydrate_reachable_dependencies(&mut state.db, &[updated]);
+            }
             if !state.pull_diagnostics {
                 publish_diagnostics(connection, state, updated, &uri);
             }
@@ -187,9 +197,11 @@ pub(crate) fn handle_notification(
                     Arc::<str>::from(text),
                     Durability::LOW,
                 )
-                && !state.pull_diagnostics
             {
-                publish_diagnostics(connection, state, file, &uri);
+                hydrate_reachable_dependencies(&mut state.db, &[file]);
+                if !state.pull_diagnostics {
+                    publish_diagnostics(connection, state, file, &uri);
+                }
             }
         }
         "workspace/didChangeWatchedFiles" => {

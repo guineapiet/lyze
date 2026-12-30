@@ -14,6 +14,7 @@ use crate::{Diagnostic, Severity, path_file_hash, standalone_env_kind};
 #[path = "modules_host.rs"]
 mod modules_host;
 
+pub(crate) use modules_host::canonical_importmap_host;
 use modules_host::collect_module_specifiers;
 pub use modules_host::host_context_for_file;
 
@@ -184,8 +185,12 @@ fn file_depends_on_html_host(db: &dyn Db, file: SourceFile) -> bool {
 }
 
 fn merge_nominals(dst: &mut Vec<ExportedNominalDef>, src: &[ExportedNominalDef]) {
+    if src.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<lyze_types::NominalKey> = dst.iter().map(|def| def.key.clone()).collect();
     for def in src {
-        if !dst.iter().any(|existing| existing.key == def.key) {
+        if seen.insert(def.key.clone()) {
             dst.push(def.clone());
         }
     }
@@ -236,6 +241,7 @@ pub fn module_summary<'db>(
         None => standalone_env_kind(db, file, file.kind(db)),
     };
 
+    let interface_only = file.text(db).len() > 256 * 1024;
     let inference = infer_unit(
         &hir,
         &InferOptions {
@@ -248,6 +254,7 @@ pub fn module_summary<'db>(
             cjs_requires,
             html_dom: None,
             trace_flow: false,
+            interface_only,
         },
     );
 
@@ -357,6 +364,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             cjs_requires: Vec::new(),
             html_dom: None,
             trace_flow: false,
+            interface_only: false,
         },
     );
 
