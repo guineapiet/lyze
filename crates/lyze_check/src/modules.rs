@@ -370,7 +370,7 @@ pub(crate) fn resolve_unit_requires<'db>(
             && let Expr::Ident { ref_id } = hir.exprs[callee.0 as usize]
             && hir.references[ref_id.0 as usize].resolved.is_none()
             && hir.references[ref_id.0 as usize].name.as_ref() == "require"
-            && let Expr::Str(spec) = &hir.exprs[args[0].0 as usize]
+            && let Expr::Str(spec) = &hir.exprs[args[0].expr_id().0 as usize]
         {
             if !seen.insert(spec.clone()) {
                 continue;

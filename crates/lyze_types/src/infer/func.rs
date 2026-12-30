@@ -28,12 +28,14 @@ impl<'a> InferCtx<'a> {
                 .get(b.0 as usize)
                 .is_some_and(|info| info.kind == BindingKind::Const)
         });
+        captured.super_initialized = None;
         captured.terminated = false;
         captured
     }
 
     pub(super) fn sync_closure_env(&self, env: &FlowEnv) -> FlowEnv {
         let mut captured = env.clone();
+        captured.super_initialized = None;
         captured.terminated = false;
         captured
     }
@@ -326,7 +328,7 @@ impl<'a> InferCtx<'a> {
         } else {
             ArityMode::PlainJs
         };
-        let call_kind = if func.is_arrow || func.is_async || is_method {
+        let call_kind = if func.is_arrow || func.is_async || (is_method && func.is_concise_method) {
             FnCallKind::NonConstructible
         } else {
             FnCallKind::Function
@@ -443,8 +445,11 @@ fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
         }
         Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
             expr_uses_this_or_super(hir, *callee)
-                || args.iter().any(|&a| expr_uses_this_or_super(hir, a))
+                || args
+                    .iter()
+                    .any(|&a| expr_uses_this_or_super(hir, a.expr_id()))
         }
+        Expr::Sequence(exprs) => exprs.iter().any(|&e| expr_uses_this_or_super(hir, e)),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             expr_uses_this_or_super(hir, *left) || expr_uses_this_or_super(hir, *right)
         }

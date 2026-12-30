@@ -138,7 +138,12 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Call { args, .. } => {
                 for &arg in args {
-                    self.collect_predicate_bindings(arg, depth + 1, out);
+                    self.collect_predicate_bindings(arg.expr_id(), depth + 1, out);
+                }
+            }
+            Expr::Sequence(exprs) => {
+                for &e in exprs {
+                    self.collect_predicate_bindings(e, depth + 1, out);
                 }
             }
             _ => {}
@@ -242,6 +247,7 @@ impl<'a> InferCtx<'a> {
                 if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
                     && let Some(&arg0) = args.first()
                 {
+                    let arg0 = arg0.expr_id();
                     if &*prop == "has"
                         && truthy
                         && let Some(alloc) = self.expr_alloc_id(object, env)
@@ -257,7 +263,7 @@ impl<'a> InferCtx<'a> {
                         && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
                         && &*self.hir.references[ref_id.0 as usize].name == "Object"
                         && let Some(alloc) = self.expr_alloc_id(arg0, env)
-                        && let Some(kw) = self.key_witness_from_expr(args[1], env)
+                        && let Some(kw) = self.key_witness_from_expr(args[1].expr_id(), env)
                     {
                         env.heap.record_has_key(alloc, kw);
                         return;
@@ -338,7 +344,7 @@ impl<'a> InferCtx<'a> {
                         if let Some(SymNode::Param(pidx)) =
                             summary.nodes.get(atom.primary_sym().0 as usize)
                             && let Some(&arg_expr) = args.get(*pidx as usize)
-                            && let Some(target) = self.extract_binding_or_member(arg_expr)
+                            && let Some(target) = self.extract_binding_or_member(arg_expr.expr_id())
                         {
                             self.apply_guard_atom_narrowing(&target, &atom, env);
                         }

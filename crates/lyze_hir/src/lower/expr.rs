@@ -7,8 +7,8 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan;
 
 use crate::hir::{
-    ArrayItem, AssignOp, AssignTarget, BinaryOp, Expr, ExprId, FunctionData, LogicalOp, ObjectProp,
-    ScopeKind, UnaryOp,
+    ArrayItem, AssignOp, AssignTarget, BinaryOp, CallArg, Expr, ExprId, FunctionData, LogicalOp,
+    ObjectProp, ScopeKind, UnaryOp,
 };
 
 use super::{Lowerer, property_key_static_name, string_literal_value};
@@ -182,14 +182,8 @@ impl<'src> Lowerer<'src> {
                 }
             }
             Expression::SequenceExpression(seq) => {
-                let mut last = None;
-                for e in &seq.expressions {
-                    last = Some(self.visit_expr(e));
-                }
-                if let Some(last_id) = last {
-                    return last_id;
-                }
-                Expr::Other
+                let exprs = seq.expressions.iter().map(|e| self.visit_expr(e)).collect();
+                Expr::Sequence(exprs)
             }
             Expression::AssignmentExpression(assign) => {
                 let is_compound = assign.operator.is_assign()
@@ -277,7 +271,7 @@ impl<'src> Lowerer<'src> {
                                 None
                             };
                             let func_span = TextSpan::from(m.value.span);
-                            let func = self.visit_function(&m.value, false);
+                            let func = self.visit_function(&m.value, false, true);
                             let value = self.alloc_expr(Expr::Function(func), func_span);
                             if let Some(name) = static_name {
                                 props.push(ObjectProp::Prop { key: name, value });
@@ -317,7 +311,9 @@ impl<'src> Lowerer<'src> {
                 }
                 Expr::Array(items)
             }
-            Expression::FunctionExpression(func) => Expr::Function(self.visit_function(func, true)),
+            Expression::FunctionExpression(func) => {
+                Expr::Function(self.visit_function(func, true, false))
+            }
             Expression::ArrowFunctionExpression(arrow) => {
                 let has_use_strict = match &arrow.body {
                     ArrowFunctionBody::FunctionBody(body) => body
@@ -347,6 +343,7 @@ impl<'src> Lowerer<'src> {
                     expr_body,
                     is_async: arrow.r#async,
                     is_arrow: true,
+                    is_concise_method: false,
                 })
             }
             Expression::ClassExpression(class) => Expr::Class(self.visit_class(class, true)),
@@ -361,7 +358,7 @@ impl<'src> Lowerer<'src> {
                 let quasi_id = self.alloc_expr(Expr::Template { quasis, exprs }, quasi_span);
                 Expr::Call {
                     callee: tag,
-                    args: vec![quasi_id],
+                    args: vec![CallArg::Expr(quasi_id)],
                     optional: false,
                 }
             }
@@ -531,14 +528,14 @@ impl<'src> Lowerer<'src> {
         }
     }
 
-    fn visit_argument(&mut self, arg: &Argument<'_>) -> ExprId {
+    fn visit_argument(&mut self, arg: &Argument<'_>) -> CallArg {
         match arg {
-            Argument::SpreadElement(s) => self.visit_expr(&s.argument),
+            Argument::SpreadElement(s) => CallArg::Spread(self.visit_expr(&s.argument)),
             other => {
                 if let Some(e) = other.as_expression() {
-                    self.visit_expr(e)
+                    CallArg::Expr(self.visit_expr(e))
                 } else {
-                    self.alloc_expr(Expr::Other, TextSpan::from(other.span()))
+                    CallArg::Expr(self.alloc_expr(Expr::Other, TextSpan::from(other.span())))
                 }
             }
         }

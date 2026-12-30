@@ -4,7 +4,7 @@ mod member;
 mod sig;
 mod special;
 
-use lyze_hir::{Expr, ExprId};
+use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::domain::{NumDomain, SymbolDomain};
 use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore};
@@ -17,13 +17,13 @@ impl<'a> InferCtx<'a> {
         &mut self,
         expr_id: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: &[CallArg],
         optional: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
         if matches!(self.hir.exprs[callee.0 as usize], Expr::Super) {
             for &arg in args {
-                let _ = self.infer_expr(arg, env, None);
+                let _ = self.infer_expr(arg.expr_id(), env, None);
             }
             if env.super_initialized.is_some() {
                 env.super_initialized = Some(true);
@@ -82,10 +82,11 @@ impl<'a> InferCtx<'a> {
             let name = self.hir.references[ref_id.0 as usize].name.clone();
             if &*name == "require" {
                 for &arg in args {
-                    let _ = self.infer_expr(arg, env, None);
+                    let _ = self.infer_expr(arg.expr_id(), env, None);
                 }
                 if args.len() == 1
-                    && let Expr::Str(spec) = &self.hir.exprs[args[0].0 as usize]
+                    && !args[0].is_spread()
+                    && let Expr::Str(spec) = &self.hir.exprs[args[0].expr_id().0 as usize]
                     && let Some(exported) = self.cjs_requires.get(spec.as_ref()).cloned()
                 {
                     return crate::ty::import_ty(&mut self.store, &exported);
@@ -96,7 +97,7 @@ impl<'a> InferCtx<'a> {
                 let id = self.next_symbol_id;
                 self.next_symbol_id = self.next_symbol_id.wrapping_add(1);
                 for &arg in args {
-                    let _ = self.infer_expr(arg, env, None);
+                    let _ = self.infer_expr(arg.expr_id(), env, None);
                 }
                 if let Some(&g_ty) = self.builtins.globals.get(&*name) {
                     self.record_expr(callee, g_ty);
@@ -106,7 +107,7 @@ impl<'a> InferCtx<'a> {
             if &*name == "BigInt" {
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for &arg in args {
-                    arg_tys.push(self.infer_expr(arg, env, None));
+                    arg_tys.push(self.infer_expr(arg.expr_id(), env, None));
                 }
                 if let Some(&g_ty) = self.builtins.globals.get(&*name) {
                     self.record_expr(callee, g_ty);
@@ -130,9 +131,9 @@ impl<'a> InferCtx<'a> {
                     self.record_expr(callee, g_ty);
                 }
                 if let Some(&arg0) = args.first() {
-                    let arg_ty = self.infer_expr(arg0, env, None);
+                    let arg_ty = self.infer_expr(arg0.expr_id(), env, None);
                     for &extra in args.iter().skip(1) {
-                        let _ = self.infer_expr(extra, env, None);
+                        let _ = self.infer_expr(extra.expr_id(), env, None);
                     }
                     if let Some(sd) = self.store.as_str_domain(arg_ty) {
                         if &*name == "Number" {
@@ -238,13 +239,14 @@ impl<'a> InferCtx<'a> {
         expr_id: ExprId,
         callee: ExprId,
         callee_ty: TypeId,
-        args: &[ExprId],
+        args: &[CallArg],
         is_deferred_call: bool,
         is_entrypoint_call: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
+        let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
         if self.store.is_gradual(callee_ty) {
-            for &a in args {
+            for &a in &arg_ids {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
@@ -254,11 +256,11 @@ impl<'a> InferCtx<'a> {
                     let _ = self.infer_expr(a, env, None);
                 }
             }
-            self.apply_reentrancy_widening_on_call(callee, args, None, env);
+            self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
             return callee_ty;
         }
         if matches!(self.store.get(callee_ty), Ty::Unknown) {
-            for &a in args {
+            for &a in &arg_ids {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
@@ -268,7 +270,7 @@ impl<'a> InferCtx<'a> {
                     let _ = self.infer_expr(a, env, None);
                 }
             }
-            self.apply_reentrancy_widening_on_call(callee, args, None, env);
+            self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
             return TypeStore::UNKNOWN;
         }
 
@@ -315,7 +317,7 @@ impl<'a> InferCtx<'a> {
                 )
             }
             Ty::Overloaded(sigs) => {
-                let arg_tys: Vec<TypeId> = args
+                let arg_tys: Vec<TypeId> = arg_ids
                     .iter()
                     .map(|&a| {
                         if is_deferred_call
@@ -333,7 +335,7 @@ impl<'a> InferCtx<'a> {
                         self.infer_expr(a, env, None)
                     })
                     .collect();
-                self.apply_reentrancy_widening_on_call(callee, args, None, env);
+                self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
                 for sig in &sigs {
                     if self.sig_matches_args(sig, &arg_tys) {
                         return self.instantiate_sig_ret(sig, &arg_tys);
@@ -360,7 +362,7 @@ impl<'a> InferCtx<'a> {
                     ) || (!self.options.strict && matches!(self.store.get(m), Ty::Unknown))
                 });
                 if !all_callable {
-                    for &a in args {
+                    for &a in &arg_ids {
                         let _ = self.infer_expr(a, env, None);
                     }
                     self.emit(
@@ -381,15 +383,22 @@ impl<'a> InferCtx<'a> {
                 let arg_tys: Vec<TypeId> = args
                     .iter()
                     .enumerate()
-                    .map(|(i, &a)| {
-                        let ctx_parts: Vec<TypeId> = fn_sigs
-                            .iter()
-                            .filter_map(|sig| sig.params.get(i).map(|p| p.ty).or(sig.rest_param))
-                            .collect();
-                        let ctx = if ctx_parts.is_empty() {
+                    .map(|(i, &arg)| {
+                        let a = arg.expr_id();
+                        let ctx = if arg.is_spread() {
                             None
                         } else {
-                            Some(self.store.union(ctx_parts))
+                            let ctx_parts: Vec<TypeId> = fn_sigs
+                                .iter()
+                                .filter_map(|sig| {
+                                    sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
+                                })
+                                .collect();
+                            if ctx_parts.is_empty() {
+                                None
+                            } else {
+                                Some(self.store.union(ctx_parts))
+                            }
                         };
                         self.infer_expr(a, env, ctx)
                     })
@@ -423,7 +432,7 @@ impl<'a> InferCtx<'a> {
                 self.store.union(return_types)
             }
             _ => {
-                for &a in args {
+                for &a in &arg_ids {
                     let _ = self.infer_expr(a, env, None);
                 }
                 self.emit(
@@ -443,11 +452,12 @@ impl<'a> InferCtx<'a> {
         expr_id: ExprId,
         callee: ExprId,
         sig: &FnSig,
-        args: &[ExprId],
+        args: &[CallArg],
         is_deferred_call: bool,
         is_entrypoint_call: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
+        let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
         if matches!(sig.call_kind, FnCallKind::ClassCtor { .. }) {
             self.emit(
                 TypeDiagCode::ClassRequiresNew,
@@ -476,8 +486,13 @@ impl<'a> InferCtx<'a> {
         let arg_tys: Vec<TypeId> = args
             .iter()
             .enumerate()
-            .map(|(i, &a)| {
-                let ctx = sig.params.get(i).map(|p| p.ty).or(sig.rest_param);
+            .map(|(i, &arg)| {
+                let a = arg.expr_id();
+                let ctx = if arg.is_spread() {
+                    None
+                } else {
+                    sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
+                };
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
@@ -497,8 +512,8 @@ impl<'a> InferCtx<'a> {
             .collect();
         self.in_expected_throw = prev_exp;
         self.check_call_sig(expr_id, sig, args, &arg_tys);
-        self.apply_param_field_deltas(sig, args, env);
-        self.apply_reentrancy_widening_on_call(callee, args, Some(sig), env);
+        self.apply_param_field_deltas(sig, &arg_ids, env);
+        self.apply_reentrancy_widening_on_call(callee, &arg_ids, Some(sig), env);
         if !sig.rejects.is_empty() {
             if let Some(refined) = self.refine_fetch_rejects(callee, &arg_tys) {
                 let names: Vec<Box<str>> = self
@@ -519,7 +534,7 @@ impl<'a> InferCtx<'a> {
             return ret;
         }
         let summary_ret = if sig.rejects.is_empty() {
-            self.eval_fn_summary_call(expr_id, sig, args, &arg_tys, env)
+            self.eval_fn_summary_call(expr_id, sig, &arg_ids, &arg_tys, env)
         } else {
             None
         };

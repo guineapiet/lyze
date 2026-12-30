@@ -347,12 +347,12 @@ impl<'a> SummaryCompiler<'a> {
             Expr::New { callee, args } => {
                 if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize] {
                     let name = self.hir.references[ref_id.0 as usize].name.clone();
-                    let msg = args
-                        .first()
-                        .and_then(|&a| match &self.hir.exprs[a.0 as usize] {
-                            Expr::Str(s) => Some(s.to_string()),
-                            _ => None,
-                        });
+                    let msg =
+                        args.first()
+                            .and_then(|&a| match &self.hir.exprs[a.expr_id().0 as usize] {
+                                Expr::Str(s) => Some(s.to_string()),
+                                _ => None,
+                            });
                     return (ErrShape::Nominal(name), msg);
                 }
                 (ErrShape::Nominal("Error".into()), None)

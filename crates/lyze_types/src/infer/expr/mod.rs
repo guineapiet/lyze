@@ -240,6 +240,13 @@ impl<'a> InferCtx<'a> {
                 optional,
             } => self.infer_call(expr_id, callee, &args, optional, env),
             Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env),
+            Expr::Sequence(exprs) => {
+                let mut last = TypeStore::UNDEFINED;
+                for e in exprs {
+                    last = self.infer_expr(e, env, None);
+                }
+                last
+            }
             Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
             Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
             Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
@@ -408,14 +415,22 @@ impl<'a> InferCtx<'a> {
             }
             let partial_obj = self.store.object_full(seed_props, index_sig, None);
             for (key, value) in deferred_methods {
-                self.this_stack.push(partial_obj);
+                let is_arrow = matches!(
+                    &self.hir.exprs[value.0 as usize],
+                    Expr::Function(f) if f.is_arrow
+                );
+                if !is_arrow {
+                    self.this_stack.push(partial_obj);
+                }
                 let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
                     let ft = self.infer_method(&func, env, None);
                     self.record_expr(value, ft)
                 } else {
                     self.infer_expr(value, env, None)
                 };
-                self.this_stack.pop();
+                if !is_arrow {
+                    self.this_stack.pop();
+                }
                 map.insert(key, t);
             }
         }

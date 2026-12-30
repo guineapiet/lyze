@@ -84,7 +84,11 @@ impl<'src> Lowerer<'src> {
         }
     }
 
-    pub(super) fn lower_pattern_with_defaults(&mut self, pattern: &BindingPattern<'_>) -> Pattern {
+    pub(super) fn lower_pattern_with_defaults(
+        &mut self,
+        pattern: &BindingPattern<'_>,
+        mark_written: bool,
+    ) -> Pattern {
         match pattern {
             BindingPattern::BindingIdentifier(ident) => self
                 .predeclared
@@ -96,13 +100,16 @@ impl<'src> Lowerer<'src> {
                 for prop in &obj.properties {
                     self.visit_property_key(&prop.key);
                     let key_name = property_key_static_name(&prop.key).unwrap_or_default();
-                    let (inner_pat, default_expr) = self.lower_pattern_and_default(&prop.value);
+                    let (inner_pat, default_expr) =
+                        self.lower_pattern_and_default(&prop.value, mark_written);
+                    self.finish_pattern_init(&prop.value, mark_written);
                     entries.push((key_name, inner_pat, default_expr));
                 }
-                let rest = obj
-                    .rest
-                    .as_ref()
-                    .map(|r| Box::new(self.lower_pattern_with_defaults(&r.argument)));
+                let rest = obj.rest.as_ref().map(|r| {
+                    let p = self.lower_pattern_with_defaults(&r.argument, mark_written);
+                    self.finish_pattern_init(&r.argument, mark_written);
+                    Box::new(p)
+                });
                 Pattern::Object {
                     props: entries,
                     rest,
@@ -112,24 +119,28 @@ impl<'src> Lowerer<'src> {
                 let mut entries = Vec::with_capacity(arr.elements.len());
                 for elem in &arr.elements {
                     if let Some(p) = elem.as_binding_pattern() {
-                        let (inner_pat, default_expr) = self.lower_pattern_and_default(p);
+                        let (inner_pat, default_expr) =
+                            self.lower_pattern_and_default(p, mark_written);
+                        self.finish_pattern_init(p, mark_written);
                         entries.push((Some(inner_pat), default_expr));
                     } else {
                         entries.push((None, None));
                     }
                 }
-                let rest = arr
-                    .rest
-                    .as_ref()
-                    .map(|r| Box::new(self.lower_pattern_with_defaults(&r.argument)));
+                let rest = arr.rest.as_ref().map(|r| {
+                    let p = self.lower_pattern_with_defaults(&r.argument, mark_written);
+                    self.finish_pattern_init(&r.argument, mark_written);
+                    Box::new(p)
+                });
                 Pattern::Array {
                     elements: entries,
                     rest,
                 }
             }
             BindingPattern::AssignmentPattern(assign) => {
-                let pat = self.lower_pattern_with_defaults(&assign.left);
+                let pat = self.lower_pattern_with_defaults(&assign.left, mark_written);
                 self.visit_expr(&assign.right);
+                self.finish_pattern_init(&assign.left, mark_written);
                 pat
             }
         }
@@ -138,13 +149,17 @@ impl<'src> Lowerer<'src> {
     fn lower_pattern_and_default(
         &mut self,
         pattern: &BindingPattern<'_>,
+        mark_written: bool,
     ) -> (Pattern, Option<ExprId>) {
         if let BindingPattern::AssignmentPattern(assign) = pattern {
-            let pat = self.lower_pattern_with_defaults(&assign.left);
+            let pat = self.lower_pattern_with_defaults(&assign.left, mark_written);
             let default_expr = self.visit_expr(&assign.right);
             (pat, Some(default_expr))
         } else {
-            (self.lower_pattern_with_defaults(pattern), None)
+            (
+                self.lower_pattern_with_defaults(pattern, mark_written),
+                None,
+            )
         }
     }
 

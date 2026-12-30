@@ -22,7 +22,8 @@ fn collect_static_requires(hir: &HirUnit, out: &mut Vec<Box<str>>) {
             && let Expr::Ident { ref_id } = hir.exprs[callee.0 as usize]
             && hir.references[ref_id.0 as usize].resolved.is_none()
             && hir.references[ref_id.0 as usize].name.as_ref() == "require"
-            && let Expr::Str(spec) = &hir.exprs[args[0].0 as usize]
+            && !args[0].is_spread()
+            && let Expr::Str(spec) = &hir.exprs[args[0].expr_id().0 as usize]
             && spec.starts_with('.')
         {
             out.push(spec.clone());

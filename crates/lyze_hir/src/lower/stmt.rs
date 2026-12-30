@@ -53,7 +53,7 @@ impl<'src> Lowerer<'src> {
                 Stmt::VarDecl { declarators, kind }
             }
             Statement::FunctionDeclaration(func) => {
-                let data = self.visit_function(func, false);
+                let data = self.visit_function(func, false, false);
                 if let Some(b) = data.name {
                     self.attach_jsdoc(b, func.span.start);
                 }
@@ -334,7 +334,7 @@ impl<'src> Lowerer<'src> {
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
                     let decl_span = TextSpan::from(func.span);
-                    let data = self.visit_function(func, false);
+                    let data = self.visit_function(func, false, false);
                     if let Some(b) = data.name {
                         self.attach_jsdoc(b, export.span.start);
                     }
@@ -417,8 +417,9 @@ impl<'src> Lowerer<'src> {
         let mut declarators = Vec::with_capacity(decl.declarations.len());
         for (idx, declarator) in decl.declarations.iter().enumerate() {
             let init = declarator.init.as_ref().map(|i| self.visit_expr(i));
-            let pattern = self.lower_pattern_with_defaults(&declarator.id);
-            self.finish_pattern_init(&declarator.id, declarator.init.is_some());
+            let mark_written = declarator.init.is_some();
+            let pattern = self.lower_pattern_with_defaults(&declarator.id, mark_written);
+            self.finish_pattern_init(&declarator.id, mark_written);
             if idx == 0
                 && let Some(anchor) = jsdoc_anchor
                 && let Pattern::Ident(b) = pattern
@@ -443,7 +444,7 @@ impl<'src> Lowerer<'src> {
             }
             Declaration::FunctionDeclaration(func) => {
                 let span = TextSpan::from(func.span);
-                let data = self.visit_function(func, false);
+                let data = self.visit_function(func, false, false);
                 if let Some(b) = data.name {
                     self.attach_jsdoc(b, export_start);
                 }

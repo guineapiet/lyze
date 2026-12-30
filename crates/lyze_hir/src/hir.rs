@@ -152,6 +152,26 @@ pub enum ArrayItem {
     Spread(ExprId),
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CallArg {
+    Expr(ExprId),
+    Spread(ExprId),
+}
+
+impl CallArg {
+    #[inline]
+    pub const fn expr_id(self) -> ExprId {
+        match self {
+            Self::Expr(id) | Self::Spread(id) => id,
+        }
+    }
+
+    #[inline]
+    pub const fn is_spread(self) -> bool {
+        matches!(self, Self::Spread(_))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ObjectProp {
     Prop { key: Box<str>, value: ExprId },
@@ -194,6 +214,7 @@ pub struct FunctionData {
     pub expr_body: Option<ExprId>,
     pub is_async: bool,
     pub is_arrow: bool,
+    pub is_concise_method: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -296,13 +317,14 @@ pub enum Expr {
     },
     Call {
         callee: ExprId,
-        args: Vec<ExprId>,
+        args: Vec<CallArg>,
         optional: bool,
     },
     New {
         callee: ExprId,
-        args: Vec<ExprId>,
+        args: Vec<CallArg>,
     },
+    Sequence(Vec<ExprId>),
     Unary {
         op: UnaryOp,
         arg: ExprId,

@@ -692,6 +692,7 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Index { .. } => "Index",
         Expr::Call { .. } => "Call",
         Expr::New { .. } => "New",
+        Expr::Sequence(_) => "Sequence",
         Expr::Template { .. } => "Template",
         Expr::Await(_) => "Await",
         Expr::JsxElement => "JsxElement",

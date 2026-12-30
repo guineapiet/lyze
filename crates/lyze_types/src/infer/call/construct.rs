@@ -1,4 +1,4 @@
-use lyze_hir::{Expr, ExprId};
+use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::heap::{HeapFact, InstanceTypestate};
 use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
@@ -12,9 +12,11 @@ impl<'a> InferCtx<'a> {
         &mut self,
         expr_id: ExprId,
         callee: ExprId,
-        args: &[ExprId],
+        args: &[CallArg],
         env: &mut FlowEnv,
     ) -> TypeId {
+        let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
+        let args = arg_ids.as_slice();
         for &a in args {
             let _ = self.infer_expr(a, env, None);
         }

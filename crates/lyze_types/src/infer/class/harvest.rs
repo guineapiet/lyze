@@ -149,17 +149,17 @@ impl<'a> InferCtx<'a> {
                     && let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                     && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
                     && let Some(&arg0) = args.first()
-                    && matches!(self.hir.exprs[arg0.0 as usize], Expr::This)
+                    && matches!(self.hir.exprs[arg0.expr_id().0 as usize], Expr::This)
                 {
                     if prop.as_ref() == "defineProperty"
                         && let Some(&arg1) = args.get(1)
-                        && let Expr::Str(k) = &self.hir.exprs[arg1.0 as usize]
+                        && let Expr::Str(k) = &self.hir.exprs[arg1.expr_id().0 as usize]
                     {
                         out.entry(k.clone())
                             .or_insert_with(|| PropEntry::plain(TypeStore::UNKNOWN));
                     } else if prop.as_ref() == "defineProperties"
                         && let Some(&arg1) = args.get(1)
-                        && let Expr::Object(props) = &self.hir.exprs[arg1.0 as usize]
+                        && let Expr::Object(props) = &self.hir.exprs[arg1.expr_id().0 as usize]
                     {
                         for p in props {
                             if let ObjectProp::Prop { key, .. } = p {

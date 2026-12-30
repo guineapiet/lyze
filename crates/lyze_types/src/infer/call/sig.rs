@@ -1,4 +1,4 @@
-use lyze_hir::{Expr, ExprId};
+use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::builtins::lookup_member_on_type;
 use crate::ty::{ArityMode, FnSig, Ty, TypeId, TypeStore};
@@ -43,14 +43,53 @@ impl<'a> InferCtx<'a> {
         true
     }
 
+    fn spread_element_ty(&mut self, ty: TypeId) -> TypeId {
+        match self.store.get(ty).clone() {
+            Ty::Array(elem) | Ty::Set(elem) => elem,
+            Ty::Tuple(items) => {
+                if items.is_empty() {
+                    TypeStore::NEVER
+                } else {
+                    self.store.union(items)
+                }
+            }
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => TypeStore::STRING,
+            Ty::Dynamic(_) | Ty::Any => TypeStore::DYNAMIC_UNRESOLVED,
+            _ => TypeStore::DYNAMIC_UNRESOLVED,
+        }
+    }
+
     pub(super) fn check_call_sig(
         &mut self,
         call_expr: ExprId,
         sig: &FnSig,
-        args: &[ExprId],
+        args: &[CallArg],
         arg_tys: &[TypeId],
     ) {
-        let skip_arity = !self.options.strict && sig.arity == ArityMode::PlainJs;
+        let mut expanded: Vec<(ExprId, TypeId)> = Vec::with_capacity(args.len());
+        let mut dynamic_spread: Option<(ExprId, TypeId)> = None;
+        for (&arg, &at) in args.iter().zip(arg_tys.iter()) {
+            if arg.is_spread() {
+                match self.store.get(at).clone() {
+                    Ty::Tuple(items) => {
+                        for item in items {
+                            expanded.push((arg.expr_id(), item));
+                        }
+                    }
+                    _ => {
+                        let elem = self.spread_element_ty(at);
+                        if dynamic_spread.is_none() {
+                            dynamic_spread = Some((arg.expr_id(), elem));
+                        }
+                    }
+                }
+            } else {
+                expanded.push((arg.expr_id(), at));
+            }
+        }
+
+        let skip_arity =
+            dynamic_spread.is_some() || (!self.options.strict && sig.arity == ArityMode::PlainJs);
         if !skip_arity {
             let required = sig.params.iter().take_while(|p| !p.optional).count();
             let max = if sig.rest_param.is_some() {
@@ -58,7 +97,7 @@ impl<'a> InferCtx<'a> {
             } else {
                 sig.params.len()
             };
-            if arg_tys.len() < required || arg_tys.len() > max {
+            if expanded.len() < required || expanded.len() > max {
                 let expected_msg = if max == usize::MAX {
                     format!("at least {required}")
                 } else if required == max {
@@ -69,13 +108,16 @@ impl<'a> InferCtx<'a> {
                 self.emit(
                     TypeDiagCode::WrongArity,
                     call_expr,
-                    format!("Expected {expected_msg} argument(s), got {}", arg_tys.len()),
+                    format!(
+                        "Expected {expected_msg} argument(s), got {}",
+                        expanded.len()
+                    ),
                     None,
                 );
                 return;
             }
         }
-        for (i, (&arg_expr, &at)) in args.iter().zip(arg_tys.iter()).enumerate() {
+        for (i, &(arg_expr, at)) in expanded.iter().enumerate() {
             let (expected, is_optional) = match sig.params.get(i) {
                 Some(p) => (Some(p.ty), p.optional),
                 None => (sig.rest_param, false),
@@ -111,6 +153,33 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                }
+            }
+        }
+        if let Some((spread_expr, elem_ty)) = dynamic_spread
+            && !self.store.is_gradual(elem_ty)
+            && !matches!(self.store.get(elem_ty), Ty::Unknown | Ty::Never)
+        {
+            for p in sig.params.iter().skip(expanded.len()) {
+                if !self.store.is_assignable(elem_ty, p.ty)
+                    && !(p.optional && self.store.is_assignable(elem_ty, TypeStore::UNDEFINED))
+                {
+                    let display_exp = if p.optional {
+                        self.store.union([p.ty, TypeStore::UNDEFINED])
+                    } else {
+                        p.ty
+                    };
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        spread_expr,
+                        format!(
+                            "Argument of type `{}` is not assignable to parameter of type `{}`",
+                            self.store.display(elem_ty),
+                            self.store.display(display_exp)
+                        ),
+                        None,
+                    );
+                    break;
                 }
             }
         }

@@ -1,4 +1,4 @@
-use lyze_hir::{Expr, ExprId};
+use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::builtins::{abort_signal_with_reason, lookup_member_on_type};
 use crate::domain::{NumDomain, SymbolDomain};
@@ -15,11 +15,27 @@ pub(super) struct MethodTarget<'a> {
 }
 
 impl<'a> InferCtx<'a> {
+    fn unpack_spread_elem(&mut self, ty: TypeId) -> TypeId {
+        match self.store.get(ty).clone() {
+            Ty::Array(elem) | Ty::Set(elem) => elem,
+            Ty::Tuple(items) => {
+                if items.is_empty() {
+                    TypeStore::NEVER
+                } else {
+                    self.store.union(items)
+                }
+            }
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => TypeStore::STRING,
+            Ty::Dynamic(_) | Ty::Any => TypeStore::DYNAMIC_UNRESOLVED,
+            _ => TypeStore::DYNAMIC_UNRESOLVED,
+        }
+    }
+
     pub(super) fn try_infer_special_method(
         &mut self,
         expr_id: ExprId,
         target: MethodTarget<'_>,
-        args: &[ExprId],
+        args: &[CallArg],
         env: &mut FlowEnv,
     ) -> Option<TypeId> {
         let MethodTarget {
@@ -28,10 +44,12 @@ impl<'a> InferCtx<'a> {
             recv_ty,
             prop,
         } = target;
+        let has_spread = args.iter().any(|a| a.is_spread());
+        let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
         if prop == "bind"
             && let Ty::Function(mut sig) = self.store.get(recv_ty).clone()
         {
-            for &arg in args {
+            for &arg in &arg_ids {
                 let _ = self.infer_expr(arg, env, None);
             }
             sig.this_ty = None;
@@ -40,7 +58,7 @@ impl<'a> InferCtx<'a> {
         if prop == "assign"
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
-            && let Some(&arg0) = args.first()
+            && let Some(&arg0) = arg_ids.first()
             && let Expr::Member {
                 object: fn_obj,
                 prop: proto_prop,
@@ -55,7 +73,7 @@ impl<'a> InferCtx<'a> {
                 .store
                 .nominal_instance_ty(nom)
                 .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
-            for &src in args.iter().skip(1) {
+            for &src in arg_ids.iter().skip(1) {
                 let src_ty = if let Expr::Object(props) = self.hir.exprs[src.0 as usize].clone() {
                     let mut out_props = Vec::new();
                     for p in props {
@@ -104,7 +122,12 @@ impl<'a> InferCtx<'a> {
                 }
                 let mut added = Vec::new();
                 for &arg in args {
-                    let at = self.infer_expr(arg, env, None);
+                    let raw = self.infer_expr(arg.expr_id(), env, None);
+                    let at = if arg.is_spread() {
+                        self.unpack_spread_elem(raw)
+                    } else {
+                        raw
+                    };
                     added.push(self.store.widen_union_literals(at));
                 }
                 let merged_elem = if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
@@ -119,7 +142,11 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(receiver, new_arr);
                 if let Some(alloc) = env.heap.binding_alloc(b) {
                     if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
-                        af.push(args.len());
+                        if has_spread {
+                            af.invalidate_len();
+                        } else {
+                            af.push(args.len());
+                        }
                     }
                     self.bump_heap_rev(env, alloc);
                 }
@@ -135,12 +162,17 @@ impl<'a> InferCtx<'a> {
                 let has_type_ann = self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some());
                 let mut widened_args = Vec::with_capacity(args.len());
                 for &arg in args {
-                    let at = self.infer_expr(arg, env, None);
+                    let raw = self.infer_expr(arg.expr_id(), env, None);
+                    let at = if arg.is_spread() {
+                        self.unpack_spread_elem(raw)
+                    } else {
+                        raw
+                    };
                     if has_type_ann {
                         if !self.store.is_assignable(at, elem_ty) {
                             self.emit(
                                 TypeDiagCode::TypeMismatch,
-                                arg,
+                                arg.expr_id(),
                                 format!(
                                     "Argument of type `{}` is not assignable to parameter of type `{}`",
                                     self.store.display(at),
@@ -167,7 +199,11 @@ impl<'a> InferCtx<'a> {
                 }
                 if let Some(alloc) = env.heap.binding_alloc(b) {
                     if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
-                        af.push(args.len());
+                        if has_spread {
+                            af.invalidate_len();
+                        } else {
+                            af.push(args.len());
+                        }
                     }
                     self.bump_heap_rev(env, alloc);
                 }
@@ -177,6 +213,7 @@ impl<'a> InferCtx<'a> {
                 return Some(TypeStore::NUMBER);
             }
         }
+        let args = arg_ids.as_slice();
         if let Some(heap_ret) =
             self.try_infer_heap_special_call(expr_id, callee, receiver, prop, args, env)
         {

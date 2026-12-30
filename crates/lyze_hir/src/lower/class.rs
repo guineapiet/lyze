@@ -9,7 +9,12 @@ use crate::hir::{
 use super::{Lowerer, property_key_static_name};
 
 impl<'src> Lowerer<'src> {
-    pub(super) fn visit_function(&mut self, func: &Function<'_>, is_expr: bool) -> FunctionData {
+    pub(super) fn visit_function(
+        &mut self,
+        func: &Function<'_>,
+        is_expr: bool,
+        is_concise_method: bool,
+    ) -> FunctionData {
         let has_use_strict = func.body.as_ref().is_some_and(|b| {
             b.directives
                 .iter()
@@ -51,6 +56,7 @@ impl<'src> Lowerer<'src> {
             expr_body: None,
             is_async: func.r#async,
             is_arrow: false,
+            is_concise_method,
         }
     }
 
@@ -136,7 +142,7 @@ impl<'src> Lowerer<'src> {
                 }
                 ClassElement::MethodDefinition(method) => {
                     self.visit_property_key(&method.key);
-                    let func = self.visit_function(&method.value, false);
+                    let func = self.visit_function(&method.value, false, true);
                     if method.kind == MethodDefinitionKind::Constructor {
                         constructor = Some(func);
                     } else {

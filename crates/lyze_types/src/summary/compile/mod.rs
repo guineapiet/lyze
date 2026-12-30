@@ -303,7 +303,7 @@ impl<'a> SummaryCompiler<'a> {
                     }
                     let arg_syms: Vec<SymId> = args
                         .iter()
-                        .map(|&a| self.compile_expr(a, path_guard))
+                        .map(|&a| self.compile_expr(a.expr_id(), path_guard))
                         .collect();
                     if matches!(
                         &*prop,
@@ -320,7 +320,7 @@ impl<'a> SummaryCompiler<'a> {
 
                 let arg_syms: Vec<SymId> = args
                     .iter()
-                    .map(|&a| self.compile_expr(a, path_guard))
+                    .map(|&a| self.compile_expr(a.expr_id(), path_guard))
                     .collect();
 
                 if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
@@ -487,6 +487,7 @@ impl<'a> SummaryCompiler<'a> {
                 if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
                     && let Some(&arg0) = args.first()
                 {
+                    let arg0 = arg0.expr_id();
                     if &*prop == "isArray"
                         && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
                         && &*self.hir.references[ref_id.0 as usize].name == "Array"

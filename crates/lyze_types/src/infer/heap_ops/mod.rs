@@ -153,7 +153,16 @@ impl<'a> InferCtx<'a> {
                         let _ = self.infer_expr(a, env, None);
                     }
                     if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
-                        af.push(args.len());
+                        let has_spread = matches!(
+                            &self.hir.exprs[expr_id.0 as usize],
+                            Expr::Call { args: call_args, .. }
+                                if call_args.iter().any(|a| a.is_spread())
+                        );
+                        if has_spread {
+                            af.invalidate_len();
+                        } else {
+                            af.push(args.len());
+                        }
                     }
                     self.bump_heap_rev(env, alloc);
                     return Some(TypeStore::NUMBER);
