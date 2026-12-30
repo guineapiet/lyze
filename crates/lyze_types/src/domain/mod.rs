@@ -2,6 +2,7 @@ pub(crate) mod bigint;
 pub(crate) mod num;
 pub(crate) mod str;
 mod str_num;
+mod str_ops;
 pub(crate) mod symbol;
 
 pub use bigint::{BigIntDomain, BigIntInterval};

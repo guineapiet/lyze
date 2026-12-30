@@ -1,0 +1,303 @@
+use oxc_ast::ast::{Comment, CommentKind};
+
+use super::type_parser::parse_type_expr;
+use super::{JsDocInfo, JsDocParam, ParsedJsDoc, TypeDefDecl, TypeExpr, TypeExprProp};
+
+pub fn extract_leading_jsdoc(
+    source: &str,
+    comments: &[Comment],
+    target_start: u32,
+) -> Option<ParsedJsDoc> {
+    let comment = comments.iter().rev().find(|c| {
+        if c.kind == CommentKind::Line || c.span.end > target_start {
+            return false;
+        }
+        source
+            .get(c.span.end as usize..target_start as usize)
+            .is_some_and(|between| between.trim().is_empty())
+    })?;
+    let raw = source.get(comment.span.start as usize..comment.span.end as usize)?;
+    parse_jsdoc_block(raw)
+}
+
+pub fn extract_all_typedefs(source: &str, comments: &[Comment]) -> Vec<TypeDefDecl> {
+    let mut typedefs = Vec::new();
+    for comment in comments {
+        if comment.kind == CommentKind::Line {
+            continue;
+        }
+        let Some(raw) = source.get(comment.span.start as usize..comment.span.end as usize) else {
+            continue;
+        };
+        if let Some(parsed) = parse_jsdoc_block(raw) {
+            typedefs.extend(parsed.typedefs);
+        }
+    }
+    typedefs
+}
+
+pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
+    let inner = raw.strip_prefix("/**")?.strip_suffix("*/")?;
+    if raw.len() <= 4 {
+        return None;
+    }
+
+    let mut lines: Vec<&str> = Vec::new();
+    for line in inner.lines() {
+        let trimmed = line.trim();
+        let stripped = trimmed
+            .strip_prefix('*')
+            .map(|s| s.strip_prefix(' ').unwrap_or(s))
+            .unwrap_or(trimmed);
+        lines.push(stripped.trim_end());
+    }
+
+    let mut info = JsDocInfo::default();
+    let mut typedefs: Vec<TypeDefDecl> = Vec::new();
+    let mut summary_lines: Vec<&str> = Vec::new();
+    let mut seen_tag = false;
+    let mut active_typedef: Option<(Box<str>, TypeExpr, Vec<TypeExprProp>)> = None;
+
+    let mut logical_lines: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let mut buf = lines[i].to_string();
+        let mut depth = brace_depth_delta(&buf);
+        if depth > 0 && buf.trim_start().starts_with('@') {
+            while depth > 0 && i + 1 < lines.len() {
+                i += 1;
+                buf.push('\n');
+                buf.push_str(lines[i]);
+                depth = brace_depth_delta(&buf);
+            }
+        }
+        logical_lines.push(buf);
+        i += 1;
+    }
+
+    for line in &logical_lines {
+        let trimmed = line.trim();
+        if let Some(tag_rest) = trimmed.strip_prefix('@') {
+            seen_tag = true;
+            let (tag, after_tag) = split_tag(tag_rest);
+            match tag {
+                "type" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.type_ann = Some(parse_type_expr(type_str));
+                    }
+                }
+                "param" | "arg" | "argument" => {
+                    let (ty, is_rest, rest) = if let Some((type_str, r)) = extract_braced(after_tag)
+                    {
+                        if let Some(inner) = type_str.trim().strip_prefix("...") {
+                            (Some(parse_type_expr(inner.trim())), true, r)
+                        } else {
+                            (Some(parse_type_expr(type_str)), false, r)
+                        }
+                    } else {
+                        (None, false, after_tag)
+                    };
+                    if let Some((name, optional)) = parse_jsdoc_name(rest) {
+                        info.params.push(JsDocParam {
+                            name,
+                            ty,
+                            optional,
+                            is_rest,
+                        });
+                    }
+                }
+                "returns" | "return" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.returns = Some(parse_type_expr(type_str));
+                    }
+                }
+                "throws" | "exception" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.throws.push(parse_type_expr(type_str));
+                    }
+                }
+                "typedef" => {
+                    flush_typedef(&mut active_typedef, &mut typedefs);
+                    let (ty, rest) = if let Some((type_str, r)) = extract_braced(after_tag) {
+                        (parse_type_expr(type_str), r)
+                    } else {
+                        (TypeExpr::ObjectKind, after_tag)
+                    };
+                    if let Some((name, _)) = parse_jsdoc_name(rest) {
+                        active_typedef = Some((name, ty, Vec::new()));
+                    }
+                }
+                "property" | "prop" => {
+                    if let Some((_, _, ref mut props)) = active_typedef
+                        && let Some((type_str, rest)) = extract_braced(after_tag)
+                        && let Some((name, optional)) = parse_jsdoc_name(rest)
+                    {
+                        props.push(TypeExprProp {
+                            name,
+                            ty: parse_type_expr(type_str),
+                            optional,
+                            readonly: false,
+                        });
+                    }
+                }
+                "deprecated" => {
+                    let msg = after_tag.trim();
+                    info.deprecated = Some(if msg.is_empty() {
+                        "".into()
+                    } else {
+                        msg.into()
+                    });
+                }
+                "readonly" => {
+                    info.readonly = true;
+                }
+                "private" => {
+                    info.is_private = true;
+                }
+                "abstract" => {
+                    info.is_abstract = true;
+                }
+                "enum" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.enum_ty = Some(parse_type_expr(type_str));
+                    } else {
+                        info.enum_ty = Some(TypeExpr::Unknown);
+                    }
+                }
+                _ => {}
+            }
+        } else if !seen_tag && !trimmed.is_empty() {
+            summary_lines.push(trimmed);
+        }
+    }
+
+    flush_typedef(&mut active_typedef, &mut typedefs);
+
+    if !summary_lines.is_empty() {
+        info.summary = Some(summary_lines.join("\n").into_boxed_str());
+    }
+
+    if info.summary.is_none()
+        && info.type_ann.is_none()
+        && info.params.is_empty()
+        && info.returns.is_none()
+        && info.throws.is_empty()
+        && info.deprecated.is_none()
+        && !info.readonly
+        && !info.is_private
+        && !info.is_abstract
+        && info.enum_ty.is_none()
+        && typedefs.is_empty()
+    {
+        return None;
+    }
+
+    Some(ParsedJsDoc { info, typedefs })
+}
+
+fn flush_typedef(
+    active: &mut Option<(Box<str>, TypeExpr, Vec<TypeExprProp>)>,
+    out: &mut Vec<TypeDefDecl>,
+) {
+    if let Some((name, base_ty, props)) = active.take() {
+        let ty = if !props.is_empty() {
+            TypeExpr::Object {
+                props,
+                index_sig: None,
+                ctor_sig: None,
+            }
+        } else {
+            base_ty
+        };
+        out.push(TypeDefDecl { name, ty });
+    }
+}
+
+fn brace_depth_delta(s: &str) -> isize {
+    let mut depth = 0isize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn split_tag(s: &str) -> (&str, &str) {
+    let end = s
+        .find(|c: char| c.is_whitespace() || c == '{')
+        .unwrap_or(s.len());
+    (&s[..end], s[end..].trim_start())
+}
+
+fn extract_braced(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    let rest = s.strip_prefix('{')?;
+    let mut depth = 1usize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => in_str = Some(ch),
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((rest[..idx].trim(), rest[idx + 1..].trim_start()));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_jsdoc_name(s: &str) -> Option<(Box<str>, bool)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        let end = rest.find(']').unwrap_or(rest.len());
+        let inside = rest[..end].trim();
+        let name = inside.split('=').next().unwrap_or(inside).trim();
+        let name = name.strip_prefix('-').unwrap_or(name).trim();
+        if name.is_empty() {
+            return None;
+        }
+        return Some((name.into(), true));
+    }
+    let end = s
+        .find(|c: char| c.is_whitespace() || c == '-' || c == ',')
+        .unwrap_or(s.len());
+    let name = s[..end].trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.into(), false))
+}

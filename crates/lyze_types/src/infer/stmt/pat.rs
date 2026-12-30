@@ -1,0 +1,88 @@
+use std::collections::HashSet;
+
+use lyze_hir::Pattern;
+
+use crate::builtins::lookup_member_on_type;
+use crate::infer::{FlowEnv, InferCtx};
+use crate::ty::{Ty, TypeId, TypeStore};
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn bind_pattern(&mut self, pattern: &Pattern, ty: TypeId, env: &mut FlowEnv) {
+        match pattern {
+            Pattern::Ident(b) => {
+                self.define_binding_both(env, *b, ty);
+            }
+            Pattern::Object { props, rest } => {
+                let mut excluded: HashSet<&str> = HashSet::new();
+                for (key, sub_pat, default_expr) in props {
+                    excluded.insert(key.as_ref());
+                    let mut prop_ty = lookup_member_on_type(&mut self.store, ty, key)
+                        .unwrap_or(TypeStore::UNKNOWN);
+                    if let Some(def) = default_expr {
+                        let def_ty = self.infer_expr(*def, env, None);
+                        let stripped = self.store.remove_undefined(prop_ty);
+                        let widened_def = self.store.widen_union_literals(def_ty);
+                        prop_ty = self.store.union([stripped, widened_def]);
+                    }
+                    self.bind_pattern(sub_pat, prop_ty, env);
+                }
+                if let Some(rest_pat) = rest {
+                    let rest_ty = match self.store.get(ty).clone() {
+                        Ty::Object(obj) => {
+                            let rem = obj
+                                .properties
+                                .into_iter()
+                                .filter(|p| !excluded.contains(p.name.as_ref()))
+                                .collect();
+                            self.store.object_full(rem, obj.index_signature, None)
+                        }
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => self
+                            .store
+                            .object_full(vec![], Some(TypeStore::UNKNOWN), None),
+                    };
+                    self.bind_pattern(rest_pat, rest_ty, env);
+                }
+            }
+            Pattern::Array { elements, rest } => {
+                for (i, (sub_pat_opt, default_expr)) in elements.iter().enumerate() {
+                    let mut elem_ty = match self.store.get(ty).clone() {
+                        Ty::Tuple(elems) => elems.get(i).copied().unwrap_or(TypeStore::UNDEFINED),
+                        Ty::Array(e) => e,
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => TypeStore::UNKNOWN,
+                    };
+                    if let Some(def) = default_expr {
+                        let def_ty = self.infer_expr(*def, env, None);
+                        let stripped = self.store.remove_undefined(elem_ty);
+                        let widened_def = self.store.widen_union_literals(def_ty);
+                        elem_ty = self.store.union([stripped, widened_def]);
+                    }
+                    if let Some(sub_pat) = sub_pat_opt {
+                        self.bind_pattern(sub_pat, elem_ty, env);
+                    }
+                }
+                if let Some(rest_pat) = rest {
+                    let rest_elem = match self.store.get(ty).clone() {
+                        Ty::Tuple(elems) => {
+                            let tail: Vec<TypeId> =
+                                elems.into_iter().skip(elements.len()).collect();
+                            if tail.is_empty() {
+                                TypeStore::NEVER
+                            } else {
+                                self.store.union(tail)
+                            }
+                        }
+                        Ty::Array(e) => e,
+                        Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+                        _ => TypeStore::UNKNOWN,
+                    };
+                    let rest_arr = self.store.array(rest_elem);
+                    self.bind_pattern(rest_pat, rest_arr, env);
+                }
+            }
+            Pattern::Other => {}
+        }
+    }
+}
