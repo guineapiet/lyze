@@ -2,13 +2,46 @@ use super::{DynamicReason, FnSig, Ty, TypeId, TypeStore};
 
 impl TypeStore {
     pub fn display(&self, id: TypeId) -> String {
-        self.display_inner(id, 0)
+        let mut active = Vec::new();
+        self.display_inner(id, 0, &mut active)
     }
 
-    fn display_inner(&self, id: TypeId, depth: usize) -> String {
-        if depth > 6 {
-            return "...".to_string();
+    fn has_nested_structure(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            Ty::Union(members) => members
+                .iter()
+                .any(|&m| matches!(self.get(m), Ty::Object(_) | Ty::Union(_) | Ty::Array(_))),
+            Ty::Object(obj) => obj
+                .properties
+                .iter()
+                .any(|p| matches!(self.get(p.ty), Ty::Object(_) | Ty::Union(_) | Ty::Array(_))),
+            _ => false,
         }
+    }
+
+    fn display_inner(&self, id: TypeId, depth: usize, active: &mut Vec<TypeId>) -> String {
+        if depth > 6 || active.contains(&id) {
+            return self.type_alias(id).unwrap_or("...").to_string();
+        }
+        if depth >= 1
+            && let Some(name) = self.type_alias(id)
+        {
+            let should_use_alias = match self.get(id) {
+                Ty::Union(members) => members.len() > 3 || self.has_nested_structure(id),
+                Ty::Object(_) => self.has_nested_structure(id),
+                _ => false,
+            };
+            if should_use_alias {
+                return name.to_string();
+            }
+        }
+        active.push(id);
+        let out = self.display_inner_body(id, depth, active);
+        active.pop();
+        out
+    }
+
+    fn display_inner_body(&self, id: TypeId, depth: usize, active: &mut Vec<TypeId>) -> String {
         match self.get(id) {
             Ty::Number => "number".to_string(),
             Ty::String => "string".to_string(),
@@ -48,16 +81,37 @@ impl TypeStore {
             Ty::RefinedBigInt(bd) => bd.display(),
             Ty::RefinedSymbol(sd) => sd.display(),
             Ty::Union(members) => {
-                let mut ordered: Vec<TypeId> = members.clone();
+                let has_non_never_array = members
+                    .iter()
+                    .any(|&m| matches!(self.get(m), Ty::Array(e) if *e != TypeStore::NEVER));
+                let mut ordered: Vec<TypeId> = members
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        !(has_non_never_array
+                            && matches!(self.get(m), Ty::Array(e) if *e == TypeStore::NEVER))
+                    })
+                    .collect();
                 ordered.sort_by_key(|&m| match self.get(m) {
                     Ty::Null => 1u8,
                     Ty::Undefined => 2u8,
                     _ => 0u8,
                 });
-                let parts: Vec<String> = ordered
-                    .iter()
-                    .map(|&m| self.display_inner(m, depth + 1))
-                    .collect();
+                let mut parts: Vec<String> = Vec::with_capacity(ordered.len());
+                let mut truncated = false;
+                for &m in &ordered {
+                    if depth >= 3 && parts.len() >= 4 {
+                        truncated = true;
+                        break;
+                    }
+                    let rendered = self.display_inner(m, depth + 1, active);
+                    if !parts.contains(&rendered) {
+                        parts.push(rendered);
+                    }
+                }
+                if truncated {
+                    parts.push("...".to_string());
+                }
                 parts.join(" | ")
             }
             Ty::Object(obj) => {
@@ -70,26 +124,37 @@ impl TypeStore {
                 {
                     return "{}".to_string();
                 }
+                if depth >= 3 && obj.properties.len() > 3 {
+                    return "{ ... }".to_string();
+                }
+                let prop_limit = if depth >= 1 && obj.properties.len() > 12 {
+                    12
+                } else {
+                    obj.properties.len()
+                };
                 let mut fields = Vec::new();
-                for p in &obj.properties {
+                for p in &obj.properties[..prop_limit] {
                     let opt = if p.optional { "?" } else { "" };
                     let ro = if p.readonly { "readonly " } else { "" };
                     fields.push(format!(
                         "{ro}{}{opt}: {}",
                         p.name,
-                        self.display_inner(p.ty, depth + 1)
+                        self.display_inner(p.ty, depth + 1, active)
                     ));
+                }
+                if prop_limit < obj.properties.len() {
+                    fields.push(format!("+{} more", obj.properties.len() - prop_limit));
                 }
                 if let Some(idx) = obj.string_index {
                     fields.push(format!(
                         "[key: string]: {}",
-                        self.display_inner(idx, depth + 1)
+                        self.display_inner(idx, depth + 1, active)
                     ));
                 }
                 if let Some(idx) = obj.number_index {
                     fields.push(format!(
                         "[key: number]: {}",
-                        self.display_inner(idx, depth + 1)
+                        self.display_inner(idx, depth + 1, active)
                     ));
                 }
                 format!("{{ {} }}", fields.join("; "))
@@ -98,22 +163,22 @@ impl TypeStore {
                 if !c.call_sigs.is_empty() {
                     let first = &c.call_sigs[0];
                     if c.call_sigs.len() == 1 {
-                        self.display_fn_sig(first, depth + 1)
+                        self.display_fn_sig(first, depth + 1, active)
                     } else {
                         format!(
                             "{} (+{} overloads)",
-                            self.display_fn_sig(first, depth + 1),
+                            self.display_fn_sig(first, depth + 1, active),
                             c.call_sigs.len() - 1
                         )
                     }
                 } else if !c.ctor_sigs.is_empty() {
                     let first = &c.ctor_sigs[0];
                     if c.ctor_sigs.len() == 1 {
-                        self.display_fn_sig(first, depth + 1)
+                        self.display_fn_sig(first, depth + 1, active)
                     } else {
                         format!(
                             "{} (+{} overloads)",
-                            self.display_fn_sig(first, depth + 1),
+                            self.display_fn_sig(first, depth + 1, active),
                             c.ctor_sigs.len() - 1
                         )
                     }
@@ -124,7 +189,7 @@ impl TypeStore {
                 }
             }
             Ty::Array(elem) => {
-                let inner = self.display_inner(*elem, depth + 1);
+                let inner = self.display_inner(*elem, depth + 1, active);
                 if matches!(self.get(*elem), Ty::Union(_) | Ty::Callable(_)) {
                     format!("({inner})[]")
                 } else {
@@ -134,22 +199,24 @@ impl TypeStore {
             Ty::Tuple(items) => {
                 let parts: Vec<String> = items
                     .iter()
-                    .map(|&i| self.display_inner(i, depth + 1))
+                    .map(|&i| self.display_inner(i, depth + 1, active))
                     .collect();
                 format!("[{}]", parts.join(", "))
             }
-            Ty::Promise(inner) => format!("Promise<{}>", self.display_inner(*inner, depth + 1)),
+            Ty::Promise(inner) => {
+                format!("Promise<{}>", self.display_inner(*inner, depth + 1, active))
+            }
             Ty::Map(k, v) => format!(
                 "Map<{}, {}>",
-                self.display_inner(*k, depth + 1),
-                self.display_inner(*v, depth + 1)
+                self.display_inner(*k, depth + 1, active),
+                self.display_inner(*v, depth + 1, active)
             ),
-            Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1)),
+            Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1, active)),
             Ty::TypeParam(idx) => format!("T{idx}"),
         }
     }
 
-    fn display_fn_sig(&self, sig: &FnSig, depth: usize) -> String {
+    fn display_fn_sig(&self, sig: &FnSig, depth: usize, active: &mut Vec<TypeId>) -> String {
         let mut params =
             Vec::with_capacity(sig.params.len() + usize::from(sig.rest_param.is_some()));
         for p in &sig.params {
@@ -157,16 +224,19 @@ impl TypeStore {
             params.push(format!(
                 "{}{opt}: {}",
                 p.name,
-                self.display_inner(p.ty, depth)
+                self.display_inner(p.ty, depth, active)
             ));
         }
         if let Some(rest) = sig.rest_param {
-            params.push(format!("...args: {}[]", self.display_inner(rest, depth)));
+            params.push(format!(
+                "...args: {}[]",
+                self.display_inner(rest, depth, active)
+            ));
         }
         format!(
             "({}) => {}",
             params.join(", "),
-            self.display_inner(sig.ret, depth)
+            self.display_inner(sig.ret, depth, active)
         )
     }
 }

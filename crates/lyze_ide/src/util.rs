@@ -111,7 +111,8 @@ pub(crate) fn fn_domain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<Strin
         names.dedup();
         return names;
     }
-    sig.throws
+    let mut names: Vec<String> = sig
+        .throws
         .iter()
         .map(|&t| {
             if let Ty::Object(obj) = store.get(t)
@@ -121,7 +122,10 @@ pub(crate) fn fn_domain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<Strin
             }
             store.display(t)
         })
-        .collect()
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub(crate) fn fn_reject_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {

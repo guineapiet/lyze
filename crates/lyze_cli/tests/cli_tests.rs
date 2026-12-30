@@ -711,3 +711,47 @@ fn cli_check_human_long_line_no_panic() {
     assert!(out.contains("minified.js:1:"), "{out}");
     assert!(out.contains("error[nullable-access]"), "{out}");
 }
+
+#[test]
+fn cli_check_skips_dist_by_default_but_checks_explicit_dist() {
+    let dir = TempDir::new("skip_dist");
+    dir.write("src/ok.js", "export const ok = 1;\n");
+    let dist_file = dir.write("dist/bad.js", "const n = null; n.boom();\n");
+
+    let dir_check = run_lyze(&["check", dir.path.to_str().unwrap()]);
+    assert_eq!(
+        dir_check.status.code(),
+        Some(0),
+        "expected dist/ to be skipped, stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&dir_check.stdout),
+        String::from_utf8_lossy(&dir_check.stderr)
+    );
+
+    let dist_dir = dist_file.parent().unwrap();
+    let explicit_check = run_lyze(&["check", dist_dir.to_str().unwrap()]);
+    assert_eq!(
+        explicit_check.status.code(),
+        Some(1),
+        "expected explicit dist/ check to report error"
+    );
+}
+
+#[test]
+fn cli_sarif_includes_driver_rules() {
+    let dir = TempDir::new("sarif_rules");
+    let js_file = dir.write("err.js", "const n = null; n.foo();\n");
+
+    let out = run_lyze(&["check", "--format=sarif", js_file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rules = val["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .expect("rules array");
+    assert!(!rules.is_empty(), "expected non-empty SARIF rules array");
+    assert!(
+        rules
+            .iter()
+            .any(|r| r["id"] == "nullable-access" && r["shortDescription"]["text"].is_string()),
+        "expected nullable-access rule descriptor in {rules:?}"
+    );
+}

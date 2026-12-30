@@ -398,3 +398,66 @@ fn wave1a_jsdoc_rest_async_and_builtins() {
     assert!(res_m.diagnostics.is_empty());
     let _ = hir_m;
 }
+
+#[test]
+fn wave_d1_type_display_alias_dedup_and_never_array() {
+    let mut store = TypeStore::new();
+    let str_arr = store.array(TypeStore::STRING);
+    let never_arr = store.array(TypeStore::NEVER);
+    let simplified = store.union([never_arr, str_arr]);
+    assert_eq!(store.display(simplified), "string[]");
+
+    let nom_a = store.new_stdlib_nominal("CanvasRenderingContext2D", None);
+    let nom_b = store.new_module_nominal(1, 0, "CanvasRenderingContext2D", None);
+    let inst_a = store.object_full(Vec::new(), None, Some(nom_a));
+    let inst_b = store.object_full(Vec::new(), None, Some(nom_b));
+    let dup_union = store.union([inst_a, inst_b, TypeStore::NULL]);
+    assert_eq!(store.display(dup_union), "CanvasRenderingContext2D | null");
+
+    let lit_a = store.string_lit("a");
+    let lit_b = store.string_lit("b");
+    let lit_c = store.string_lit("c");
+    let lit_d = store.string_lit("d");
+    let obj_a = store.object(vec![crate::PropTy {
+        name: "kind".into(),
+        ty: lit_a,
+        optional: false,
+        readonly: false,
+        visibility: crate::PropVisibility::Public,
+    }]);
+    let obj_b = store.object(vec![crate::PropTy {
+        name: "kind".into(),
+        ty: lit_b,
+        optional: false,
+        readonly: false,
+        visibility: crate::PropVisibility::Public,
+    }]);
+    let obj_c = store.object(vec![crate::PropTy {
+        name: "kind".into(),
+        ty: lit_c,
+        optional: false,
+        readonly: false,
+        visibility: crate::PropVisibility::Public,
+    }]);
+    let obj_d = store.object(vec![crate::PropTy {
+        name: "kind".into(),
+        ty: lit_d,
+        optional: false,
+        readonly: false,
+        visibility: crate::PropVisibility::Public,
+    }]);
+    let node_union = store.union([obj_a, obj_b, obj_c, obj_d]);
+    store.set_type_alias(node_union, "ExprNode".into());
+    let wrapper = store.object(vec![crate::PropTy {
+        name: "root".into(),
+        ty: node_union,
+        optional: false,
+        readonly: false,
+        visibility: crate::PropVisibility::Public,
+    }]);
+    let rendered = store.display(wrapper);
+    assert!(
+        rendered.contains("ExprNode") && rendered.len() < 120,
+        "expected compact alias display, got: {rendered}"
+    );
+}

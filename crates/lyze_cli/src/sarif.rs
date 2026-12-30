@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -6,6 +7,77 @@ use lyze_db::{PositionEncoding, RootDatabase, line_index};
 use serde::Serialize;
 
 use crate::FileCheckResult;
+
+const KNOWN_RULES: &[(&str, &str)] = &[
+    (
+        "abstract-instantiation",
+        "Cannot instantiate an abstract class",
+    ),
+    ("always-throws", "Call or operation unconditionally throws"),
+    (
+        "class-requires-new",
+        "Class constructor must be invoked with new",
+    ),
+    ("const-reassign", "Cannot reassign a const binding"),
+    (
+        "floating-promise",
+        "Promise return value is neither awaited nor handled",
+    ),
+    ("html-syntax", "HTML syntax error"),
+    ("importmap-invalid", "Invalid HTML import map"),
+    (
+        "impossible-comparison",
+        "Comparison is always true or always false",
+    ),
+    ("js-syntax", "JavaScript syntax error"),
+    ("may-throw", "Call may throw an exception"),
+    (
+        "missing-super",
+        "Derived class constructor must call super()",
+    ),
+    ("nan-arithmetic", "Arithmetic operation produces NaN"),
+    ("not-callable", "Value is not callable"),
+    ("not-constructible", "Value is not constructible with new"),
+    (
+        "nullable-access",
+        "Property access or call on possibly null or undefined value",
+    ),
+    ("private-access", "Illegal access to private class member"),
+    ("property-not-found", "Property does not exist on type"),
+    ("readonly-assign", "Cannot assign to readonly property"),
+    (
+        "redeclared-binding",
+        "Identifier has already been declared in this scope",
+    ),
+    (
+        "super-before-this",
+        "Cannot access this before calling super()",
+    ),
+    (
+        "tdz-violation",
+        "Binding accessed before initialization in temporal dead zone",
+    ),
+    ("type-mismatch", "Value is not assignable to expected type"),
+    (
+        "unbound-method",
+        "Method referenced without preserving receiver binding",
+    ),
+    ("unreachable-code", "Code is unreachable"),
+    (
+        "unresolved-export",
+        "Requested export does not exist in target module",
+    ),
+    (
+        "unresolved-import",
+        "Import specifier could not be resolved",
+    ),
+    ("unresolved-reference", "Reference to undeclared identifier"),
+    ("unused-binding", "Binding is declared but never used"),
+    (
+        "wrong-arity",
+        "Incorrect number of arguments passed to call",
+    ),
+];
 
 #[derive(Debug, Serialize)]
 struct SarifLog {
@@ -30,6 +102,14 @@ struct SarifTool {
 struct SarifDriver {
     name: &'static str,
     version: &'static str,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRule {
+    id: &'static str,
+    #[serde(rename = "shortDescription")]
+    short_description: SarifMessage,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,6 +161,24 @@ fn to_sarif_uri(path: &Path) -> String {
     raw.strip_prefix("./").unwrap_or(&raw).to_string()
 }
 
+fn build_sarif_rules(results: &[SarifResult]) -> Vec<SarifRule> {
+    let mut map: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+    for &(id, desc) in KNOWN_RULES {
+        map.insert(id, desc);
+    }
+    for res in results {
+        map.entry(res.rule_id).or_insert(res.rule_id);
+    }
+    map.into_iter()
+        .map(|(id, desc)| SarifRule {
+            id,
+            short_description: SarifMessage {
+                text: desc.to_string(),
+            },
+        })
+        .collect()
+}
+
 pub(crate) fn render_sarif(
     db: &RootDatabase,
     results: &[FileCheckResult],
@@ -127,6 +225,7 @@ pub(crate) fn render_sarif(
         }
     }
 
+    let rules = build_sarif_rules(&sarif_results);
     let log = SarifLog {
         schema: "https://json.schemastore.org/sarif-2.1.0.json",
         version: "2.1.0",
@@ -135,6 +234,7 @@ pub(crate) fn render_sarif(
                 driver: SarifDriver {
                     name: "lyze",
                     version: env!("CARGO_PKG_VERSION"),
+                    rules,
                 },
             },
             results: sarif_results,

@@ -127,3 +127,65 @@ export function add(a, b) {
     assert_eq!(stats.total_exprs, report.stats.total_exprs);
     assert_eq!(stats.concrete, report.stats.concrete);
 }
+
+#[test]
+fn explain_refined_number_domain_and_timeline_dedup_and_readonly_builtins() {
+    let db = RootDatabase::default();
+    let src = "\
+let x = 0;
+for (let i = 0; i < 3; i++) {
+  if (i > 0) {
+    x = i + 1;
+  }
+}
+const cfg = { a: 1, b: 2 };
+Object.values(cfg);
+Object.keys(cfg);
+x;
+";
+    let file = make_file(&db, "/wave_d1.js", FileKind::Js, src);
+    let report = explain_file(&db, file, Some((10, 1)), CheckOptions::default());
+    let pt = report.point.expect("expected point for x");
+    if let Some(detail) = &pt.type_anatomy.domain_detail {
+        assert!(
+            !detail.contains("Finite("),
+            "domain_detail leaked raw Debug bits: {detail}"
+        );
+    }
+    let mut unique = std::collections::HashSet::new();
+    for ev in &pt.flow_timeline {
+        assert!(
+            unique.insert((ev.line, ev.col, &ev.kind, &ev.ty)),
+            "duplicate timeline entry found: {ev:?}"
+        );
+    }
+
+    let cfg_report = explain_file(&db, file, Some((7, 7)), CheckOptions::default());
+    let cfg_pt = cfg_report.point.expect("expected point for cfg");
+    assert!(
+        !cfg_pt
+            .flow_timeline
+            .iter()
+            .any(|ev| ev.kind.contains("mutable call argument")),
+        "Object.values/Object.keys should not emit mutable call argument: {:?}",
+        cfg_pt.flow_timeline
+    );
+}
+
+#[test]
+fn explain_line_snap_prefers_same_line_target_over_multiline_function() {
+    let db = RootDatabase::default();
+    let src = "\
+const fn = function() {
+  const inner = 42;
+  return inner;
+};
+";
+    let file = make_file(&db, "/snap.js", FileKind::Js, src);
+    let report = explain_file(&db, file, Some((2, 1)), CheckOptions::default());
+    let pt = report.point.expect("expected snapped point");
+    assert_eq!(
+        pt.span_line, 2,
+        "expected snap to stay on line 2, got: {pt:?}"
+    );
+}

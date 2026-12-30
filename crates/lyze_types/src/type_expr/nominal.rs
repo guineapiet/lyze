@@ -22,7 +22,7 @@ pub(super) fn resolve_named_type(
         return crate::stdlib_bridge::ensure_stdlib_nominal(store, "Function");
     }
     if let Some(def) = typedefs.get(name) {
-        return eval_type_expr_with_mode(
+        let id = eval_type_expr_with_mode(
             store,
             def,
             typedefs,
@@ -32,6 +32,8 @@ pub(super) fn resolve_named_type(
             depth + 1,
             unsupported_count,
         );
+        store.set_type_alias(id, name.into());
+        return id;
     }
     if let Some(locals) = local_types
         && let Some(&local_ty) = locals.get(name)

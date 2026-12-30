@@ -30,6 +30,7 @@ pub struct TypeStore {
     pub(super) nominal_param_truthy_non_null_fields: FxHashMap<NominalId, Vec<(u8, Box<str>)>>,
     pub(super) lazy_namespaces: FxHashMap<NominalId, LazyNamespace>,
     pub(super) next_namespace_id: u32,
+    pub(super) type_aliases: FxHashMap<TypeId, Box<str>>,
 }
 
 impl Default for TypeStore {
@@ -70,6 +71,7 @@ impl TypeStore {
             nominal_param_truthy_non_null_fields: FxHashMap::default(),
             lazy_namespaces: FxHashMap::default(),
             next_namespace_id: 0,
+            type_aliases: FxHashMap::default(),
         };
         let pre = [
             Ty::Number,
@@ -143,6 +145,16 @@ impl TypeStore {
     #[inline]
     pub fn get(&self, id: TypeId) -> &Ty {
         &self.types[id.0 as usize]
+    }
+
+    pub fn set_type_alias(&mut self, id: TypeId, name: Box<str>) {
+        if matches!(self.get(id), Ty::Union(_) | Ty::Object(_)) {
+            self.type_aliases.entry(id).or_insert(name);
+        }
+    }
+
+    pub fn type_alias(&self, id: TypeId) -> Option<&str> {
+        self.type_aliases.get(&id).map(|s| s.as_ref())
     }
 
     pub fn object(&mut self, properties: Vec<PropTy>) -> TypeId {
@@ -457,6 +469,9 @@ impl TypeStore {
             .iter()
             .any(|&t| matches!(self.get(t), Ty::BoolLiteral(false)));
         let merge_bools = has_boolean || (has_true && has_false);
+        let has_non_never_array = flat
+            .iter()
+            .any(|&t| matches!(self.get(t), Ty::Array(e) if *e != Self::NEVER));
 
         let mut merged_num: Option<NumDomain> = None;
         let mut merged_str: Option<StrDomain> = None;
@@ -466,6 +481,7 @@ impl TypeStore {
         for id in flat {
             match self.get(id).clone() {
                 Ty::Never => continue,
+                Ty::Array(e) if e == Self::NEVER && has_non_never_array => continue,
                 Ty::NumberLiteral(_) | Ty::RefinedNumber(_) if has_number => continue,
                 Ty::NumberLiteral(bits) if has_refined_num => {
                     let nd = NumDomain::singleton(f64::from_bits(bits));

@@ -1,222 +1,28 @@
-use lyze_db::{Db, PositionEncoding, SourceFile, line_index};
-use lyze_hir::{BindingId, BindingKind, Expr, ExprId, TextSpan};
+use std::collections::HashSet;
+
+use lyze_db::PositionEncoding;
+use lyze_hir::{BindingId, Expr, ExprId, TextSpan};
 use lyze_types::{
-    ArityMode, EpistemicStats, ExportedFnSummary, FlowEventKind, FnCallKind, FnSig, GuardId,
-    NominalId, Ty, TypeId, TypeStore, dynamic_reason_name,
-};
-use serde::Serialize;
-
-use crate::{
-    CheckOptions, InferredUnit, Severity, check_file_with_options, infer_file_units_with_trace,
+    ArityMode, ExportedFnSummary, FlowEventKind, FnCallKind, FnSig, GuardId, NominalId, Ty, TypeId,
+    TypeStore, dynamic_reason_name,
 };
 
-const MAX_SNIPPET_CHARS: usize = 100;
-const MAX_HOTSPOTS: usize = 20;
+use crate::{InferredUnit, Severity};
 
-#[derive(Clone, Debug, Serialize)]
-pub struct ExplainReport {
-    pub path: String,
-    pub mode: &'static str,
-    pub line: Option<u32>,
-    pub col: Option<u32>,
-    pub stats: EpistemicStats,
-    pub point: Option<PointExplain>,
-    pub file_bindings: Vec<BindingFlowSummary>,
-    pub unknown_hotspots: Vec<HotspotEntry>,
+use super::{
+    CallableAnatomy, ExplainDiag, PointExplain, TimelineEntry, TypeAnatomy, binding_kind_str,
+    slice_snippet,
+};
+
+enum LineSnapTarget<'a> {
+    Expr(&'a InferredUnit, ExprId, TextSpan),
+    Binding(&'a InferredUnit, BindingId, TextSpan),
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct PointExplain {
-    pub snippet: String,
-    pub hir_kind: String,
-    pub span_line: u32,
-    pub span_col: u32,
-    pub span_end_line: u32,
-    pub span_end_col: u32,
-    pub flow_type: String,
-    pub init_type: Option<String>,
-    pub lifecycle_type: Option<String>,
-    pub binding_kind: Option<String>,
-    pub type_anatomy: TypeAnatomy,
-    pub summary_detail: Option<String>,
-    pub flow_timeline: Vec<TimelineEntry>,
-    pub diagnostics: Vec<ExplainDiag>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct TypeAnatomy {
-    pub type_id: u32,
-    pub kind: String,
-    pub nominal_chain: Vec<String>,
-    pub open: Option<bool>,
-    pub dynamic_reason: Option<String>,
-    pub domain_detail: Option<String>,
-    pub callable: Option<CallableAnatomy>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct CallableAnatomy {
-    pub arity: String,
-    pub call_kind: String,
-    pub this_ty: Option<String>,
-    pub throws: Vec<String>,
-    pub rejects: Vec<String>,
-    pub has_summary: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct TimelineEntry {
-    pub line: u32,
-    pub col: u32,
-    pub kind: String,
-    pub ty: String,
-    pub snippet: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct ExplainDiag {
-    pub code: &'static str,
-    pub severity: &'static str,
-    pub message: String,
-    pub line: u32,
-    pub col: u32,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct BindingFlowSummary {
-    pub name: String,
-    pub kind: String,
-    pub line: u32,
-    pub init_type: String,
-    pub lifecycle_type: String,
-    pub is_dynamic_or_unknown: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct HotspotEntry {
-    pub line: u32,
-    pub col: u32,
-    pub snippet: String,
-    pub ty: String,
-}
-
-pub fn explain_file(
-    db: &dyn Db,
-    file: SourceFile,
-    target_line_col: Option<(u32, u32)>,
-    options: CheckOptions,
-) -> ExplainReport {
-    let path = file.path(db).display().to_string();
-    let text = file.text(db);
-    let idx = line_index(db, file);
-    let units = infer_file_units_with_trace(db, file, options);
-
-    let mut stats = EpistemicStats::default();
-    for unit in &units {
-        stats.merge(&EpistemicStats::compute(&unit.inference));
-    }
-
-    if let Some((line, col)) = target_line_col {
-        let pos = lyze_db::LineCol {
-            line: line.saturating_sub(1),
-            col: col.saturating_sub(1),
-        };
-        let target_offset = idx.offset(pos, PositionEncoding::Utf16, text);
-        let diags = check_file_with_options(db, file, options);
-        let point = find_point_explain(&units, target_offset, text, idx, &diags);
-        return ExplainReport {
-            path,
-            mode: "point",
-            line: Some(line),
-            col: Some(col),
-            stats,
-            point,
-            file_bindings: Vec::new(),
-            unknown_hotspots: Vec::new(),
-        };
-    }
-
-    let mut file_bindings = Vec::new();
-    let mut unknown_hotspots = Vec::new();
-
-    for unit in &units {
-        let store = &unit.inference.store;
-        for decl in &unit.hir.top_level_decls {
-            let bidx = decl.binding.0 as usize;
-            let span = unit
-                .source_map
-                .binding_spans
-                .get(bidx)
-                .copied()
-                .unwrap_or_else(|| TextSpan::new(0, 0))
-                .offset_by(unit.base_offset);
-            let line_col = idx.line_col(span.start, PositionEncoding::Utf16, text);
-            let init_id = unit
-                .inference
-                .binding_init_types
-                .get(bidx)
-                .copied()
-                .unwrap_or(TypeStore::UNKNOWN);
-            let life_id = unit
-                .inference
-                .binding_types
-                .get(bidx)
-                .copied()
-                .unwrap_or(TypeStore::UNKNOWN);
-            let is_dynamic_or_unknown = matches!(
-                store.get(life_id),
-                Ty::Unknown | Ty::Dynamic(_) | Ty::Any | Ty::Error
-            );
-            file_bindings.push(BindingFlowSummary {
-                name: decl.name.to_string(),
-                kind: binding_kind_str(decl.kind).to_string(),
-                line: line_col.line + 1,
-                init_type: store.display(init_id),
-                lifecycle_type: store.display(life_id),
-                is_dynamic_or_unknown,
-            });
-        }
-
-        for (i, &ty_id) in unit.inference.expr_types.iter().enumerate() {
-            if unknown_hotspots.len() >= MAX_HOTSPOTS {
-                break;
-            }
-            let is_hotspot = matches!(
-                store.get(ty_id),
-                Ty::Unknown | Ty::Dynamic(lyze_types::DynamicReason::Unresolved)
-            );
-            if !is_hotspot {
-                continue;
-            }
-            let Some(raw_span) = unit.source_map.expr_spans.get(i).copied() else {
-                continue;
-            };
-            let span = raw_span.offset_by(unit.base_offset);
-            let line_col = idx.line_col(span.start, PositionEncoding::Utf16, text);
-            unknown_hotspots.push(HotspotEntry {
-                line: line_col.line + 1,
-                col: line_col.col + 1,
-                snippet: slice_snippet(text, span),
-                ty: store.display(ty_id),
-            });
-        }
-    }
-
-    ExplainReport {
-        path,
-        mode: "file",
-        line: None,
-        col: None,
-        stats,
-        point: None,
-        file_bindings,
-        unknown_hotspots,
-    }
-}
-
-fn find_point_explain(
+pub(super) fn find_point_explain(
     units: &[InferredUnit],
     target_offset: u32,
+    target_line: u32,
     text: &str,
     idx: &lyze_db::SourceLineIndex,
     all_diags: &[crate::Diagnostic],
@@ -253,12 +59,105 @@ fn find_point_explain(
                 unit, binding_id, bspan, text, idx, all_diags,
             ));
         }
+        let is_multiline_container = matches!(
+            unit.hir.exprs[expr_id.0 as usize],
+            Expr::Function(_) | Expr::Class(_)
+        ) && {
+            let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+            let e = idx.line_col(span.end, PositionEncoding::Utf16, text);
+            s.line != e.line
+        };
+        if is_multiline_container
+            && let Some(snapped) =
+                find_nearest_on_line(units, target_offset, target_line, text, idx)
+        {
+            return Some(build_snapped_point(snapped, text, idx, all_diags));
+        }
         return Some(build_expr_point(unit, expr_id, span, text, idx, all_diags));
     }
 
-    best_binding.map(|(unit, binding_id, bspan, _)| {
-        build_binding_point(unit, binding_id, bspan, text, idx, all_diags)
-    })
+    if let Some((unit, binding_id, bspan, _)) = best_binding {
+        return Some(build_binding_point(
+            unit, binding_id, bspan, text, idx, all_diags,
+        ));
+    }
+
+    find_nearest_on_line(units, target_offset, target_line, text, idx)
+        .map(|snapped| build_snapped_point(snapped, text, idx, all_diags))
+}
+
+fn build_snapped_point(
+    target: LineSnapTarget<'_>,
+    text: &str,
+    idx: &lyze_db::SourceLineIndex,
+    all_diags: &[crate::Diagnostic],
+) -> PointExplain {
+    match target {
+        LineSnapTarget::Expr(unit, expr_id, span) => {
+            build_expr_point(unit, expr_id, span, text, idx, all_diags)
+        }
+        LineSnapTarget::Binding(unit, binding_id, span) => {
+            build_binding_point(unit, binding_id, span, text, idx, all_diags)
+        }
+    }
+}
+
+fn span_distance(offset: u32, span: TextSpan) -> u32 {
+    if offset < span.start {
+        span.start - offset
+    } else {
+        offset.saturating_sub(span.end)
+    }
+}
+
+fn find_nearest_on_line<'a>(
+    units: &'a [InferredUnit],
+    target_offset: u32,
+    target_line: u32,
+    text: &str,
+    idx: &lyze_db::SourceLineIndex,
+) -> Option<LineSnapTarget<'a>> {
+    let mut best: Option<((u8, u32, u32), LineSnapTarget<'a>)> = None;
+
+    let mut consider = |key: (u8, u32, u32), cand: LineSnapTarget<'a>| {
+        if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+            best = Some((key, cand));
+        }
+    };
+
+    for unit in units {
+        for (i, raw_span) in unit.source_map.binding_spans.iter().enumerate() {
+            let span = raw_span.offset_by(unit.base_offset);
+            let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+            if s.line != target_line {
+                continue;
+            }
+            let dist = span_distance(target_offset, span);
+            let len = span.end.saturating_sub(span.start);
+            consider(
+                (0, dist, len),
+                LineSnapTarget::Binding(unit, BindingId(i as u32), span),
+            );
+        }
+        for (i, raw_span) in unit.source_map.expr_spans.iter().enumerate() {
+            if matches!(unit.hir.exprs[i], Expr::Function(_) | Expr::Class(_)) {
+                continue;
+            }
+            let span = raw_span.offset_by(unit.base_offset);
+            let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+            if s.line != target_line {
+                continue;
+            }
+            let dist = span_distance(target_offset, span);
+            let len = span.end.saturating_sub(span.start);
+            consider(
+                (1, dist, len),
+                LineSnapTarget::Expr(unit, ExprId(i as u32), span),
+            );
+        }
+    }
+
+    best.map(|(_, target)| target)
 }
 
 fn build_expr_point(
@@ -412,19 +311,19 @@ fn build_type_anatomy(store: &TypeStore, ty_id: TypeId) -> TypeAnatomy {
             "BoolLiteral"
         }
         Ty::RefinedNumber(nd) => {
-            domain_detail = Some(format!("{nd:?}"));
+            domain_detail = Some(nd.display(false));
             "RefinedNumber"
         }
         Ty::RefinedString(sd) => {
-            domain_detail = Some(format!("{sd:?}"));
+            domain_detail = Some(sd.display());
             "RefinedString"
         }
         Ty::RefinedBigInt(bd) => {
-            domain_detail = Some(format!("{bd:?}"));
+            domain_detail = Some(bd.display());
             "RefinedBigInt"
         }
         Ty::RefinedSymbol(sd) => {
-            domain_detail = Some(format!("{sd:?}"));
+            domain_detail = Some(sd.display());
             "RefinedSymbol"
         }
         Ty::Union(_) => "Union",
@@ -560,6 +459,7 @@ fn build_timeline(
     idx: &lyze_db::SourceLineIndex,
 ) -> Vec<TimelineEntry> {
     let mut entries = Vec::new();
+    let mut seen: HashSet<(u32, u32, String, String)> = HashSet::new();
     for ev in &unit.inference.flow_events {
         let matched =
             (binding.is_some() && ev.binding == binding) || (expr.is_some() && ev.expr == expr);
@@ -584,11 +484,17 @@ fn build_timeline(
             FlowEventKind::Invalidate { reason } => format!("Invalidate({reason})"),
             FlowEventKind::CallSummary { summary } => format!("CallSummary({summary})"),
         };
+        let line = pos.line + 1;
+        let col = pos.col + 1;
+        let ty = ev.ty.to_string();
+        if !seen.insert((line, col, kind.clone(), ty.clone())) {
+            continue;
+        }
         entries.push(TimelineEntry {
-            line: pos.line + 1,
-            col: pos.col + 1,
+            line,
+            col,
             kind,
-            ty: ev.ty.to_string(),
+            ty,
             snippet: slice_snippet(text, span),
         });
     }
@@ -631,34 +537,6 @@ fn span_line_cols(
     let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
     let e = idx.line_col(span.end, PositionEncoding::Utf16, text);
     (s.line + 1, s.col + 1, e.line + 1, e.col + 1)
-}
-
-fn slice_snippet(text: &str, span: TextSpan) -> String {
-    let len = text.len();
-    let s = (span.start as usize).min(len);
-    let e = (span.end as usize).min(len).max(s);
-    let raw = text.get(s..e).unwrap_or("").trim();
-    let single_line: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if single_line.chars().count() > MAX_SNIPPET_CHARS {
-        let mut cut: String = single_line.chars().take(MAX_SNIPPET_CHARS - 3).collect();
-        cut.push_str("...");
-        cut
-    } else {
-        single_line
-    }
-}
-
-fn binding_kind_str(kind: BindingKind) -> &'static str {
-    match kind {
-        BindingKind::Const => "const",
-        BindingKind::Let => "let",
-        BindingKind::Var => "var",
-        BindingKind::Function => "fn",
-        BindingKind::Class => "class",
-        BindingKind::Import => "import",
-        BindingKind::Param => "param",
-        BindingKind::CatchParam => "catch",
-    }
 }
 
 fn expr_kind_name(expr: &Expr) -> &'static str {

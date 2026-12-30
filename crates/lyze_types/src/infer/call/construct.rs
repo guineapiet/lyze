@@ -474,7 +474,9 @@ impl<'a> InferCtx<'a> {
         self.call_throws.insert(expr_id, info);
         match &eval_res.throw_state {
             ThrowState::Always(errs) => {
-                let err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                let mut err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                err_names.sort();
+                err_names.dedup();
                 self.record_thrown_error_names(&err_names);
                 let is_unconditional_helper = if summary.can_return
                     == crate::summary::GuardId::FALSE

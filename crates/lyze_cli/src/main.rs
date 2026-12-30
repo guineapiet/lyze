@@ -237,7 +237,18 @@ fn discover_files(paths: &[PathBuf]) -> Result<Vec<DiscoveredFile>, String> {
 
         if metadata.is_dir() {
             for entry in WalkBuilder::new(path)
-                .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != "node_modules")
+                .filter_entry(|entry| {
+                    if entry.depth() == 0 {
+                        return true;
+                    }
+                    let name = entry.file_name();
+                    name != "node_modules"
+                        && name != "dist"
+                        && name != "build"
+                        && name != "out"
+                        && name != ".next"
+                        && name != "coverage"
+                })
                 .build()
             {
                 let entry = entry

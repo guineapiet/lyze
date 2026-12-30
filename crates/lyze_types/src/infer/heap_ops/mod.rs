@@ -351,7 +351,9 @@ impl<'a> InferCtx<'a> {
 
         match &eval_res.throw_state {
             ThrowState::Always(errs) => {
-                let names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                let mut names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                names.sort();
+                names.dedup();
                 self.record_thrown_error_names(&names);
                 let is_unconditional_helper = summary.can_return == crate::summary::GuardId::FALSE;
                 if self.in_try_catch_depth == 0
@@ -526,17 +528,22 @@ impl<'a> InferCtx<'a> {
             env.path_narrowings.clear();
         }
 
+        let is_readonly_builtin = self.is_readonly_builtin_call(callee);
         for (i, &arg) in args.iter().enumerate() {
             let Some(alloc) = self.expr_alloc_id(arg, env) else {
                 continue;
             };
-            let is_safe_readonly = callee_sig
-                .and_then(|s| s.summary.as_ref())
-                .and_then(|sum| sum.params.get(i))
-                .is_some_and(|c| {
-                    matches!(c.mutation, crate::summary::ParamMutation::ReadOnly)
-                        && !c.calls_methods
-                });
+            if env.heap.is_frozen(alloc) {
+                continue;
+            }
+            let is_safe_readonly = is_readonly_builtin
+                || callee_sig
+                    .and_then(|s| s.summary.as_ref())
+                    .and_then(|sum| sum.params.get(i))
+                    .is_some_and(|c| {
+                        matches!(c.mutation, crate::summary::ParamMutation::ReadOnly)
+                            && !c.calls_methods
+                    });
             if !is_safe_readonly {
                 env.heap_mut().invalidate_alloc(alloc, &self.store);
                 self.heap_mut_log
@@ -561,6 +568,40 @@ impl<'a> InferCtx<'a> {
                     );
                 }
             }
+        }
+    }
+
+    fn is_readonly_builtin_call(&self, callee: ExprId) -> bool {
+        let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] else {
+            return false;
+        };
+        let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] else {
+            return false;
+        };
+        let r = &self.hir.references[ref_id.0 as usize];
+        if r.resolved.is_some() {
+            return false;
+        }
+        match r.name.as_ref() {
+            "Object" => matches!(
+                prop.as_ref(),
+                "keys"
+                    | "values"
+                    | "entries"
+                    | "is"
+                    | "hasOwn"
+                    | "isFrozen"
+                    | "isSealed"
+                    | "isExtensible"
+                    | "getPrototypeOf"
+                    | "getOwnPropertyNames"
+                    | "getOwnPropertyDescriptor"
+                    | "getOwnPropertySymbols"
+            ),
+            "Array" => prop.as_ref() == "isArray",
+            "JSON" => prop.as_ref() == "stringify",
+            "Reflect" => matches!(prop.as_ref(), "has" | "get" | "ownKeys"),
+            _ => false,
         }
     }
 
