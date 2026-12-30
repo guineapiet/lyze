@@ -14,6 +14,7 @@ pub(in crate::infer) const MAX_FLAG_IMPLICATIONS: usize = 16;
 pub(in crate::infer) enum AccessRoot {
     This,
     Binding(BindingId),
+    Global(Box<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -76,7 +77,7 @@ impl AccessPath {
     pub(in crate::infer) fn root_binding(&self) -> Option<BindingId> {
         match self.root {
             AccessRoot::Binding(id) => Some(id),
-            AccessRoot::This => None,
+            AccessRoot::This | AccessRoot::Global(_) => None,
         }
     }
 
@@ -160,6 +161,7 @@ impl FlowEnv {
         match root {
             AccessRoot::This => self.this_rev,
             AccessRoot::Binding(id) => self.get_rev(*id),
+            AccessRoot::Global(_) => 0,
         }
     }
 

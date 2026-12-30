@@ -183,7 +183,13 @@ impl<'a> InferCtx<'a> {
                 "set" if args.len() >= 2 => {
                     let _ = self.infer_expr(args[0], env, None);
                     let set_val_ty = self.infer_expr(args[1], env, None);
-                    let widened_val = self.store.widen_union_literals(set_val_ty);
+                    let widened_val = if !self.options.strict
+                        && matches!(self.store.get(set_val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                    {
+                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                    } else {
+                        self.store.widen_union_literals(set_val_ty)
+                    };
                     if let Some(a) = alloc {
                         let kw = self.key_witness_from_expr(args[0], env);
                         if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {

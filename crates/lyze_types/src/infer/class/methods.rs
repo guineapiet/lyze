@@ -213,7 +213,11 @@ impl<'a> InferCtx<'a> {
                 },
             );
         }
-        if !self.options.interface_only && !self.options.strict {
+        if !self.options.interface_only
+            && !self.options.strict
+            && (!placeholder_null_fields.is_empty()
+                || instance_props.values().any(|e| e.ty == TypeStore::UNKNOWN))
+        {
             let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
             self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
             let mut updated = false;

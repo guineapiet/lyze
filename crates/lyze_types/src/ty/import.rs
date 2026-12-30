@@ -116,6 +116,15 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
             let prop_count = properties.len();
             let string_index = obj.string_index.as_deref().map(|i| import_ty(store, i));
             let number_index = obj.number_index.as_deref().map(|i| import_ty(store, i));
+            if let Some(key) = &obj.nominal
+                && matches!(key.origin, NominalOrigin::Stdlib)
+            {
+                let mut base = crate::stdlib_bridge::ensure_stdlib_nominal(store, &key.name);
+                for p in properties {
+                    base = store.merge_object_prop(base, &p.name, p.ty);
+                }
+                return base;
+            }
             let nominal = obj
                 .nominal
                 .as_ref()

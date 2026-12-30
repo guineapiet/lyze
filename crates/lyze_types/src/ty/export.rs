@@ -120,6 +120,71 @@ pub fn export_ty_with_arena(store: &TypeStore, id: TypeId, arena: &mut ExportAre
     export_ty_inline(store, id, 0, &mut seen_nominals, Some(arena))
 }
 
+pub(crate) fn export_ty_nominal_ref(store: &TypeStore, id: TypeId) -> ExportedTy {
+    export_ty_shallow(store, id, 0)
+}
+
+fn export_ty_shallow(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
+    if depth >= 3 {
+        return ExportedTy::Dynamic(DynamicReason::Unresolved);
+    }
+    match store.get(id) {
+        Ty::Object(obj) => {
+            if let Some(nom) = obj.nominal {
+                return ExportedTy::Nominal(store.nominal_key(nom).clone());
+            }
+            if obj.properties.len() > 24 {
+                return ExportedTy::Dynamic(DynamicReason::OpenProperty);
+            }
+            ExportedTy::Object(ExportedObjectTy {
+                properties: obj
+                    .properties
+                    .iter()
+                    .map(|p| ExportedPropTy {
+                        name: p.name.clone(),
+                        ty: export_ty_shallow(store, p.ty, depth + 1),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        visibility: p.visibility,
+                    })
+                    .collect(),
+                string_index: obj
+                    .string_index
+                    .map(|i| Box::new(export_ty_shallow(store, i, depth + 1))),
+                number_index: obj
+                    .number_index
+                    .map(|i| Box::new(export_ty_shallow(store, i, depth + 1))),
+                nominal: None,
+                init_fields: Vec::new(),
+                open: obj.open,
+            })
+        }
+        Ty::Union(members) => ExportedTy::Union(
+            members
+                .iter()
+                .map(|&m| export_ty_shallow(store, m, depth + 1))
+                .collect(),
+        ),
+        Ty::Array(elem) => ExportedTy::Array(Box::new(export_ty_shallow(store, *elem, depth + 1))),
+        Ty::Promise(inner) => {
+            ExportedTy::Promise(Box::new(export_ty_shallow(store, *inner, depth + 1)))
+        }
+        Ty::Map(k, v) => ExportedTy::Map(
+            Box::new(export_ty_shallow(store, *k, depth + 1)),
+            Box::new(export_ty_shallow(store, *v, depth + 1)),
+        ),
+        Ty::Set(elem) => ExportedTy::Set(Box::new(export_ty_shallow(store, *elem, depth + 1))),
+        Ty::Callable(c) => {
+            if let Some(nom) = c.nominal {
+                ExportedTy::Nominal(store.nominal_key(nom).clone())
+            } else {
+                ExportedTy::Dynamic(DynamicReason::Unresolved)
+            }
+        }
+        _ => export_ty(store, id),
+    }
+}
+
 fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut ExportArena) {
     let key = store.nominal_key(nom).clone();
     if matches!(key.origin, NominalOrigin::Stdlib) || arena.seen.contains_key(&key) {
@@ -233,6 +298,38 @@ fn export_ty_inline(
             if let Some(nom) = obj.nominal {
                 let key = store.nominal_key(nom).clone();
                 if matches!(key.origin, NominalOrigin::Stdlib) {
+                    if !obj.properties.is_empty()
+                        && let Some(canon_ty) = store.nominal_instance_ty(nom)
+                        && let Ty::Object(canon_obj) = store.get(canon_ty)
+                        && obj.properties.len() > canon_obj.properties.len()
+                    {
+                        let mut extra_props = Vec::new();
+                        for p in &obj.properties {
+                            let is_canon = canon_obj.properties.iter().any(|cp| cp.name == p.name);
+                            if !is_canon {
+                                extra_props.push(p);
+                            }
+                        }
+                        if !extra_props.is_empty() && extra_props.len() <= 16 {
+                            return ExportedTy::Object(ExportedObjectTy {
+                                properties: extra_props
+                                    .into_iter()
+                                    .map(|p| ExportedPropTy {
+                                        name: p.name.clone(),
+                                        ty: export_ty_shallow(store, p.ty, depth + 1),
+                                        optional: p.optional,
+                                        readonly: p.readonly,
+                                        visibility: p.visibility,
+                                    })
+                                    .collect(),
+                                string_index: None,
+                                number_index: None,
+                                nominal: Some(key),
+                                init_fields: Vec::new(),
+                                open: obj.open,
+                            });
+                        }
+                    }
                     return ExportedTy::Nominal(key);
                 }
                 if let Some(a) = arena.as_deref_mut() {

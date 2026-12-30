@@ -1,210 +1,25 @@
 mod cmp;
+mod path;
 
-use lyze_hir::{AssignTarget, BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
+use lyze_hir::{BinaryOp, Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::builtins::lookup_member_on_type;
 use crate::domain::CmpMask;
 use crate::summary::SymNode;
-use crate::ty::{Ty, TypeId};
+use crate::ty::{Ty, TypeId, TypeStore};
 
 use super::flow::{AccessPath, AccessRoot};
-use super::{FlowEnv, InferCtx, StoredPredicate};
+use super::{FlowEnv, InferCtx};
 
 const MAX_PREDICATE_DEPTH: u8 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum NarrowTarget {
-    Binding(BindingId),
+    Binding(lyze_hir::BindingId),
     Path(AccessPath),
 }
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn extract_access_path(&self, expr_id: ExprId) -> Option<AccessPath> {
-        match &self.hir.exprs[expr_id.0 as usize] {
-            Expr::This | Expr::Super => Some(AccessPath {
-                root: AccessRoot::This,
-                props: Vec::new(),
-            }),
-            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                .resolved
-                .map(AccessPath::binding),
-            Expr::Member { object, prop, .. } => {
-                let base = self.extract_access_path(*object)?;
-                base.extend(prop.clone())
-            }
-            Expr::Assign { target, .. } => match target {
-                AssignTarget::Binding {
-                    binding: Some(b), ..
-                } => Some(AccessPath::binding(*b)),
-                AssignTarget::Member { object, prop } => {
-                    let base = self.extract_access_path(*object)?;
-                    base.extend(prop.clone())
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    pub(super) fn extract_binding_or_member(&self, expr_id: ExprId) -> Option<NarrowTarget> {
-        let path = self.extract_access_path(expr_id)?;
-        if path.props.is_empty() {
-            match path.root {
-                AccessRoot::Binding(b) => Some(NarrowTarget::Binding(b)),
-                AccessRoot::This => None,
-            }
-        } else {
-            Some(NarrowTarget::Path(path))
-        }
-    }
-
-    pub(super) fn capture_predicate_alias(
-        &self,
-        binding: BindingId,
-        expr_id: ExprId,
-        env: &mut FlowEnv,
-    ) {
-        if !self.is_predicate_expr(expr_id, 0) {
-            return;
-        }
-        let mut refs = Vec::new();
-        self.collect_predicate_bindings(expr_id, 0, &mut refs);
-        refs.sort_by_key(|b| b.0);
-        refs.dedup();
-        if refs.is_empty() {
-            return;
-        }
-        let rev_stamps = refs.into_iter().map(|b| (b, env.get_rev(b))).collect();
-        env.predicate_aliases.insert(
-            binding,
-            StoredPredicate {
-                expr_id,
-                rev_stamps,
-            },
-        );
-    }
-
-    fn is_predicate_expr(&self, expr_id: ExprId, depth: u8) -> bool {
-        if depth > MAX_PREDICATE_DEPTH {
-            return false;
-        }
-        match &self.hir.exprs[expr_id.0 as usize] {
-            Expr::Binary { op, .. } => matches!(
-                op,
-                BinaryOp::StrictEq
-                    | BinaryOp::StrictNeq
-                    | BinaryOp::Eq
-                    | BinaryOp::Neq
-                    | BinaryOp::Lt
-                    | BinaryOp::Lte
-                    | BinaryOp::Gt
-                    | BinaryOp::Gte
-                    | BinaryOp::Instanceof
-                    | BinaryOp::In
-            ),
-            Expr::Call { callee, .. } => {
-                if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] {
-                    if &**prop == "isArray"
-                        && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                        && &*self.hir.references[ref_id.0 as usize].name == "Array"
-                    {
-                        return true;
-                    }
-                    if matches!(
-                        &**prop,
-                        "isFinite" | "isInteger" | "isSafeInteger" | "isNaN"
-                    ) && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                        && &*self.hir.references[ref_id.0 as usize].name == "Number"
-                    {
-                        return true;
-                    }
-                    if matches!(&**prop, "startsWith" | "endsWith" | "includes" | "test") {
-                        return true;
-                    }
-                }
-                false
-            }
-            Expr::Unary {
-                op: UnaryOp::Not,
-                arg,
-            } => self.is_predicate_expr(*arg, depth + 1),
-            Expr::Logical {
-                op: LogicalOp::And | LogicalOp::Or,
-                left,
-                right,
-            } => {
-                self.is_predicate_expr(*left, depth + 1)
-                    || self.is_predicate_expr(*right, depth + 1)
-            }
-            _ => false,
-        }
-    }
-
-    fn collect_predicate_bindings(&self, expr_id: ExprId, depth: u8, out: &mut Vec<BindingId>) {
-        if depth > MAX_PREDICATE_DEPTH {
-            return;
-        }
-        match &self.hir.exprs[expr_id.0 as usize] {
-            Expr::Ident { ref_id } => {
-                if let Some(b) = self.hir.references[ref_id.0 as usize].resolved {
-                    out.push(b);
-                }
-            }
-            Expr::Member { object, .. } => {
-                self.collect_predicate_bindings(*object, depth + 1, out);
-            }
-            Expr::Unary { arg, .. } => {
-                self.collect_predicate_bindings(*arg, depth + 1, out);
-            }
-            Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-                self.collect_predicate_bindings(*left, depth + 1, out);
-                self.collect_predicate_bindings(*right, depth + 1, out);
-            }
-            Expr::Call { args, .. } => {
-                for &arg in args {
-                    self.collect_predicate_bindings(arg.expr_id(), depth + 1, out);
-                }
-            }
-            Expr::Sequence(exprs) => {
-                for &e in exprs {
-                    self.collect_predicate_bindings(e, depth + 1, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_and_conjuncts(&self, expr_id: ExprId, depth: u8, out: &mut Vec<ExprId>) {
-        if depth < MAX_PREDICATE_DEPTH
-            && let Expr::Logical {
-                op: LogicalOp::And,
-                left,
-                right,
-            } = self.hir.exprs[expr_id.0 as usize]
-        {
-            self.collect_and_conjuncts(left, depth + 1, out);
-            self.collect_and_conjuncts(right, depth + 1, out);
-            return;
-        }
-        out.push(expr_id);
-    }
-
-    fn predicate_stamps_fresh(
-        &self,
-        expr_id: ExprId,
-        stamps: &[(BindingId, u32)],
-        env: &FlowEnv,
-    ) -> bool {
-        let mut refs = Vec::new();
-        self.collect_predicate_bindings(expr_id, 0, &mut refs);
-        refs.into_iter().all(|b| {
-            stamps
-                .iter()
-                .find(|(sb, _)| *sb == b)
-                .is_some_and(|(_, rev)| env.get_rev(b) == *rev)
-        })
-    }
-
     pub(super) fn apply_condition_narrowing(
         &mut self,
         expr_id: ExprId,
@@ -420,77 +235,25 @@ impl<'a> InferCtx<'a> {
             _ => {
                 if let Some(target) = self.extract_binding_or_member(expr_id) {
                     let cur = self.get_target_type(&target, env);
-                    let next = if truthy {
+                    let mut next = if truthy {
                         self.store.keep_truthy(cur)
                     } else {
                         self.store.keep_falsy(cur)
                     };
+                    if truthy
+                        && !self.options.strict
+                        && next == TypeStore::NEVER
+                        && matches!(self.store.get(cur), Ty::Null)
+                        && matches!(
+                            &target,
+                            NarrowTarget::Path(p)
+                                if p.root == AccessRoot::This && p.props.len() == 1
+                        )
+                    {
+                        next = TypeStore::DYNAMIC_OPEN_PROP;
+                    }
                     self.set_target_type(&target, next, env);
                 }
-            }
-        }
-    }
-
-    pub(super) fn record_if_flag_implications(
-        &self,
-        test: ExprId,
-        then_env: &FlowEnv,
-        else_env: &FlowEnv,
-        env: &mut FlowEnv,
-    ) {
-        if then_env.terminated || else_env.terminated {
-            return;
-        }
-        let flag_info = match &self.hir.exprs[test.0 as usize] {
-            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                .resolved
-                .map(|b| (b, true)),
-            Expr::Unary {
-                op: UnaryOp::Not,
-                arg,
-            } => match &self.hir.exprs[arg.0 as usize] {
-                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                    .resolved
-                    .map(|b| (b, false)),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some((flag_b, is_pos)) = flag_info else {
-            return;
-        };
-        let f_rev = env.get_rev(flag_b);
-        let len = then_env.bindings.len().min(else_env.bindings.len());
-        for i in 0..len {
-            let target_b = BindingId(i as u32);
-            if target_b == flag_b {
-                continue;
-            }
-            let tt = then_env.bindings[i];
-            let et = else_env.bindings[i];
-            if tt == et {
-                continue;
-            }
-            let t_null = self.store.is_nullable(tt);
-            let e_null = self.store.is_nullable(et);
-            if !t_null && e_null && !matches!(self.store.get(tt), Ty::Never | Ty::Unknown) {
-                env.record_flag_implication(super::flow::FlagImplication {
-                    flag: flag_b,
-                    flag_rev: f_rev,
-                    polarity: is_pos,
-                    target: target_b,
-                    target_rev: env.get_rev(target_b),
-                    narrowed_ty: tt,
-                });
-            } else if !e_null && t_null && !matches!(self.store.get(et), Ty::Never | Ty::Unknown) {
-                env.record_flag_implication(super::flow::FlagImplication {
-                    flag: flag_b,
-                    flag_rev: f_rev,
-                    polarity: !is_pos,
-                    target: target_b,
-                    target_rev: env.get_rev(target_b),
-                    narrowed_ty: et,
-                });
             }
         }
     }

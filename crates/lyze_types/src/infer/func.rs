@@ -12,16 +12,21 @@ impl<'a> InferCtx<'a> {
             let b_id = lyze_hir::BindingId(i as u32);
             let is_immutable =
                 binding.kind == BindingKind::Const || !self.reassigned_bindings.contains(&b_id);
-            if !is_immutable
-                && let Some(&base_ty) = self.base_binding_types.get(i)
+            if let Some(&base_ty) = self.base_binding_types.get(i)
                 && base_ty != TypeStore::UNKNOWN
             {
                 let cur_ty = env.bindings[i];
-                let keep_setup_promoted = self.setup_call_depth > 0
-                    && self.is_uninit_placeholder(b_id)
-                    && cur_ty != TypeStore::UNKNOWN
-                    && !self.store.is_nullable(cur_ty);
-                if !keep_setup_promoted {
+                let should_refresh = if !is_immutable {
+                    let keep_setup_promoted = self.setup_call_depth > 0
+                        && self.is_uninit_placeholder(b_id)
+                        && cur_ty != TypeStore::UNKNOWN
+                        && !self.store.is_nullable(cur_ty);
+                    !keep_setup_promoted
+                } else {
+                    matches!(self.store.get(base_ty), Ty::Object(_) | Ty::Array(_))
+                        && base_ty != cur_ty
+                };
+                if should_refresh {
                     captured.bindings[i] = base_ty;
                 }
             }
@@ -32,7 +37,7 @@ impl<'a> InferCtx<'a> {
                 .bindings
                 .get(b.0 as usize)
                 .is_some_and(|info| info.kind == BindingKind::Const),
-            super::flow::AccessRoot::This => false,
+            super::flow::AccessRoot::This | super::flow::AccessRoot::Global(_) => false,
         });
         captured.super_initialized = None;
         captured.terminated = false;

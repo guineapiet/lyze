@@ -577,6 +577,7 @@ impl<'a> InferCtx<'a> {
                     self.binding_rejects.insert(*b, rejects);
                 }
                 self.capture_predicate_alias(*b, init_expr, env);
+                self.record_ternary_flag_implication(*b, init_expr, env);
                 if let Expr::RegExp { pattern, flags } = &self.hir.exprs[init_expr.0 as usize] {
                     self.binding_regex
                         .insert(*b, (pattern.clone(), flags.clone()));

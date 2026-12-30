@@ -163,7 +163,7 @@ impl<'a> InferCtx<'a> {
                 {
                     continue;
                 }
-                let exp_ty = crate::ty::export_ty(&self.store, ty);
+                let exp_ty = crate::ty::export_ty_nominal_ref(&self.store, ty);
                 if matches!(
                     exp_ty,
                     crate::ty::ExportedTy::Unknown
@@ -380,7 +380,7 @@ impl<'a> InferCtx<'a> {
         {
             return;
         }
-        let exp_ty = crate::ty::export_ty(&self.store, rhs_ty);
+        let exp_ty = crate::ty::export_ty_nominal_ref(&self.store, rhs_ty);
         if matches!(
             exp_ty,
             crate::ty::ExportedTy::Unknown

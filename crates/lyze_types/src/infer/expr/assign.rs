@@ -423,6 +423,28 @@ impl<'a> InferCtx<'a> {
                             let updated = self.store.union(new_members);
                             self.define_binding_both(env, b, updated);
                         }
+                        Ty::Union(members)
+                            if members.len() <= 8
+                                && members.iter().all(|&m| {
+                                    matches!(self.store.get(m), Ty::Object(o) if o.nominal.is_none() && o.properties.len() <= 16)
+                                }) =>
+                        {
+                            let mut new_members = Vec::with_capacity(members.len());
+                            let mut changed = false;
+                            for m in members {
+                                let updated_m = self.store.merge_object_prop(m, &prop, widened);
+                                if updated_m != m {
+                                    changed = true;
+                                }
+                                new_members.push(updated_m);
+                            }
+                            if changed {
+                                let updated = self.store.union(new_members);
+                                if updated != obj_ty {
+                                    self.assign_binding_both(env, b, updated);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     if prop.as_ref() == "lastIndex" {
@@ -447,6 +469,17 @@ impl<'a> InferCtx<'a> {
                         }
                     } else {
                         env.invalidate_path_prefix(&assigned_path);
+                    }
+                    if let Some(target_path) = env.resolve_path_alias(b)
+                        && target_path.props.len() <= 2
+                        && let Some(alias_prop_path) = target_path.extend(prop.clone())
+                    {
+                        env.invalidate_path_children(&alias_prop_path);
+                        if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
+                            env.narrow_path(alias_prop_path, val_ty);
+                        } else {
+                            env.invalidate_path_prefix(&alias_prop_path);
+                        }
                     }
                 } else {
                     let obj_ty = self.infer_expr(object, env, None);

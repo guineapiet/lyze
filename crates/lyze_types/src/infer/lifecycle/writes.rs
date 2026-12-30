@@ -333,7 +333,8 @@ impl<'a> InferCtx<'a> {
         if !mutated_after.is_empty() {
             env.path_narrowings.retain(|p, _| match p.root {
                 crate::infer::flow::AccessRoot::Binding(b) => !mutated_after.contains(&b),
-                crate::infer::flow::AccessRoot::This => true,
+                crate::infer::flow::AccessRoot::This
+                | crate::infer::flow::AccessRoot::Global(_) => true,
             });
             env.predicate_aliases
                 .retain(|b, _| !mutated_after.contains(b));

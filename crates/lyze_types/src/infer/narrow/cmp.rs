@@ -394,13 +394,32 @@ impl<'a> InferCtx<'a> {
         {
             return m;
         }
-        let mut cur = match path.root {
-            AccessRoot::Binding(b) => env.get_binding(b),
+        let mut cur = match &path.root {
+            AccessRoot::Binding(b) => env.get_binding(*b),
             AccessRoot::This => self
                 .this_stack
                 .last()
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN),
+            AccessRoot::Global(name) => {
+                if let Some(&gty) = self.globals.get(name) {
+                    gty
+                } else if let Some((gty, opt_inst)) =
+                    crate::stdlib_bridge::materialize_stdlib_global(
+                        &mut self.store,
+                        name,
+                        self.options.env,
+                    )
+                {
+                    self.globals.insert(name.clone(), gty);
+                    if let Some(inst) = opt_inst {
+                        self.builtins.ctor_instances.insert(name.clone(), inst);
+                    }
+                    gty
+                } else {
+                    TypeStore::UNKNOWN
+                }
+            }
         };
         let mut prefix = AccessPath {
             root: path.root.clone(),

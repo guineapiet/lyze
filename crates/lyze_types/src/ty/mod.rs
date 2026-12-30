@@ -6,6 +6,7 @@ mod nominal;
 mod store;
 mod subst;
 
+pub(crate) use export::export_ty_nominal_ref;
 pub use export::{
     ExportArena, ExportedCallableTy, ExportedFnSig, ExportedNominalDef, ExportedObjectTy,
     ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
