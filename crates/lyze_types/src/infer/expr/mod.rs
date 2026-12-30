@@ -555,7 +555,12 @@ impl<'a> InferCtx<'a> {
                     } else {
                         let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, key));
                         let t = self.infer_expr(*value, env, prop_ctx);
+                        let has_explicit_cast = self
+                            .expr_jsdoc
+                            .get(value)
+                            .is_some_and(|j| j.type_ann.is_some());
                         let keep_lit = preserve_literals
+                            || has_explicit_cast
                             || contextual.is_some_and(|c| self.prop_expects_literal(c, key))
                             || prop_ctx.is_some_and(|c| self.has_literal_type(c));
                         let widened = if keep_lit {
@@ -573,7 +578,15 @@ impl<'a> InferCtx<'a> {
                 &ObjectProp::Computed { key, value } => {
                     let key_ty = self.infer_expr(key, env, None);
                     let val_ty = self.infer_expr(value, env, None);
-                    let widened = self.store.widen_union_literals(val_ty);
+                    let has_explicit_cast = self
+                        .expr_jsdoc
+                        .get(&value)
+                        .is_some_and(|j| j.type_ann.is_some());
+                    let widened = if has_explicit_cast {
+                        val_ty
+                    } else {
+                        self.store.widen_union_literals(val_ty)
+                    };
                     if let Ty::StringLiteral(name) = self.store.get(key_ty).clone() {
                         map.insert(name, widened);
                     } else {
@@ -642,7 +655,12 @@ impl<'a> InferCtx<'a> {
                     });
                 }
             }
-            let partial_obj = self.store.object_full(seed_props, index_sig, None);
+            let partial_obj = self.store.object_full(seed_props.clone(), index_sig, None);
+            let open_partial_obj = if !self.options.strict {
+                Some(self.store.open_object(seed_props, index_sig, None))
+            } else {
+                None
+            };
             let prev_self = self_binding
                 .map(|b| (b, env.get_binding(b), self.base_binding_types[b.0 as usize]));
             if let Some(b) = self_binding {
@@ -653,11 +671,18 @@ impl<'a> InferCtx<'a> {
                     &self.hir.exprs[value.0 as usize],
                     Expr::Function(f) if f.is_arrow
                 );
+                let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, &key));
+                let method_this = if prop_ctx.is_none()
+                    && let Some(open_obj) = open_partial_obj
+                {
+                    open_obj
+                } else {
+                    partial_obj
+                };
                 if !is_arrow {
-                    self.this_stack.push(partial_obj);
+                    self.this_stack.push(method_this);
                 }
                 let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
-                    let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, &key));
                     let ctx_sig = prop_ctx.and_then(|cid| match self.store.get(cid) {
                         Ty::Callable(c) => c.call_sigs.first().cloned(),
                         _ => None,

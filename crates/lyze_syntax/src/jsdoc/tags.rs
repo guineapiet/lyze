@@ -94,10 +94,13 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     }
 
     for line in &logical_lines {
-        let trimmed = line.trim();
-        if let Some(tag_rest) = trimmed.strip_prefix('@') {
+        let mut cur = line.trim();
+        let mut handled_tag = false;
+        while let Some(tag_rest) = cur.strip_prefix('@') {
+            handled_tag = true;
             seen_tag = true;
             let (tag, after_tag) = split_tag(tag_rest);
+            let mut next_cur: Option<&str> = None;
             match tag {
                 "type" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
@@ -220,12 +223,24 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                 }
                 "readonly" => {
                     info.readonly = true;
+                    let rem = after_tag.trim_start();
+                    if rem.starts_with('@') {
+                        next_cur = Some(rem);
+                    }
                 }
                 "private" => {
                     info.is_private = true;
+                    let rem = after_tag.trim_start();
+                    if rem.starts_with('@') {
+                        next_cur = Some(rem);
+                    }
                 }
                 "abstract" => {
                     info.is_abstract = true;
+                    let rem = after_tag.trim_start();
+                    if rem.starts_with('@') {
+                        next_cur = Some(rem);
+                    }
                 }
                 "enum" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
@@ -236,8 +251,14 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                 }
                 _ => {}
             }
-        } else if !seen_tag && !trimmed.is_empty() {
-            summary_lines.push(trimmed);
+            if let Some(rem) = next_cur {
+                cur = rem;
+            } else {
+                break;
+            }
+        }
+        if !handled_tag && !seen_tag && !cur.is_empty() {
+            summary_lines.push(cur);
         }
     }
 

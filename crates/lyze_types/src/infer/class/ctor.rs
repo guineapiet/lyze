@@ -292,6 +292,7 @@ impl<'a> InferCtx<'a> {
                     readonly: e_jsdoc.is_some_and(|j| j.readonly),
                     visibility: prop_visibility(&prop, e_jsdoc),
                 };
+                let has_ann = ann_ty.is_some();
                 let replaced_uninit = uninit_declared_fields.remove(&prop);
                 if replaced_uninit && !self.store.is_nullable(widened) {
                     placeholder_null_fields.remove(&prop);
@@ -299,7 +300,12 @@ impl<'a> InferCtx<'a> {
                 instance_props
                     .entry(prop)
                     .and_modify(|existing| {
-                        if replaced_uninit {
+                        if has_ann {
+                            existing.ty = new_entry.ty;
+                            existing.optional = false;
+                            existing.readonly = new_entry.readonly;
+                            existing.visibility = new_entry.visibility;
+                        } else if replaced_uninit {
                             existing.ty = new_entry.ty;
                             existing.optional = false;
                             existing.readonly = existing.readonly || new_entry.readonly;
