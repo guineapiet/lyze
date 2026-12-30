@@ -433,20 +433,17 @@ fn build_type_anatomy(store: &TypeStore, ty_id: TypeId) -> TypeAnatomy {
             if let Some(nom) = obj.nominal {
                 nominal_chain = collect_nominal_chain(store, nom);
             }
-            if let Some(sig) = obj.call_sig.as_deref().or(obj.ctor_sig.as_deref()) {
-                callable = Some(build_callable_anatomy(store, sig));
-            }
             "Object"
         }
-        Ty::Function(sig) => {
-            callable = Some(build_callable_anatomy(store, sig));
-            "Function"
-        }
-        Ty::Overloaded(sigs) => {
-            if let Some(first) = sigs.first() {
-                callable = Some(build_callable_anatomy(store, first));
+        Ty::Callable(c) => {
+            open = Some(c.open);
+            if let Some(nom) = c.nominal {
+                nominal_chain = collect_nominal_chain(store, nom);
             }
-            "Overloaded"
+            if let Some(sig) = c.call_sigs.first().or_else(|| c.ctor_sigs.first()) {
+                callable = Some(build_callable_anatomy(store, sig));
+            }
+            "Callable"
         }
         Ty::Array(_) => "Array",
         Ty::Tuple(_) => "Tuple",
@@ -521,9 +518,7 @@ fn extract_summary_detail(unit: &InferredUnit, expr_id: ExprId, ty_id: TypeId) -
 
 fn format_summary_for_type(store: &TypeStore, ty_id: TypeId) -> Option<String> {
     let sig = match store.get(ty_id) {
-        Ty::Function(sig) => sig,
-        Ty::Object(obj) => obj.call_sig.as_deref().or(obj.ctor_sig.as_deref())?,
-        Ty::Overloaded(sigs) => sigs.first()?,
+        Ty::Callable(c) => c.call_sigs.first().or_else(|| c.ctor_sigs.first())?,
         _ => return None,
     };
     let summary = sig.summary.as_ref()?;

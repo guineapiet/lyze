@@ -21,23 +21,14 @@ fn attach_effects(store: &mut TypeStore, ty: TypeId, throws: &[&str], rejects: &
         return ty;
     }
     match store.get(ty).clone() {
-        Ty::Function(mut sig) => {
-            merge_sig_effects(&mut sig, &resolved_throws, &resolved_rejects);
-            store.intern(Ty::Function(sig))
-        }
-        Ty::Overloaded(mut sigs) => {
-            for sig in &mut sigs {
+        Ty::Callable(mut c) => {
+            for sig in &mut c.call_sigs {
                 merge_sig_effects(sig, &resolved_throws, &resolved_rejects);
             }
-            store.intern(Ty::Overloaded(sigs))
-        }
-        Ty::Object(obj) => {
-            if let Some(mut ctor) = obj.ctor_sig {
-                merge_sig_effects(&mut ctor, &resolved_throws, &resolved_rejects);
-                store.object_with_ctor(obj.properties, obj.index_signature, obj.nominal, Some(ctor))
-            } else {
-                ty
+            for sig in &mut c.ctor_sigs {
+                merge_sig_effects(sig, &resolved_throws, &resolved_rejects);
             }
+            store.callable(c)
         }
         _ => ty,
     }
@@ -55,7 +46,7 @@ fn merge_sig_effects(sig: &mut FnSig, throws: &[TypeId], rejects: &[TypeId]) {
 fn resolve_err_types(store: &TypeStore, names: &[&str]) -> Vec<TypeId> {
     let mut out = Vec::with_capacity(names.len());
     for &name in names {
-        if let Some(nom) = store.nominal_by_name(name)
+        if let Some(nom) = store.stdlib_nominal_by_name(name)
             && let Some(inst) = store.nominal_instance_ty(nom)
         {
             out.push(inst);
@@ -161,17 +152,23 @@ pub(crate) fn apply_member_effects(
     if iface_name == "Intl"
         && !throws.is_empty()
         && let Ty::Object(obj) = store.get(ty).clone()
-        && obj.ctor_sig.is_none()
     {
         let resolved = resolve_err_types(store, throws);
-        let mut sig = FnSig::simple(Vec::new(), Some(TypeStore::UNKNOWN), TypeStore::UNKNOWN);
-        sig.throws = resolved;
-        return store.object_with_ctor(
-            obj.properties,
-            obj.index_signature,
-            obj.nominal,
-            Some(Box::new(sig)),
+        let mut sig = FnSig::simple(
+            Vec::new(),
+            Some(TypeStore::DYNAMIC_UNRESOLVED),
+            TypeStore::DYNAMIC_UNRESOLVED,
         );
+        sig.throws = resolved;
+        return store.callable(crate::ty::CallableTy {
+            call_sigs: Vec::new(),
+            ctor_sigs: vec![sig],
+            is_abstract_ctor: false,
+            static_props: obj.properties,
+            prototype_ty: None,
+            nominal: obj.nominal,
+            open: obj.open,
+        });
     }
     ty
 }

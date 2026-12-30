@@ -49,17 +49,18 @@ impl InstanceTypestate {
                 });
             }
         }
-        store.object_with_ctor_and_init(
+        store.object_with_init(
             props,
-            obj.index_signature,
+            obj.string_index,
+            obj.number_index,
             obj.nominal,
-            obj.ctor_sig,
             obj.init_fields,
+            obj.open,
         )
     }
 
     pub fn widen_to_lifecycle(&mut self, store: &TypeStore) {
-        let Some(nom) = store.nominal_by_name(&self.nominal_name) else {
+        let Some(nom) = store.stdlib_nominal_by_name(&self.nominal_name) else {
             self.fields.clear();
             return;
         };

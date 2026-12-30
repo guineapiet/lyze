@@ -1,13 +1,16 @@
 mod assign;
 mod export;
 mod format;
+mod import;
+mod nominal;
 mod store;
 mod subst;
 
 pub use export::{
-    ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty,
-    import_ty,
+    ExportArena, ExportedCallableTy, ExportedFnSig, ExportedNominalDef, ExportedObjectTy,
+    ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
 };
+pub use import::{import_nominal_arena, import_ty};
 pub use store::TypeStore;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
@@ -18,6 +21,18 @@ pub struct TypeId(pub u32);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NominalId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NominalOrigin {
+    Stdlib,
+    Module { file_hash: u64, def_idx: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NominalKey {
+    pub origin: NominalOrigin,
+    pub name: Box<str>,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DynamicReason {
@@ -101,11 +116,21 @@ pub struct PropTy {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ObjectTy {
     pub properties: Vec<PropTy>,
-    pub index_signature: Option<TypeId>,
+    pub string_index: Option<TypeId>,
+    pub number_index: Option<TypeId>,
     pub nominal: Option<NominalId>,
-    pub call_sig: Option<Box<FnSig>>,
-    pub ctor_sig: Option<Box<FnSig>>,
     pub init_fields: Vec<(Box<str>, TypeId)>,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallableTy {
+    pub call_sigs: Vec<FnSig>,
+    pub ctor_sigs: Vec<FnSig>,
+    pub is_abstract_ctor: bool,
+    pub static_props: Vec<PropTy>,
+    pub prototype_ty: Option<TypeId>,
+    pub nominal: Option<NominalId>,
     pub open: bool,
 }
 
@@ -133,8 +158,7 @@ pub enum Ty {
     RefinedSymbol(SymbolDomain),
     Union(Vec<TypeId>),
     Object(ObjectTy),
-    Function(FnSig),
-    Overloaded(Vec<FnSig>),
+    Callable(CallableTy),
     Array(TypeId),
     Tuple(Vec<TypeId>),
     Promise(TypeId),

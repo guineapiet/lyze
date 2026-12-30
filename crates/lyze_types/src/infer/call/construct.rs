@@ -2,7 +2,7 @@ use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::heap::{HeapFact, InstanceTypestate};
 use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
-use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore, import_ty};
+use crate::ty::{FnSig, Ty, TypeId, TypeStore, import_ty};
 
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
@@ -37,12 +37,20 @@ impl<'a> InferCtx<'a> {
                 ));
                 return inst;
             }
-            if let Some(b) = resolved
-                && let Some(&nom) = self.fn_prototypes.get(&b)
-                && let Some(inst) = self.store.nominal_instance_ty(nom)
+            if resolved.is_none()
+                && &*name == "Proxy"
+                && let Some(&target_expr) = args.first()
             {
-                let _ = self.infer_expr(callee, env, None);
-                return inst;
+                let target_ty = self.expr_types[target_expr.0 as usize];
+                if let Ty::Callable(mut c) = self.store.get(target_ty).clone() {
+                    c.open = true;
+                    return self.store.callable(c);
+                }
+                if let Ty::Object(mut o) = self.store.get(target_ty).clone() {
+                    o.open = true;
+                    return self.store.intern(Ty::Object(o));
+                }
+                return self.store.open_object(Vec::new(), None, None);
             }
             if resolved.is_none()
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
@@ -71,8 +79,7 @@ impl<'a> InferCtx<'a> {
                     .collect();
                 if let Some(&gty) = self.globals.get(&name) {
                     let ctor_sig = match self.store.get(gty) {
-                        Ty::Function(sig) => Some(sig.clone()),
-                        Ty::Object(obj) => obj.ctor_sig.as_deref().cloned(),
+                        Ty::Callable(c) => c.ctor_sigs.first().cloned(),
                         _ => None,
                     };
                     if let Some(sig) = ctor_sig {
@@ -101,8 +108,7 @@ impl<'a> InferCtx<'a> {
                     .map(|&a| self.expr_types[a.0 as usize])
                     .collect();
                 let ctor_sig = match self.store.get(gty) {
-                    Ty::Function(sig) => Some(sig.clone()),
-                    Ty::Object(obj) => obj.ctor_sig.as_deref().cloned(),
+                    Ty::Callable(c) => c.ctor_sigs.first().cloned(),
                     _ => None,
                 };
                 self.globals.insert(name.clone(), gty);
@@ -145,13 +151,15 @@ impl<'a> InferCtx<'a> {
     }
 
     fn check_ctor_call_kind(&mut self, expr_id: ExprId, ctor_ty: TypeId) {
-        let call_kind = match self.store.get(ctor_ty) {
-            Ty::Function(sig) => Some(sig.call_kind),
-            Ty::Object(obj) => obj.ctor_sig.as_deref().map(|s| s.call_kind),
-            _ => None,
-        };
-        match call_kind {
-            Some(FnCallKind::ClassCtor { is_abstract: true }) => {
+        if let Ty::Callable(c) = self.store.get(ctor_ty) {
+            if c.ctor_sigs.is_empty() {
+                self.emit(
+                    TypeDiagCode::NotConstructible,
+                    expr_id,
+                    "This function is not a constructor".to_string(),
+                    Some("Call it without `new`".to_string()),
+                );
+            } else if c.is_abstract_ctor {
                 self.emit(
                     TypeDiagCode::AbstractInstantiation,
                     expr_id,
@@ -159,16 +167,28 @@ impl<'a> InferCtx<'a> {
                     Some("Instantiate a concrete subclass instead".to_string()),
                 );
             }
-            Some(FnCallKind::NonConstructible) => {
-                self.emit(
-                    TypeDiagCode::NotConstructible,
-                    expr_id,
-                    "This function is not a constructor".to_string(),
-                    Some("Call it without `new`".to_string()),
-                );
-            }
-            _ => {}
         }
+    }
+
+    fn is_non_object_ctor_ret(&self, id: TypeId) -> bool {
+        matches!(
+            self.store.get(id),
+            Ty::Void
+                | Ty::Undefined
+                | Ty::Null
+                | Ty::Number
+                | Ty::String
+                | Ty::Boolean
+                | Ty::BigInt
+                | Ty::Symbol
+                | Ty::NumberLiteral(_)
+                | Ty::StringLiteral(_)
+                | Ty::BoolLiteral(_)
+                | Ty::RefinedNumber(_)
+                | Ty::RefinedString(_)
+                | Ty::RefinedBigInt(_)
+                | Ty::RefinedSymbol(_)
+        )
     }
 
     fn construct_from_ty(
@@ -185,15 +205,19 @@ impl<'a> InferCtx<'a> {
                     .collect();
                 self.store.union(results)
             }
-            Ty::Function(sig) => {
+            Ty::Callable(c) => {
                 self.check_ctor_call_kind(expr_id, callee_ty);
-                self.instantiate_sig_ret(&sig, arg_tys)
-            }
-            Ty::Object(obj) if obj.ctor_sig.is_some() => {
-                self.check_ctor_call_kind(expr_id, callee_ty);
-                match obj.ctor_sig.as_deref() {
-                    Some(sig) => self.instantiate_sig_ret(sig, arg_tys),
-                    None => TypeStore::UNKNOWN,
+                let Some(sig) = c.ctor_sigs.first() else {
+                    return c
+                        .prototype_ty
+                        .unwrap_or_else(|| self.store.open_object(Vec::new(), None, None));
+                };
+                let ret = self.instantiate_sig_ret(sig, arg_tys);
+                if self.is_non_object_ctor_ret(ret) {
+                    c.prototype_ty
+                        .unwrap_or_else(|| self.store.open_object(Vec::new(), None, None))
+                } else {
+                    ret
                 }
             }
             Ty::Unknown => TypeStore::UNKNOWN,
@@ -225,7 +249,7 @@ impl<'a> InferCtx<'a> {
             }
             RangeCheckResult::MayThrow(err_name) => {
                 if let Some((frame, _)) = self.throws_stack.last_mut()
-                    && let Some(nom) = self.store.nominal_by_name(err_name)
+                    && let Some(nom) = self.store.stdlib_nominal_by_name(err_name)
                     && let Some(inst) = self.store.nominal_instance_ty(nom)
                 {
                     frame.push(inst);
@@ -351,7 +375,7 @@ impl<'a> InferCtx<'a> {
             ThrowState::May(errs) => {
                 if let Some((frame, _)) = self.throws_stack.last_mut() {
                     for e in errs {
-                        if let Some(nom) = self.store.nominal_by_name(e.display_name())
+                        if let Some(nom) = self.store.stdlib_nominal_by_name(e.display_name())
                             && let Some(inst) = self.store.nominal_instance_ty(nom)
                         {
                             frame.push(inst);

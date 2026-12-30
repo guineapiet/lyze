@@ -15,9 +15,9 @@ pub(super) fn overlay_nominal_props(
     props: Vec<PropTy>,
 ) -> TypeId {
     let base = ensure_stdlib_nominal(store, name);
-    let nom = store.nominal_by_name(name);
-    let (mut existing, idx_sig) = match store.get(base).clone() {
-        Ty::Object(obj) => (obj.properties, obj.index_signature),
+    let nom = store.stdlib_nominal_by_name(name);
+    let (mut existing, string_index) = match store.get(base).clone() {
+        Ty::Object(obj) => (obj.properties, obj.string_index),
         _ => (Vec::new(), None),
     };
     for p in props {
@@ -27,7 +27,7 @@ pub(super) fn overlay_nominal_props(
             existing.push(p);
         }
     }
-    let ty = store.object_full(existing, idx_sig, nom);
+    let ty = store.object_full(existing, string_index, nom);
     if let Some(nom) = nom {
         store.set_nominal_instance_ty(nom, ty);
     }
@@ -46,7 +46,7 @@ pub(crate) fn abort_signal_with_reason(store: &mut TypeStore, reason: TypeId) ->
     } else {
         props.push(prop("reason", reason_ty));
     }
-    store.object_full(props, obj.index_signature, obj.nominal)
+    store.object_full(props, obj.string_index, obj.nominal)
 }
 
 pub(super) fn make_error_hierarchy(
@@ -67,7 +67,7 @@ pub(super) fn make_error_hierarchy(
         s.set_nominal_instance_ty(nom, ty);
         ty
     };
-    let nom_error = store.new_nominal("Error", None);
+    let nom_error = store.new_stdlib_nominal("Error", None);
     let error_ty = make_err(store, nom_error, str_, false);
     let err_ctor = fn_ctor_obj(
         store,
@@ -87,7 +87,7 @@ pub(super) fn make_error_hierarchy(
         "EvalError",
         "AggregateError",
     ] {
-        let nom = store.new_nominal(name, Some(nom_error));
+        let nom = store.new_stdlib_nominal(name, Some(nom_error));
         let lit = store.string_lit(name);
         let ty = make_err(store, nom, lit, false);
         let ctor = fn_ctor_obj(
@@ -101,7 +101,7 @@ pub(super) fn make_error_hierarchy(
         add_ctor(globals, ctor_instances, name, ctor, ty);
         out.insert(name, ty);
     }
-    let nom_dom = store.new_nominal("DOMException", Some(nom_error));
+    let nom_dom = store.new_stdlib_nominal("DOMException", Some(nom_error));
     let dom_ty = make_err(store, nom_dom, str_, true);
     let dom_ctor = fn_ctor_obj(
         store,
@@ -125,7 +125,7 @@ pub(super) fn make_error_hierarchy(
         "NotFoundError",
         "NotSupportedError",
     ] {
-        let nom = store.new_nominal(name, Some(nom_dom));
+        let nom = store.new_stdlib_nominal(name, Some(nom_dom));
         let lit = store.string_lit(name);
         let ty = make_err(store, nom, lit, true);
         out.insert(name, ty);
@@ -173,7 +173,7 @@ fn build_add_event_listener(store: &mut TypeStore) -> TypeId {
         None,
         void,
     ));
-    store.intern(Ty::Overloaded(sigs))
+    store.overloaded(sigs)
 }
 
 pub(super) struct DomOverlay {
@@ -232,7 +232,7 @@ pub(super) fn build_dom_overlay(
     );
     let style_ty = {
         let base = ensure_stdlib_nominal(store, "CSSStyleDeclaration");
-        let nom = store.nominal_by_name("CSSStyleDeclaration");
+        let nom = store.stdlib_nominal_by_name("CSSStyleDeclaration");
         let ty = store.object_full(Vec::new(), Some(str_), nom);
         if let Some(nom) = nom {
             store.set_nominal_instance_ty(nom, ty);
@@ -271,8 +271,8 @@ pub(super) fn build_dom_overlay(
         None,
         html_element_ty,
     ));
-    let qs_ty = store.intern(Ty::Overloaded(qs_sigs));
-    let ce_ty = store.intern(Ty::Overloaded(ce_sigs));
+    let qs_ty = store.overloaded(qs_sigs);
+    let ce_ty = store.overloaded(ce_sigs);
     let qsa_ty = fn_ty(store, vec![param("selector", str_)], elem_arr);
     let gebi_ty = fn_ty(store, vec![param("id", str_)], html_elem_or_null);
     let document_ty = overlay_nominal_props(

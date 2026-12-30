@@ -287,6 +287,7 @@ fn wave_b_cross_module_init_fields_roundtrip() {
     let res_b = infer_unit(
         &hir_b,
         &InferOptions {
+            imported_nominals: res_a.exported_nominals.clone(),
             imported_types: vec![(binding_id, session_exp)],
             ..InferOptions::default()
         },

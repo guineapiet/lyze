@@ -93,9 +93,11 @@ fn curated_builtins_do_not_shadow_stdlib_static_or_instance_members() {
 fn dom_exception_nominal_hierarchy() {
     let mut store = TypeStore::new();
     let _ = builtins::builtin_globals(&mut store, EnvKind::Browser);
-    let err = store.nominal_by_name("Error").expect("Error nominal");
+    let err = store
+        .stdlib_nominal_by_name("Error")
+        .expect("Error nominal");
     let dom = store
-        .nominal_by_name("DOMException")
+        .stdlib_nominal_by_name("DOMException")
         .expect("DOMException nominal");
     for name in [
         "AbortError",
@@ -104,7 +106,7 @@ fn dom_exception_nominal_hierarchy() {
         "DataCloneError",
         "QuotaExceededError",
     ] {
-        let sub = store.nominal_by_name(name).expect(name);
+        let sub = store.stdlib_nominal_by_name(name).expect(name);
         assert!(
             store.is_nominal_subtype(sub, dom),
             "{name} must be subtype of DOMException"
@@ -195,9 +197,10 @@ fn promise_rejections_and_builtin_sync_throws() {
         .position(|b| &*b.name == "getData")
         .unwrap();
     let get_data_ty = res_async.binding_types[get_data_idx];
-    let Ty::Function(sig) = res_async.store.get(get_data_ty) else {
+    let Ty::Callable(c) = res_async.store.get(get_data_ty) else {
         panic!("expected function type for getData");
     };
+    let sig = &c.call_sigs[0];
     assert!(sig.throws.is_empty(), "async fn must not have sync throws");
     let mut rej_names: Vec<String> = sig
         .rejects

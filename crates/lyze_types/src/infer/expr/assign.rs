@@ -89,7 +89,7 @@ impl<'a> InferCtx<'a> {
             && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
             && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
         {
-            let nom = self.ensure_fn_prototype_nominal(fn_b);
+            let nom = self.ensure_fn_prototype_nominal(fn_b, env);
             let inst_ty = self
                 .store
                 .nominal_instance_ty(nom)
@@ -100,6 +100,7 @@ impl<'a> InferCtx<'a> {
             self.record_expr(value, m_ty);
             let updated = self.store.merge_object_prop(inst_ty, prop, m_ty);
             self.store.set_nominal_instance_ty(nom, updated);
+            self.set_fn_prototype_ty(fn_b, updated, env);
             return m_ty;
         }
 
@@ -271,13 +272,14 @@ impl<'a> InferCtx<'a> {
                     && let Expr::Ident { ref_id } = self.hir.exprs[fn_obj.0 as usize]
                     && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
                 {
-                    let nom = self.ensure_fn_prototype_nominal(fn_b);
+                    let nom = self.ensure_fn_prototype_nominal(fn_b, env);
                     let inst_ty = self
                         .store
                         .nominal_instance_ty(nom)
                         .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
                     let updated = self.store.merge_object_prop(inst_ty, &prop, widened);
                     self.store.set_nominal_instance_ty(nom, updated);
+                    self.set_fn_prototype_ty(fn_b, updated, env);
                     return val_ty;
                 }
                 if prop.as_ref() == "prototype"
@@ -285,7 +287,7 @@ impl<'a> InferCtx<'a> {
                     && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
                     && let Ty::Object(v_obj) = self.store.get(widened).clone()
                 {
-                    let nom = self.ensure_fn_prototype_nominal(fn_b);
+                    let nom = self.ensure_fn_prototype_nominal(fn_b, env);
                     let mut inst_ty = self
                         .store
                         .nominal_instance_ty(nom)
@@ -294,6 +296,7 @@ impl<'a> InferCtx<'a> {
                         inst_ty = self.store.merge_object_prop(inst_ty, &p.name, p.ty);
                     }
                     self.store.set_nominal_instance_ty(nom, inst_ty);
+                    self.set_fn_prototype_ty(fn_b, inst_ty, env);
                     return val_ty;
                 }
                 if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
@@ -319,23 +322,24 @@ impl<'a> InferCtx<'a> {
                                 self.assign_binding_both(env, b, merged);
                             }
                         }
-                        Ty::Function(sig) => {
-                            let props = vec![PropTy {
-                                name: prop.clone(),
-                                ty: widened,
-                                optional: false,
-                                readonly: false,
-                                visibility: PropVisibility::Public,
-                            }];
-                            let open_obj_fn = self.store.object_with_call_and_ctor(
-                                props,
-                                None,
-                                None,
-                                Some(Box::new(sig.clone())),
-                                Some(Box::new(sig)),
-                                true,
-                            );
-                            self.define_binding_both(env, b, open_obj_fn);
+                        Ty::Callable(mut c) => {
+                            if let Some(existing) =
+                                c.static_props.iter_mut().find(|p| p.name == prop)
+                            {
+                                existing.ty = self.store.union([existing.ty, widened]);
+                                existing.optional = false;
+                            } else {
+                                c.static_props.push(PropTy {
+                                    name: prop.clone(),
+                                    ty: widened,
+                                    optional: false,
+                                    readonly: false,
+                                    visibility: PropVisibility::Public,
+                                });
+                            }
+                            c.open = true;
+                            let updated = self.store.callable(c);
+                            self.define_binding_both(env, b, updated);
                         }
                         _ => {}
                     }

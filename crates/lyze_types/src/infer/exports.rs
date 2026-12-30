@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use lyze_hir::{AssignTarget, BindingId, Expr, HirUnit, Pattern, Stmt};
 
 use crate::ty::{
-    ExportedObjectTy, ExportedPropTy, ExportedTy, PropVisibility, Ty, TypeId, TypeStore, export_ty,
+    ExportArena, ExportedObjectTy, ExportedPropTy, ExportedTy, PropVisibility, Ty, TypeId,
+    TypeStore, export_ty_with_arena,
 };
 
 use super::FlowEnv;
@@ -60,31 +61,32 @@ fn collect_pattern_exports(
     pattern: &Pattern,
     env: &FlowEnv,
     store: &TypeStore,
+    arena: &mut ExportArena,
     out: &mut BTreeMap<Box<str>, ExportedTy>,
 ) {
     match pattern {
         Pattern::Ident(binding_id) => {
             if let Some(binding) = hir.bindings.get(binding_id.0 as usize) {
                 let ty = env.get_binding(*binding_id);
-                out.insert(binding.name.clone(), export_ty(store, ty));
+                out.insert(binding.name.clone(), export_ty_with_arena(store, ty, arena));
             }
         }
         Pattern::Object { props, rest } => {
             for (_, sub, _) in props {
-                collect_pattern_exports(hir, sub, env, store, out);
+                collect_pattern_exports(hir, sub, env, store, arena, out);
             }
             if let Some(rest_pat) = rest {
-                collect_pattern_exports(hir, rest_pat, env, store, out);
+                collect_pattern_exports(hir, rest_pat, env, store, arena, out);
             }
         }
         Pattern::Array { elements, rest } => {
             for (sub_opt, _) in elements {
                 if let Some(sub) = sub_opt {
-                    collect_pattern_exports(hir, sub, env, store, out);
+                    collect_pattern_exports(hir, sub, env, store, arena, out);
                 }
             }
             if let Some(rest_pat) = rest {
-                collect_pattern_exports(hir, rest_pat, env, store, out);
+                collect_pattern_exports(hir, rest_pat, env, store, arena, out);
             }
         }
         Pattern::Other => {}
@@ -106,6 +108,7 @@ pub(super) fn collect_unit_exports(
     store: &TypeStore,
     default_export_ty: Option<TypeId>,
     cjs: &CjsExports,
+    arena: &mut ExportArena,
 ) -> Vec<(Box<str>, ExportedTy)> {
     let mut map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
     for &stmt_id in &hir.root_stmts {
@@ -124,6 +127,7 @@ pub(super) fn collect_unit_exports(
                                     &declarator.pattern,
                                     env,
                                     store,
+                                    arena,
                                     &mut map,
                                 );
                             }
@@ -134,7 +138,7 @@ pub(super) fn collect_unit_exports(
                             {
                                 map.insert(
                                     binding.name.clone(),
-                                    export_ty(store, env.get_binding(b)),
+                                    export_ty_with_arena(store, env.get_binding(b), arena),
                                 );
                             }
                         }
@@ -144,7 +148,7 @@ pub(super) fn collect_unit_exports(
                             {
                                 map.insert(
                                     binding.name.clone(),
-                                    export_ty(store, env.get_binding(b)),
+                                    export_ty_with_arena(store, env.get_binding(b), arena),
                                 );
                             }
                         }
@@ -153,7 +157,10 @@ pub(super) fn collect_unit_exports(
                 }
                 for (_, exported, binding_opt) in specifiers {
                     if let Some(b) = binding_opt {
-                        map.insert(exported.clone(), export_ty(store, env.get_binding(*b)));
+                        map.insert(
+                            exported.clone(),
+                            export_ty_with_arena(store, env.get_binding(*b), arena),
+                        );
                     }
                 }
             }
@@ -162,8 +169,8 @@ pub(super) fn collect_unit_exports(
                     let ty = expr_types
                         .get(e.0 as usize)
                         .copied()
-                        .unwrap_or(TypeStore::UNKNOWN);
-                    map.insert("default".into(), export_ty(store, ty));
+                        .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED);
+                    map.insert("default".into(), export_ty_with_arena(store, ty, arena));
                 } else if let Some(d) = decl {
                     match &hir.stmts[d.0 as usize] {
                         Stmt::FunctionDecl(func) => {
@@ -171,16 +178,16 @@ pub(super) fn collect_unit_exports(
                                 .name
                                 .map(|b| env.get_binding(b))
                                 .or(default_export_ty)
-                                .unwrap_or(TypeStore::UNKNOWN);
-                            map.insert("default".into(), export_ty(store, ty));
+                                .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED);
+                            map.insert("default".into(), export_ty_with_arena(store, ty, arena));
                         }
                         Stmt::ClassDecl(class) => {
                             let ty = class
                                 .name
                                 .map(|b| env.get_binding(b))
                                 .or(default_export_ty)
-                                .unwrap_or(TypeStore::UNKNOWN);
-                            map.insert("default".into(), export_ty(store, ty));
+                                .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED);
+                            map.insert("default".into(), export_ty_with_arena(store, ty, arena));
                         }
                         _ => {}
                     }
@@ -189,29 +196,25 @@ pub(super) fn collect_unit_exports(
             _ => {}
         }
     }
-    let resolve_named_ty = |name: &str, fallback_ty: TypeId| -> ExportedTy {
-        if let Some(&b) = cjs.named_bindings.get(name) {
-            export_ty(store, env.get_binding(b))
-        } else {
-            export_ty(store, fallback_ty)
-        }
-    };
     if let Some(def_b) = cjs.default_binding {
         if !map.contains_key("default") {
-            map.insert("default".into(), export_ty(store, env.get_binding(def_b)));
+            map.insert(
+                "default".into(),
+                export_ty_with_arena(store, env.get_binding(def_b), arena),
+            );
         }
         if let Ty::Object(obj) = store.get(env.get_binding(def_b)).clone() {
             for prop in obj.properties {
                 map.entry(prop.name)
-                    .or_insert_with(|| export_ty(store, prop.ty));
+                    .or_insert_with(|| export_ty_with_arena(store, prop.ty, arena));
             }
         }
     } else if let Some(cjs_def) = cjs.default_ty {
-        let mut def_exp = export_ty(store, cjs_def);
+        let mut def_exp = export_ty_with_arena(store, cjs_def, arena);
         if let ExportedTy::Object(ref mut obj) = def_exp {
             for prop in &mut obj.properties {
                 if let Some(&b) = cjs.named_bindings.get(prop.name.as_ref()) {
-                    prop.ty = export_ty(store, env.get_binding(b));
+                    prop.ty = export_ty_with_arena(store, env.get_binding(b), arena);
                 }
             }
         }
@@ -221,27 +224,45 @@ pub(super) fn collect_unit_exports(
         if let Ty::Object(obj) = store.get(cjs_def).clone() {
             for prop in obj.properties {
                 let name = prop.name;
-                map.entry(name.clone())
-                    .or_insert_with(|| resolve_named_ty(&name, prop.ty));
+                map.entry(name.clone()).or_insert_with(|| {
+                    if let Some(&b) = cjs.named_bindings.get(name.as_ref()) {
+                        export_ty_with_arena(store, env.get_binding(b), arena)
+                    } else {
+                        export_ty_with_arena(store, prop.ty, arena)
+                    }
+                });
             }
         }
     }
     for (name, &ty) in &cjs.named_tys {
-        map.entry(name.clone())
-            .or_insert_with(|| resolve_named_ty(name, ty));
+        map.entry(name.clone()).or_insert_with(|| {
+            if let Some(&b) = cjs.named_bindings.get(name.as_ref()) {
+                export_ty_with_arena(store, env.get_binding(b), arena)
+            } else {
+                export_ty_with_arena(store, ty, arena)
+            }
+        });
     }
     for (name, &b) in &cjs.named_bindings {
         map.entry(name.clone())
-            .or_insert_with(|| export_ty(store, env.get_binding(b)));
+            .or_insert_with(|| export_ty_with_arena(store, env.get_binding(b), arena));
     }
     if (!cjs.named_tys.is_empty() || !cjs.named_bindings.is_empty()) && !map.contains_key("default")
     {
         let mut prop_map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
         for (name, &ty) in &cjs.named_tys {
-            prop_map.insert(name.clone(), resolve_named_ty(name, ty));
+            let exp = if let Some(&b) = cjs.named_bindings.get(name.as_ref()) {
+                export_ty_with_arena(store, env.get_binding(b), arena)
+            } else {
+                export_ty_with_arena(store, ty, arena)
+            };
+            prop_map.insert(name.clone(), exp);
         }
         for (name, &b) in &cjs.named_bindings {
-            prop_map.insert(name.clone(), export_ty(store, env.get_binding(b)));
+            prop_map.insert(
+                name.clone(),
+                export_ty_with_arena(store, env.get_binding(b), arena),
+            );
         }
         let props: Vec<ExportedPropTy> = prop_map
             .into_iter()
@@ -257,11 +278,9 @@ pub(super) fn collect_unit_exports(
             "default".into(),
             ExportedTy::Object(ExportedObjectTy {
                 properties: props,
-                index_signature: None,
-                nominal_name: None,
-                parent_nominal: None,
-                call_sig: None,
-                ctor_sig: None,
+                string_index: None,
+                number_index: None,
+                nominal: None,
                 init_fields: Vec::new(),
                 open: false,
             }),

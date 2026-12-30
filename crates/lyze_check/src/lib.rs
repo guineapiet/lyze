@@ -157,6 +157,7 @@ fn check_file_impl(
 
             if !is_dts {
                 let host_ctx = host_context_for_file(db, file);
+                let mut imported_nominals = Vec::new();
                 let imported_types = resolve_unit_imports(
                     db,
                     file,
@@ -165,12 +166,16 @@ fn check_file_impl(
                     0,
                     host_ctx,
                     Some(&mut diagnostics),
+                    &mut imported_nominals,
                 );
-                let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
+                let cjs_requires =
+                    resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
                 let infer_opts = InferOptions {
                     strict: options.strict,
                     env: env_kind,
+                    file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),
+                    imported_nominals,
                     imported_types,
                     cjs_requires,
                     html_dom: None,
@@ -215,6 +220,15 @@ fn check_file_impl(
     (diagnostics, stats)
 }
 
+pub(crate) fn path_file_hash(db: &dyn Db, file: SourceFile) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in file.path(db).to_string_lossy().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<InferredUnit> {
     infer_file_units_impl(db, file, options, false)
 }
@@ -251,15 +265,27 @@ fn infer_file_units_impl(
             let source_map = unit_source_map(db, unit);
             let env_kind = standalone_env_kind(db, file, kind);
             let host_ctx = host_context_for_file(db, file);
-            let imported_types =
-                resolve_unit_imports(db, file, &hir, Some(&source_map), 0, host_ctx, None);
-            let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
+            let mut imported_nominals = Vec::new();
+            let imported_types = resolve_unit_imports(
+                db,
+                file,
+                &hir,
+                Some(&source_map),
+                0,
+                host_ctx,
+                None,
+                &mut imported_nominals,
+            );
+            let cjs_requires =
+                resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
                     strict: options.strict,
                     env: env_kind,
+                    file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),
+                    imported_nominals,
                     imported_types,
                     cjs_requires,
                     html_dom: None,

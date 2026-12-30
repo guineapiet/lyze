@@ -172,10 +172,16 @@ impl<'a> SummaryCompiler<'a> {
             .collect();
         for &tid in jsdoc_throws {
             let exp = export_ty(self.store, tid);
-            if let ExportedTy::Object(obj) = exp
-                && let Some(nom) = obj.nominal_name
-            {
-                declared_throws.push(nom);
+            match exp {
+                ExportedTy::Object(obj) => {
+                    if let Some(key) = obj.nominal {
+                        declared_throws.push(key.name);
+                    }
+                }
+                ExportedTy::Nominal(key) => {
+                    declared_throws.push(key.name);
+                }
+                _ => {}
             }
         }
         declared_throws.sort();

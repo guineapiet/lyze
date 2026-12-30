@@ -2,17 +2,20 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
-use lyze_hir::{
-    BindingId, BindingKind, Expr, HirSourceMap, HirUnit, ScriptKind, Stmt, TextSpan,
-    html_structure, unit_hir,
-};
-use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
+use lyze_hir::{BindingId, BindingKind, Expr, HirSourceMap, HirUnit, Stmt, TextSpan, unit_hir};
+use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{
-    DynamicReason, EnvKind, ExportedObjectTy, ExportedPropTy, ExportedTy, InferOptions,
-    infer_dts_exports, infer_unit,
+    DynamicReason, EnvKind, ExportedNominalDef, ExportedObjectTy, ExportedPropTy, ExportedTy,
+    InferOptions, infer_dts_exports, infer_unit,
 };
 
-use crate::{Diagnostic, Severity, standalone_env_kind};
+use crate::{Diagnostic, Severity, path_file_hash, standalone_env_kind};
+
+#[path = "modules_host.rs"]
+mod modules_host;
+
+use modules_host::collect_module_specifiers;
+pub use modules_host::host_context_for_file;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HostContextKind {
@@ -28,6 +31,7 @@ pub struct HostContext<'db> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ModuleSummary {
     pub exports: Vec<(Box<str>, ExportedTy)>,
+    pub nominals: Vec<ExportedNominalDef>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -48,11 +52,9 @@ fn build_namespace_export(exports: &[(Box<str>, ExportedTy)]) -> ExportedTy {
         .collect();
     ExportedTy::Object(ExportedObjectTy {
         properties,
-        index_signature: None,
-        nominal_name: None,
-        parent_nominal: None,
-        call_sig: None,
-        ctor_sig: None,
+        string_index: None,
+        number_index: None,
+        nominal: None,
         init_fields: Vec::new(),
         open: false,
     })
@@ -181,6 +183,14 @@ fn file_depends_on_html_host(db: &dyn Db, file: SourceFile) -> bool {
     false
 }
 
+fn merge_nominals(dst: &mut Vec<ExportedNominalDef>, src: &[ExportedNominalDef]) {
+    for def in src {
+        if !dst.iter().any(|existing| existing.key == def.key) {
+            dst.push(def.clone());
+        }
+    }
+}
+
 #[salsa::tracked(
     cycle_fn = module_summary_cycle_fn,
     cycle_initial = module_summary_cycle_initial
@@ -201,12 +211,25 @@ pub fn module_summary<'db>(
     if file.kind(db) == FileKind::Dts {
         let mut exports = infer_dts_exports(&hir);
         exports.sort_by(|a, b| a.0.cmp(&b.0));
-        return Arc::new(ModuleSummary { exports });
+        return Arc::new(ModuleSummary {
+            exports,
+            nominals: Vec::new(),
+        });
     }
     let html_host = html_host_of(db, host_ctx);
 
-    let imported_types = resolve_unit_imports(db, file, &hir, None, 0, host_ctx, None);
-    let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
+    let mut imported_nominals = Vec::new();
+    let imported_types = resolve_unit_imports(
+        db,
+        file,
+        &hir,
+        None,
+        0,
+        host_ctx,
+        None,
+        &mut imported_nominals,
+    );
+    let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
 
     let env = match html_host {
         Some(_) => EnvKind::Browser,
@@ -218,13 +241,18 @@ pub fn module_summary<'db>(
         &InferOptions {
             strict: false,
             env,
+            file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
+            imported_nominals: imported_nominals.clone(),
             imported_types,
             cjs_requires,
             html_dom: None,
             trace_flow: false,
         },
     );
+
+    let mut nominals = imported_nominals;
+    merge_nominals(&mut nominals, &inference.exported_nominals);
 
     let mut exports: BTreeMap<Box<str>, ExportedTy> = inference.exports.into_iter().collect();
 
@@ -238,6 +266,7 @@ pub fn module_summary<'db>(
                 ResolutionResult::LocalFile(path) => {
                     if let Some(target) = target_file_preferring_dts(db, &path) {
                         let target_summary = module_summary(db, target, host_ctx);
+                        merge_nominals(&mut nominals, &target_summary.nominals);
                         for (local, exported, _) in specifiers {
                             let ty = lookup_export(&target_summary.exports, local)
                                 .cloned()
@@ -272,6 +301,7 @@ pub fn module_summary<'db>(
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
+                            merge_nominals(&mut nominals, &target_summary.nominals);
                             if let Some(ns_name) = exported {
                                 exports.insert(
                                     ns_name.clone(),
@@ -307,6 +337,7 @@ pub fn module_summary<'db>(
 
     Arc::new(ModuleSummary {
         exports: exports.into_iter().collect(),
+        nominals,
     })
 }
 
@@ -319,7 +350,9 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
         &InferOptions {
             strict: false,
             env: EnvKind::Browser,
+            file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
+            imported_nominals: Vec::new(),
             imported_types: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
@@ -361,6 +394,7 @@ pub(crate) fn resolve_unit_requires<'db>(
     from_file: SourceFile,
     hir: &HirUnit,
     host_ctx: HostContext<'db>,
+    imported_nominals: &mut Vec<ExportedNominalDef>,
 ) -> Vec<(Box<str>, ExportedTy)> {
     let mut seen: HashSet<Box<str>> = HashSet::new();
     let mut requires = Vec::new();
@@ -380,6 +414,7 @@ pub(crate) fn resolve_unit_requires<'db>(
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
+                            merge_nominals(imported_nominals, &target_summary.nominals);
                             let ty = lookup_export(&target_summary.exports, "default")
                                 .cloned()
                                 .or_else(|| {
@@ -420,6 +455,7 @@ pub(crate) fn resolve_unit_requires<'db>(
     requires
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_unit_imports<'db>(
     db: &'db dyn Db,
     from_file: SourceFile,
@@ -428,6 +464,7 @@ pub(crate) fn resolve_unit_imports<'db>(
     base_offset: u32,
     host_ctx: HostContext<'db>,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
+    imported_nominals: &mut Vec<ExportedNominalDef>,
 ) -> Vec<(BindingId, ExportedTy)> {
     let html_host = html_host_of(db, host_ctx);
     let mut imported_types = Vec::new();
@@ -440,6 +477,7 @@ pub(crate) fn resolve_unit_imports<'db>(
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
                             let target_summary = module_summary(db, target, host_ctx);
+                            merge_nominals(imported_nominals, &target_summary.nominals);
                             let check_exports = if diagnostics.is_some() {
                                 let target_hir = unit_hir(db, JsUnit::Standalone(target));
                                 !target_hir.has_syntax_errors
@@ -584,105 +622,4 @@ pub(crate) fn resolve_unit_imports<'db>(
     }
 
     imported_types
-}
-
-pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
-    if file.kind(db) == FileKind::Html {
-        return HostContext::new(db, HostContextKind::HtmlHost(file));
-    }
-
-    let mut html_files: Vec<SourceFile> = db
-        .all_files()
-        .into_iter()
-        .filter(|&f| f.kind(db) == FileKind::Html)
-        .collect();
-    html_files.sort_by(|a, b| a.path(db).cmp(b.path(db)));
-
-    for html in html_files {
-        if html_loads_module(db, html, file) {
-            return HostContext::new(db, HostContextKind::HtmlHost(html));
-        }
-    }
-
-    HostContext::new(db, HostContextKind::Standalone)
-}
-
-fn html_loads_module(db: &dyn Db, html: SourceFile, target_file: SourceFile) -> bool {
-    let structure = html_structure(db, html);
-    let mut visited = HashSet::new();
-    let mut stack = Vec::new();
-
-    for script in &structure.scripts {
-        if script.in_template || script.kind != ScriptKind::Module {
-            continue;
-        }
-        if let Some(src) = &script.src {
-            if let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, html, src)
-                && let Some(mod_file) = db.file_for_path(&path)
-            {
-                if mod_file == target_file {
-                    return true;
-                }
-                if visited.insert(mod_file) {
-                    stack.push(mod_file);
-                }
-            }
-        } else if script.is_inline {
-            let unit = JsUnit::Embedded {
-                host: html,
-                script: lyze_db::ScriptId(script.index),
-            };
-            let hir = unit_hir(db, unit);
-            for specifier in collect_module_specifiers(&hir) {
-                if let ResolutionResult::LocalFile(path) =
-                    resolve_specifier(db, html, &specifier, ResolveMode::Esm, Some(html))
-                    && let Some(mod_file) = db.file_for_path(&path)
-                {
-                    if mod_file == target_file {
-                        return true;
-                    }
-                    if visited.insert(mod_file) {
-                        stack.push(mod_file);
-                    }
-                }
-            }
-        }
-    }
-
-    while let Some(current) = stack.pop() {
-        let hir = unit_hir(db, JsUnit::Standalone(current));
-        for specifier in collect_module_specifiers(&hir) {
-            if let ResolutionResult::LocalFile(path) =
-                resolve_specifier(db, current, &specifier, ResolveMode::Esm, Some(html))
-                && let Some(next) = db.file_for_path(&path)
-            {
-                if next == target_file {
-                    return true;
-                }
-                if visited.insert(next) {
-                    stack.push(next);
-                }
-            }
-        }
-    }
-
-    false
-}
-
-fn collect_module_specifiers(hir: &HirUnit) -> Vec<Box<str>> {
-    let mut specs = Vec::new();
-    for &stmt_id in &hir.root_stmts {
-        match &hir.stmts[stmt_id.0 as usize] {
-            Stmt::ImportDecl { source, .. }
-            | Stmt::ExportNamed {
-                source: Some(source),
-                ..
-            }
-            | Stmt::ExportAll { source, .. } => {
-                specs.push(source.clone());
-            }
-            _ => {}
-        }
-    }
-    specs
 }

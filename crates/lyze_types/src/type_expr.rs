@@ -178,7 +178,7 @@ pub(crate) fn eval_type_expr(
                     .into_iter()
                     .filter(|p| !names.iter().any(|n| n == &p.name))
                     .collect();
-                store.object_full(props, obj.index_signature, None)
+                store.object_full(props, obj.string_index, None)
             } else {
                 *unsupported_count = unsupported_count.saturating_add(1);
                 TypeStore::DYNAMIC_DTS
@@ -215,8 +215,8 @@ pub(crate) fn eval_type_expr(
                             props.push(p);
                         }
                     }
-                    if obj.index_signature.is_some() {
-                        index_sig = obj.index_signature;
+                    if obj.string_index.is_some() {
+                        index_sig = obj.string_index;
                     }
                 } else {
                     all_objects = false;
@@ -249,35 +249,39 @@ pub(crate) fn eval_type_expr(
             index_sig,
             ctor_sig,
         } => {
-            let evaluated = props
+            let evaluated: Vec<PropTy> = props
                 .iter()
                 .map(|p| eval_prop(store, p, typedefs, builtins, depth + 1, unsupported_count))
                 .collect();
             let idx = index_sig.as_deref().map(|i| {
                 eval_type_expr(store, i, typedefs, builtins, depth + 1, unsupported_count)
             });
-            let ctor = ctor_sig.as_deref().map(|s| {
-                Box::new(eval_fn_sig(
-                    store,
-                    s,
-                    typedefs,
-                    builtins,
-                    depth + 1,
-                    unsupported_count,
-                ))
-            });
-            store.object_with_ctor(evaluated, idx, None, ctor)
+            if let Some(s) = ctor_sig.as_deref() {
+                let ctor = eval_fn_sig(store, s, typedefs, builtins, depth + 1, unsupported_count);
+                let proto = idx.map(|i| store.object_full(Vec::new(), Some(i), None));
+                store.callable(crate::ty::CallableTy {
+                    call_sigs: Vec::new(),
+                    ctor_sigs: vec![ctor],
+                    is_abstract_ctor: false,
+                    static_props: evaluated,
+                    prototype_ty: proto,
+                    nominal: None,
+                    open: false,
+                })
+            } else {
+                store.object_full(evaluated, idx, None)
+            }
         }
         TypeExpr::Function(sig) => {
             let fn_sig = eval_fn_sig(store, sig, typedefs, builtins, depth + 1, unsupported_count);
-            store.intern(Ty::Function(fn_sig))
+            store.function(fn_sig)
         }
         TypeExpr::Overloaded(sigs) => {
             let fn_sigs = sigs
                 .iter()
                 .map(|s| eval_fn_sig(store, s, typedefs, builtins, depth + 1, unsupported_count))
                 .collect();
-            store.intern(Ty::Overloaded(fn_sigs))
+            store.overloaded(fn_sigs)
         }
         TypeExpr::KeyOf(inner) => {
             let t = eval_type_expr(
@@ -311,11 +315,7 @@ pub(crate) fn eval_type_expr(
         }
         TypeExpr::Named { name, args: _ } => {
             if &**name == "Function" {
-                return store.intern(Ty::Function(FnSig::simple(
-                    vec![],
-                    Some(TypeStore::ANY),
-                    TypeStore::ANY,
-                )));
+                return store.function(FnSig::simple(vec![], Some(TypeStore::ANY), TypeStore::ANY));
             }
             if let Some(def) = typedefs.get(name) {
                 return eval_type_expr(
@@ -327,7 +327,7 @@ pub(crate) fn eval_type_expr(
                     unsupported_count,
                 );
             }
-            if let Some(nom) = store.nominal_by_name(name)
+            if let Some(nom) = store.stdlib_nominal_by_name(name)
                 && let Some(inst) = store.nominal_instance_ty(nom)
             {
                 return inst;
@@ -415,7 +415,7 @@ fn eval_keyof(store: &mut TypeStore, target: TypeId) -> TypeId {
     match store.get(target).clone() {
         Ty::Object(obj) => {
             if obj.properties.is_empty() {
-                return if obj.index_signature.is_some() {
+                return if obj.string_index.is_some() {
                     TypeStore::STRING
                 } else {
                     TypeStore::NEVER
@@ -444,7 +444,7 @@ fn eval_indexed_access(
         (Ty::Object(obj), Ty::StringLiteral(key)) => {
             if let Some(prop) = obj.properties.iter().find(|p| p.name == key) {
                 prop.ty
-            } else if let Some(idx) = obj.index_signature {
+            } else if let Some(idx) = obj.string_index {
                 idx
             } else {
                 *unsupported_count = unsupported_count.saturating_add(1);
@@ -459,7 +459,7 @@ fn eval_indexed_access(
             let _ = obj;
             store.union(results)
         }
-        (Ty::Object(obj), Ty::String) => obj.index_signature.unwrap_or_else(|| {
+        (Ty::Object(obj), Ty::String) => obj.string_index.unwrap_or_else(|| {
             *unsupported_count = unsupported_count.saturating_add(1);
             TypeStore::DYNAMIC_DTS
         }),
@@ -477,7 +477,7 @@ fn transform_object_props(
 ) -> TypeId {
     if let Ty::Object(obj) = store.get(ty).clone() {
         let props = obj.properties.into_iter().map(f).collect();
-        store.object_full(props, obj.index_signature, None)
+        store.object_full(props, obj.string_index, None)
     } else {
         ty
     }

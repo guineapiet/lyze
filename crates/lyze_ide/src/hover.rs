@@ -48,9 +48,10 @@ fn format_fn_display(store: &TypeStore, sig: &FnSig) -> String {
 }
 
 fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
-    let Ty::Function(sig) = store.get(ty) else {
+    let Ty::Callable(c) = store.get(ty) else {
         return None;
     };
+    let sig = c.call_sigs.first().or_else(|| c.ctor_sigs.first())?;
     let mut lines = Vec::new();
     let throw_names = fn_domain_throw_names(store, sig);
     if !throw_names.is_empty() {
@@ -68,8 +69,11 @@ fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
 }
 
 fn display_ty_for_hover(store: &TypeStore, ty: TypeId) -> String {
-    if let Ty::Function(sig) = store.get(ty) {
-        return format_fn_display(store, sig);
+    if let Ty::Callable(c) = store.get(ty)
+        && c.call_sigs.len() == 1
+        && c.static_props.is_empty()
+    {
+        return format_fn_display(store, &c.call_sigs[0]);
     }
     store.display(ty)
 }

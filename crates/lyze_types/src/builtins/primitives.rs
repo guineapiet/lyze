@@ -602,7 +602,20 @@ fn collect_properties(
                 }
             }
         }
-        Ty::Function(_) | Ty::Overloaded(_) => {
+        Ty::Callable(c) => {
+            let static_props: Vec<(Box<str>, TypeId)> = c
+                .static_props
+                .iter()
+                .map(|p| (p.name.clone(), p.ty))
+                .collect();
+            let stdlib_nom = c
+                .nominal
+                .filter(|&nom| store.is_stdlib_nominal(nom))
+                .map(|nom| store.nominal_name(nom).to_owned());
+            out.extend(static_props);
+            if let Some(nom_name) = stdlib_nom {
+                merge_stdlib_props(store, &nom_name, out);
+            }
             for &n in FUNCTION_MEMBERS {
                 if let Some(t) = lookup_member_on_type(store, ty, n) {
                     out.push((n.into(), t));

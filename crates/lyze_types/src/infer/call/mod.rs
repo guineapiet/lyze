@@ -275,76 +275,85 @@ impl<'a> InferCtx<'a> {
         }
 
         match self.store.get(callee_ty).clone() {
-            Ty::Function(sig) => self.call_fn_sig(
-                expr_id,
-                callee,
-                &sig,
-                args,
-                is_deferred_call,
-                is_entrypoint_call,
-                env,
-            ),
-            Ty::Object(obj) if obj.call_sig.is_some() => {
-                let sig = *obj.call_sig.expect("checked is_some");
-                self.call_fn_sig(
-                    expr_id,
-                    callee,
-                    &sig,
-                    args,
-                    is_deferred_call,
-                    is_entrypoint_call,
-                    env,
-                )
-            }
-            Ty::Object(obj)
-                if obj.ctor_sig.is_some()
-                    && (matches!(
-                        obj.ctor_sig.as_deref().map(|s| s.call_kind),
-                        Some(FnCallKind::ClassCtor { .. })
-                    ) || obj
-                        .nominal
-                        .is_some_and(|n| self.store.nominal_name(n).ends_with("Constructor"))) =>
-            {
-                let sig = *obj.ctor_sig.expect("checked is_some");
-                self.call_fn_sig(
-                    expr_id,
-                    callee,
-                    &sig,
-                    args,
-                    is_deferred_call,
-                    is_entrypoint_call,
-                    env,
-                )
-            }
-            Ty::Overloaded(sigs) => {
-                let arg_tys: Vec<TypeId> = arg_ids
-                    .iter()
-                    .map(|&a| {
-                        if is_deferred_call
-                            && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
-                        {
-                            let ty = self.infer_deferred_callback(
-                                a,
-                                &func,
-                                env,
-                                None,
-                                is_entrypoint_call,
-                            );
-                            return self.record_expr(a, ty);
-                        }
-                        self.infer_expr(a, env, None)
-                    })
-                    .collect();
-                self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
-                for sig in &sigs {
-                    if self.sig_matches_args(sig, &arg_tys) {
+            Ty::Callable(c) => {
+                if c.call_sigs.is_empty() && !c.ctor_sigs.is_empty() {
+                    let sig = &c.ctor_sigs[0];
+                    if matches!(sig.call_kind, FnCallKind::ClassCtor { .. }) {
+                        self.emit(
+                            TypeDiagCode::ClassRequiresNew,
+                            expr_id,
+                            "Class constructor cannot be invoked without `new`".to_string(),
+                            Some("Add `new` before the constructor call".to_string()),
+                        );
+                        let arg_tys: Vec<TypeId> = arg_ids
+                            .iter()
+                            .map(|&a| self.infer_expr(a, env, None))
+                            .collect();
+                        self.apply_reentrancy_widening_on_call(callee, &arg_ids, Some(sig), env);
                         return self.instantiate_sig_ret(sig, &arg_tys);
                     }
+                    return self.call_fn_sig(
+                        expr_id,
+                        callee,
+                        sig,
+                        args,
+                        is_deferred_call,
+                        is_entrypoint_call,
+                        env,
+                    );
                 }
-                if let Some(last) = sigs.last() {
-                    self.instantiate_sig_ret(last, &arg_tys)
+                if c.call_sigs.len() == 1 {
+                    let sig = &c.call_sigs[0];
+                    self.call_fn_sig(
+                        expr_id,
+                        callee,
+                        sig,
+                        args,
+                        is_deferred_call,
+                        is_entrypoint_call,
+                        env,
+                    )
+                } else if !c.call_sigs.is_empty() {
+                    let arg_tys: Vec<TypeId> = arg_ids
+                        .iter()
+                        .map(|&a| {
+                            if is_deferred_call
+                                && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                            {
+                                let ty = self.infer_deferred_callback(
+                                    a,
+                                    &func,
+                                    env,
+                                    None,
+                                    is_entrypoint_call,
+                                );
+                                return self.record_expr(a, ty);
+                            }
+                            self.infer_expr(a, env, None)
+                        })
+                        .collect();
+                    self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
+                    for sig in &c.call_sigs {
+                        if self.sig_matches_args(sig, &arg_tys) {
+                            return self.instantiate_sig_ret(sig, &arg_tys);
+                        }
+                    }
+                    if let Some(last) = c.call_sigs.last() {
+                        self.instantiate_sig_ret(last, &arg_tys)
+                    } else {
+                        self.placeholder_ty()
+                    }
                 } else {
-                    TypeStore::UNKNOWN
+                    for &a in &arg_ids {
+                        let _ = self.infer_expr(a, env, None);
+                    }
+                    self.emit(
+                        TypeDiagCode::NotCallable,
+                        expr_id,
+                        format!("Type `{}` is not callable", self.store.display(callee_ty)),
+                        None,
+                    );
+                    TypeStore::ERROR
                 }
             }
             Ty::Union(members) => {
@@ -358,7 +367,7 @@ impl<'a> InferCtx<'a> {
                 let all_callable = active.iter().all(|&m| {
                     matches!(
                         self.store.get(m),
-                        Ty::Function(_) | Ty::Overloaded(_) | Ty::Any | Ty::Dynamic(_) | Ty::Error
+                        Ty::Callable(_) | Ty::Any | Ty::Dynamic(_) | Ty::Error
                     ) || (!self.options.strict && matches!(self.store.get(m), Ty::Unknown))
                 });
                 if !all_callable {
@@ -376,7 +385,7 @@ impl<'a> InferCtx<'a> {
                 let fn_sigs: Vec<FnSig> = active
                     .iter()
                     .filter_map(|&m| match self.store.get(m) {
-                        Ty::Function(sig) => Some(sig.clone()),
+                        Ty::Callable(c) if c.call_sigs.len() == 1 => Some(c.call_sigs[0].clone()),
                         _ => None,
                     })
                     .collect();
@@ -407,18 +416,20 @@ impl<'a> InferCtx<'a> {
                 let single_fn = fn_sigs.len() == 1;
                 for m in active {
                     match self.store.get(m).clone() {
-                        Ty::Function(sig) => {
+                        Ty::Callable(c) if c.call_sigs.len() == 1 => {
+                            let sig = &c.call_sigs[0];
                             if single_fn {
-                                self.check_call_sig(expr_id, &sig, args, &arg_tys);
+                                self.check_call_sig(expr_id, sig, args, &arg_tys);
                             }
-                            return_types.push(self.instantiate_sig_ret(&sig, &arg_tys));
+                            return_types.push(self.instantiate_sig_ret(sig, &arg_tys));
                         }
-                        Ty::Overloaded(sigs) => {
-                            let matched = sigs
+                        Ty::Callable(c) if !c.call_sigs.is_empty() => {
+                            let matched = c
+                                .call_sigs
                                 .iter()
                                 .find(|sig| self.sig_matches_args(sig, &arg_tys))
-                                .or_else(|| sigs.last());
-                            let ret = matched.map_or(TypeStore::UNKNOWN, |s| {
+                                .or_else(|| c.call_sigs.last());
+                            let ret = matched.map_or(self.placeholder_ty(), |s| {
                                 self.instantiate_sig_ret(s, &arg_tys)
                             });
                             return_types.push(ret);

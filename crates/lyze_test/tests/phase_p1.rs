@@ -26,7 +26,7 @@ fn p1_proxy_preserves_callable_via_type_param() {
         res.diagnostics
     );
     assert!(
-        res.store.nominal_by_name("T").is_none(),
+        res.store.stdlib_nominal_by_name("T").is_none(),
         "fake nominal type T should not be created"
     );
 }

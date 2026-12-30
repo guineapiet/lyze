@@ -326,7 +326,7 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Function(func) => {
                 let ctx_sig = contextual.and_then(|cid| match self.store.get(cid) {
-                    Ty::Function(s) => Some(s.clone()),
+                    Ty::Callable(c) => c.call_sigs.first().cloned(),
                     _ => None,
                 });
                 self.infer_function(&func, env, ctx_sig.as_ref(), None)
@@ -353,7 +353,13 @@ impl<'a> InferCtx<'a> {
                         deferred_methods.push((key, value));
                     } else {
                         let t = self.infer_expr(value, env, None);
-                        let widened = self.store.widen_union_literals(t);
+                        let widened = if !self.options.strict
+                            && matches!(self.store.get(t), Ty::Array(e) if *e == TypeStore::NEVER)
+                        {
+                            self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                        } else {
+                            self.store.widen_union_literals(t)
+                        };
                         map.insert(key, widened);
                     }
                 }
@@ -376,7 +382,7 @@ impl<'a> InferCtx<'a> {
                         for p in obj.properties {
                             map.insert(p.name, p.ty);
                         }
-                        if let Some(isig) = obj.index_signature {
+                        if let Some(isig) = obj.string_index {
                             index_sig = Some(match index_sig {
                                 Some(prev) => self.store.union([prev, isig]),
                                 None => isig,
@@ -403,7 +409,7 @@ impl<'a> InferCtx<'a> {
             for (key, value) in &deferred_methods {
                 if let Expr::Function(func) = &self.hir.exprs[value.0 as usize] {
                     let sig = self.make_placeholder_fn_sig(func, None);
-                    let stub_ty = self.store.intern(Ty::Function(sig));
+                    let stub_ty = self.store.function(sig);
                     seed_props.push(PropTy {
                         name: key.clone(),
                         ty: stub_ty,

@@ -353,7 +353,7 @@ impl<'a> InferCtx<'a> {
             ThrowState::May(errs) => {
                 if let Some((frame, _)) = self.throws_stack.last_mut() {
                     for e in errs {
-                        if let Some(nom) = self.store.nominal_by_name(e.display_name())
+                        if let Some(nom) = self.store.stdlib_nominal_by_name(e.display_name())
                             && let Some(inst) = self.store.nominal_instance_ty(nom)
                         {
                             frame.push(inst);

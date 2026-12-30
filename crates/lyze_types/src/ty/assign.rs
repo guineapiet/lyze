@@ -71,7 +71,7 @@ impl TypeStore {
 
     pub fn is_nullable(&self, id: TypeId) -> bool {
         match self.get(id) {
-            Ty::Null | Ty::Undefined => true,
+            Ty::Null | Ty::Undefined | Ty::Void => true,
             Ty::Union(members) => members.iter().any(|&m| self.is_nullable(m)),
             _ => false,
         }
@@ -98,11 +98,11 @@ impl TypeStore {
 
     pub fn remove_nullish(&mut self, id: TypeId) -> TypeId {
         match self.get(id).clone() {
-            Ty::Null | Ty::Undefined => Self::NEVER,
+            Ty::Null | Ty::Undefined | Ty::Void => Self::NEVER,
             Ty::Union(members) => {
                 let kept: Vec<TypeId> = members
                     .into_iter()
-                    .filter(|&m| !matches!(self.get(m), Ty::Null | Ty::Undefined))
+                    .filter(|&m| !matches!(self.get(m), Ty::Null | Ty::Undefined | Ty::Void))
                     .collect();
                 self.union(kept)
             }
@@ -304,16 +304,29 @@ impl TypeStore {
                     && self.is_assignable_inner(*sv, *dv, depth + 1)
             }
             (Ty::Set(se), Ty::Set(de)) => self.is_assignable_inner(*se, *de, depth + 1),
-            (Ty::Function(sf), Ty::Function(df)) => self.is_fn_assignable(sf, df, depth + 1),
-            (Ty::Overloaded(ss), Ty::Function(df)) => {
-                ss.iter().any(|sf| self.is_fn_assignable(sf, df, depth + 1))
+            (Ty::Callable(sc), Ty::Callable(dc)) => {
+                if !dc.call_sigs.is_empty() && !sc.call_sigs.is_empty() {
+                    return dc.call_sigs.iter().all(|df| {
+                        sc.call_sigs
+                            .iter()
+                            .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
+                    });
+                }
+                if !dc.ctor_sigs.is_empty() && !sc.ctor_sigs.is_empty() {
+                    return dc.ctor_sigs.iter().all(|df| {
+                        sc.ctor_sigs
+                            .iter()
+                            .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
+                    });
+                }
+                if !dc.call_sigs.is_empty() && sc.call_sigs.is_empty() {
+                    return false;
+                }
+                if !dc.ctor_sigs.is_empty() && sc.ctor_sigs.is_empty() {
+                    return false;
+                }
+                true
             }
-            (Ty::Function(sf), Ty::Overloaded(ds)) => {
-                ds.iter().all(|df| self.is_fn_assignable(sf, df, depth + 1))
-            }
-            (Ty::Overloaded(ss), Ty::Overloaded(ds)) => ds
-                .iter()
-                .all(|df| ss.iter().any(|sf| self.is_fn_assignable(sf, df, depth + 1))),
             (Ty::Object(so), Ty::Object(do_)) => {
                 if let Some(dn) = do_.nominal
                     && let Some(sn) = so.nominal
@@ -321,7 +334,9 @@ impl TypeStore {
                     if self.is_nominal_subtype(sn, dn) {
                         return true;
                     }
-                    if self.nominal_name(dn) == "ArrayBufferView"
+                    if self.is_stdlib_nominal(dn)
+                        && self.is_stdlib_nominal(sn)
+                        && self.nominal_name(dn) == "ArrayBufferView"
                         && matches!(
                             self.nominal_name(sn),
                             "Int8Array"
@@ -346,8 +361,9 @@ impl TypeStore {
                     && !so.nominal.is_some_and(|sn| self.is_nominal_subtype(sn, dn))
                 {
                     if so.nominal.is_none()
+                        && self.is_stdlib_nominal(dn)
                         && do_.properties.is_empty()
-                        && do_.index_signature.is_none()
+                        && do_.string_index.is_none()
                         && self.is_object_assignable_to_stdlib_dict(so, self.nominal_name(dn))
                     {
                         return true;
@@ -359,7 +375,7 @@ impl TypeStore {
                         if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
                             return false;
                         }
-                    } else if let Some(idx_ty) = so.index_signature {
+                    } else if let Some(idx_ty) = so.string_index {
                         if !self.is_assignable_inner(idx_ty, dprop.ty, depth + 1) {
                             return false;
                         }
@@ -367,8 +383,8 @@ impl TypeStore {
                         return false;
                     }
                 }
-                if let Some(d_idx) = do_.index_signature {
-                    if let Some(s_idx) = so.index_signature {
+                if let Some(d_idx) = do_.string_index {
+                    if let Some(s_idx) = so.string_index {
                         if !self.is_assignable_inner(s_idx, d_idx, depth + 1) {
                             return false;
                         }
@@ -379,6 +395,12 @@ impl TypeStore {
                     {
                         return false;
                     }
+                }
+                if let Some(d_num) = do_.number_index
+                    && let Some(s_num) = so.number_index
+                    && !self.is_assignable_inner(s_num, d_num, depth + 1)
+                {
+                    return false;
                 }
                 true
             }
@@ -408,7 +430,7 @@ impl TypeStore {
             }
             if !m.optional {
                 let name = reg.str_at(m.name);
-                if !so.properties.iter().any(|p| &*p.name == name) && so.index_signature.is_none() {
+                if !so.properties.iter().any(|p| &*p.name == name) && so.string_index.is_none() {
                     return false;
                 }
             }
@@ -520,11 +542,7 @@ impl TypeStore {
                 false
             }
             (Ty::Array(_), Ty::Tuple(_)) | (Ty::Tuple(_), Ty::Array(_)) => false,
-            (Ty::Function(_), Ty::Overloaded(_)) | (Ty::Overloaded(_), Ty::Function(_)) => false,
-            (Ty::Object(_), Ty::Function(_))
-            | (Ty::Function(_), Ty::Object(_))
-            | (Ty::Object(_), Ty::Overloaded(_))
-            | (Ty::Overloaded(_), Ty::Object(_)) => false,
+            (Ty::Object(_), Ty::Callable(_)) | (Ty::Callable(_), Ty::Object(_)) => false,
             _ => std::mem::discriminant(ta) != std::mem::discriminant(tb),
         }
     }

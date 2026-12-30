@@ -19,7 +19,8 @@ use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::trace::{FlowEvent, FlowEventKind};
 use crate::ty::{
-    ArityMode, ExportedTy, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty,
+    ArityMode, CallableTy, ExportArena, ExportedNominalDef, ExportedTy, FnCallKind, FnSig,
+    NominalId, ParamTy, Ty, TypeId, TypeStore, export_ty, import_nominal_arena, import_ty,
 };
 use crate::type_expr::eval_type_expr;
 use exports::{
@@ -106,7 +107,9 @@ pub struct HtmlDomContext {
 pub struct InferOptions {
     pub strict: bool,
     pub env: EnvKind,
+    pub file_hash: u64,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
+    pub imported_nominals: Vec<ExportedNominalDef>,
     pub imported_types: Vec<(BindingId, ExportedTy)>,
     pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
@@ -118,7 +121,9 @@ impl Default for InferOptions {
         Self {
             strict: false,
             env: EnvKind::Browser,
+            file_hash: 0,
             external_globals: Vec::new(),
+            imported_nominals: Vec::new(),
             imported_types: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
@@ -135,6 +140,7 @@ pub struct UnitInferenceResult {
     pub binding_init_types: Vec<TypeId>,
     pub top_level_types: Vec<(Box<str>, ExportedTy)>,
     pub exports: Vec<(Box<str>, ExportedTy)>,
+    pub exported_nominals: Vec<ExportedNominalDef>,
     pub diagnostics: Vec<TypeDiagnostic>,
     pub total_expr_count: u32,
     pub dynamic_expr_count: u32,
@@ -179,8 +185,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) current_class_nominal: Vec<crate::ty::NominalId>,
     pub(super) super_parent_stack: Vec<Option<crate::ty::NominalId>>,
     pub(super) super_ctor_stack: Vec<Option<TypeId>>,
-    pub(super) fn_prototypes: HashMap<BindingId, crate::ty::NominalId>,
     pub(super) fn_ctor_bindings: HashSet<BindingId>,
+    pub(super) next_def_idx: u32,
     pub(super) unsupported_dts_count: u32,
     pub(super) next_symbol_id: u32,
     pub(super) loop_thresholds: Vec<f64>,
@@ -231,6 +237,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
             }
         }
     }
+    import_nominal_arena(&mut store, &options.imported_nominals);
     for (name, exp_ty) in &options.external_globals {
         let id = import_ty(&mut store, exp_ty);
         globals.insert(name.clone(), id);
@@ -287,8 +294,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         current_class_nominal: Vec::new(),
         super_parent_stack: Vec::new(),
         super_ctor_stack: Vec::new(),
-        fn_prototypes: HashMap::new(),
         fn_ctor_bindings: HashSet::new(),
+        next_def_idx: 0,
         unsupported_dts_count: 0,
         next_symbol_id: 1,
         loop_thresholds,
@@ -363,6 +370,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         named_tys: ctx.cjs_named_exports,
         named_bindings: ctx.cjs_named_export_bindings,
     };
+    let mut arena = ExportArena::default();
     let exports = collect_unit_exports(
         hir,
         &env,
@@ -370,6 +378,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         &ctx.store,
         ctx.default_export_ty,
         &cjs_exports,
+        &mut arena,
     );
 
     let mut total_expr_count = 0u32;
@@ -396,6 +405,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         binding_init_types: ctx.init_binding_types,
         top_level_types,
         exports,
+        exported_nominals: arena.nominals,
         diagnostics: ctx.diagnostics,
         total_expr_count,
         dynamic_expr_count,
@@ -488,6 +498,33 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    pub(super) fn placeholder_ty(&self) -> TypeId {
+        if self.options.strict {
+            TypeStore::UNKNOWN
+        } else {
+            TypeStore::DYNAMIC_UNRESOLVED
+        }
+    }
+
+    pub(super) fn normalize_value_ty(&self, id: TypeId) -> TypeId {
+        if matches!(self.store.get(id), Ty::Void) {
+            TypeStore::UNDEFINED
+        } else {
+            id
+        }
+    }
+
+    pub(super) fn alloc_module_nominal(
+        &mut self,
+        name: impl Into<Box<str>>,
+        parent: Option<NominalId>,
+    ) -> NominalId {
+        let idx = self.next_def_idx;
+        self.next_def_idx = self.next_def_idx.saturating_add(1);
+        self.store
+            .new_module_nominal(self.options.file_hash, idx, name, parent)
+    }
+
     pub(super) fn eval_type(&mut self, expr: &TypeExpr) -> TypeId {
         eval_type_expr(
             &mut self.store,
@@ -511,7 +548,7 @@ impl<'a> InferCtx<'a> {
                 if let Some(b) = func.name {
                     let jsdoc = self.jsdoc_map.get(&b).copied();
                     let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                    let ty = self.store.intern(Ty::Function(sig));
+                    let ty = self.store.function(sig);
                     self.define_binding_both(env, b, ty);
                 }
             }
@@ -519,14 +556,22 @@ impl<'a> InferCtx<'a> {
                 if let Some(b) = class.name {
                     let name = self.hir.bindings[b.0 as usize].name.clone();
                     let is_abstract = self.jsdoc_map.get(&b).is_some_and(|j| j.is_abstract);
-                    let nom = self.store.new_nominal(name, None);
+                    let nom = self.alloc_module_nominal(name, None);
                     let inst = self.store.object_full(vec![], None, Some(nom));
                     self.store.set_nominal_instance_ty(nom, inst);
                     self.class_instances.insert(b, inst);
                     let mut ctor_sig = FnSig::simple(vec![], None, inst);
                     ctor_sig.arity = ArityMode::PlainJs;
                     ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
-                    let ctor = self.store.intern(Ty::Function(ctor_sig));
+                    let ctor = self.store.callable(CallableTy {
+                        call_sigs: Vec::new(),
+                        ctor_sigs: vec![ctor_sig],
+                        is_abstract_ctor: is_abstract,
+                        static_props: Vec::new(),
+                        prototype_ty: Some(inst),
+                        nominal: Some(nom),
+                        open: !self.options.strict,
+                    });
                     self.class_ctors.insert(b, ctor);
                     self.define_binding_both(env, b, ctor);
                 }
@@ -583,7 +628,7 @@ impl<'a> InferCtx<'a> {
                 exp
             }
         } else {
-            TypeStore::UNKNOWN
+            self.placeholder_ty()
         };
         let mut sig = FnSig::simple(params, rest_param, ret);
         sig.arity = if jsdoc.is_some_and(|j| !j.params.is_empty()) {

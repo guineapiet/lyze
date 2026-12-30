@@ -76,8 +76,10 @@ fn strip_nullish(store: &mut TypeStore, ty: TypeId) -> TypeId {
 
 fn class_instance_type(store: &TypeStore, ctor_ty: TypeId) -> Option<TypeId> {
     match store.get(ctor_ty) {
-        Ty::Function(sig) => Some(sig.ret),
-        Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.ret),
+        Ty::Callable(c) => c
+            .prototype_ty
+            .or_else(|| c.ctor_sigs.first().map(|s| s.ret))
+            .or_else(|| c.call_sigs.first().map(|s| s.ret)),
         _ => None,
     }
 }
@@ -347,7 +349,7 @@ fn complete_in_js(
                     continue;
                 }
                 let kind = match store.get(prop_ty) {
-                    Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Method,
+                    Ty::Callable(_) => CompletionKind::Method,
                     _ => CompletionKind::Property,
                 };
                 let documentation = stdlib_ide::member_doc(
@@ -422,7 +424,7 @@ fn complete_in_js(
             continue;
         }
         let kind = match store.get(ty) {
-            Ty::Function(_) | Ty::Overloaded(_) => CompletionKind::Function,
+            Ty::Callable(_) => CompletionKind::Function,
             _ => CompletionKind::Variable,
         };
         let documentation = stdlib_ide::global_doc(&name, include_dom).map(str::to_string);

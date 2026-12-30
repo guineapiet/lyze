@@ -262,7 +262,7 @@ fn strict_mode_unknown_param_vs_dynamic() {
         res_loose.dynamic_expr_count > 0
             || matches!(
                 res_loose.store.get(res_loose.binding_types[0]),
-                Ty::Function(_)
+                Ty::Callable(_)
             )
     );
 
@@ -282,7 +282,7 @@ fn strict_mode_unknown_param_vs_dynamic() {
 #[test]
 fn exported_ty_round_trip() {
     let mut s1 = TypeStore::new();
-    let nom = s1.new_nominal("User", None);
+    let nom = s1.new_module_nominal(1, 0, "User", None);
     let obj = s1.object_full(
         vec![
             PropTy {

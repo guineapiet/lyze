@@ -57,10 +57,11 @@ impl<'a> InferCtx<'a> {
                 let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
                 self.record_expr(cb_expr, ty)
             } else {
-                let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+                let ctx_cb = self.store.function(ctx_sig);
                 self.infer_expr(cb_expr, env, Some(ctx_cb))
             };
-            if let Ty::Function(sig) = self.store.get(cb_ty)
+            if let Ty::Callable(c) = self.store.get(cb_ty)
+                && let Some(sig) = c.call_sigs.first()
                 && sig.this_ty.is_some()
             {
                 self.emit(
@@ -71,7 +72,7 @@ impl<'a> InferCtx<'a> {
                 );
             }
             return match self.store.get(cb_ty) {
-                Ty::Function(sig) => sig.ret,
+                Ty::Callable(c) => c.call_sigs.first().map(|s| s.ret).unwrap_or(init_ty),
                 _ => init_ty,
             };
         }
@@ -101,11 +102,12 @@ impl<'a> InferCtx<'a> {
             let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
             self.record_expr(cb_expr, ty)
         } else {
-            let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
+            let ctx_cb = self.store.function(ctx_sig);
             self.infer_expr(cb_expr, env, Some(ctx_cb))
         };
         if args.len() < 2
-            && let Ty::Function(sig) = self.store.get(cb_ty)
+            && let Ty::Callable(c) = self.store.get(cb_ty)
+            && let Some(sig) = c.call_sigs.first()
             && sig.this_ty.is_some()
         {
             self.emit(
@@ -121,8 +123,12 @@ impl<'a> InferCtx<'a> {
             );
         }
         let cb_ret = match self.store.get(cb_ty) {
-            Ty::Function(sig) => sig.ret,
-            _ => TypeStore::UNKNOWN,
+            Ty::Callable(c) => c
+                .call_sigs
+                .first()
+                .map(|s| s.ret)
+                .unwrap_or_else(|| self.placeholder_ty()),
+            _ => self.placeholder_ty(),
         };
         match prop {
             "map" => {

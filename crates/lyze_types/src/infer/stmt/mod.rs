@@ -19,7 +19,7 @@ impl<'a> InferCtx<'a> {
             {
                 let jsdoc = self.jsdoc_map.get(&b).copied();
                 let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                let ty = self.store.intern(Ty::Function(sig));
+                let ty = self.store.function(sig);
                 self.define_binding_both(env, b, ty);
             }
         }
@@ -263,7 +263,7 @@ impl<'a> InferCtx<'a> {
                 if let Some(b) = func.name
                     && !harvested.is_empty()
                 {
-                    let nom = self.ensure_fn_prototype_nominal(b);
+                    let nom = self.ensure_fn_prototype_nominal(b, env);
                     let mut inst_ty = self
                         .store
                         .nominal_instance_ty(nom)
@@ -400,21 +400,19 @@ impl<'a> InferCtx<'a> {
                     self.store.get(expected_ty),
                     Ty::Object(obj)
                         if obj.properties.is_empty()
-                            && obj.index_signature.is_none()
+                            && obj.string_index.is_none()
+                            && obj.number_index.is_none()
                             && obj.nominal.is_none()
-                            && obj.call_sig.is_none()
-                            && obj.ctor_sig.is_none()
                 );
                 let init_is_more_specific = matches!(
                     self.store.get(init_ty),
                     Ty::Object(obj) if !obj.properties.is_empty()
-                        || obj.index_signature.is_some()
+                        || obj.string_index.is_some()
+                        || obj.number_index.is_some()
                         || obj.nominal.is_some()
-                        || obj.call_sig.is_some()
-                        || obj.ctor_sig.is_some()
                 ) || matches!(
                     self.store.get(init_ty),
-                    Ty::Array(_) | Ty::Tuple(_) | Ty::Function(_) | Ty::Map(_, _) | Ty::Set(_)
+                    Ty::Array(_) | Ty::Tuple(_) | Ty::Callable(_) | Ty::Map(_, _) | Ty::Set(_)
                 );
                 if is_broad_empty_object && init_is_more_specific {
                     init_ty
@@ -437,6 +435,7 @@ impl<'a> InferCtx<'a> {
                 self.empty_arr_bindings.insert(*b, Vec::new());
             }
 
+            let final_ty = self.normalize_value_ty(final_ty);
             self.bind_pattern(&decl.pattern, final_ty, env);
             if self.options.trace_flow
                 && let Pattern::Ident(b) = &decl.pattern
@@ -489,7 +488,8 @@ impl<'a> InferCtx<'a> {
                     ));
                     env.heap.set_binding_alloc(*b, Some(alloc));
                 }
-                if let Ty::Function(sig) = self.store.get(final_ty)
+                if let Ty::Callable(c) = self.store.get(final_ty)
+                    && let Some(sig) = c.call_sigs.first()
                     && sig.summary.is_some()
                 {
                     self.fn_summaries.insert(*b, sig.summary.clone());

@@ -338,11 +338,11 @@ fn repair_unclosed_calls(raw_text: &str, local_offset: u32) -> Option<String> {
 
 fn collect_fn_sigs(store: &TypeStore, ty: TypeId, out: &mut Vec<FnSig>) {
     match store.get(ty) {
-        Ty::Function(sig) => out.push(sig.clone()),
-        Ty::Overloaded(sigs) => out.extend(sigs.iter().cloned()),
-        Ty::Object(obj) => {
-            if let Some(ctor) = &obj.ctor_sig {
-                out.push((**ctor).clone());
+        Ty::Callable(c) => {
+            if !c.call_sigs.is_empty() {
+                out.extend(c.call_sigs.iter().cloned());
+            } else {
+                out.extend(c.ctor_sigs.iter().cloned());
             }
         }
         Ty::Union(members) => {

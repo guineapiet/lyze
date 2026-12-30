@@ -21,19 +21,29 @@ impl TypeStore {
             Ty::Tuple(items) | Ty::Union(items) => items
                 .iter()
                 .any(|&i| self.contains_type_param_inner(i, depth + 1)),
-            Ty::Function(sig) => self.sig_has_type_param(sig, depth + 1),
-            Ty::Overloaded(sigs) => sigs.iter().any(|s| self.sig_has_type_param(s, depth + 1)),
+            Ty::Callable(c) => {
+                c.call_sigs
+                    .iter()
+                    .any(|s| self.sig_has_type_param(s, depth + 1))
+                    || c.ctor_sigs
+                        .iter()
+                        .any(|s| self.sig_has_type_param(s, depth + 1))
+                    || c.static_props
+                        .iter()
+                        .any(|p| self.contains_type_param_inner(p.ty, depth + 1))
+                    || c.prototype_ty
+                        .is_some_and(|t| self.contains_type_param_inner(t, depth + 1))
+            }
             Ty::Object(obj) => {
                 obj.properties
                     .iter()
                     .any(|p| self.contains_type_param_inner(p.ty, depth + 1))
                     || obj
-                        .index_signature
+                        .string_index
                         .is_some_and(|i| self.contains_type_param_inner(i, depth + 1))
                     || obj
-                        .ctor_sig
-                        .as_deref()
-                        .is_some_and(|s| self.sig_has_type_param(s, depth + 1))
+                        .number_index
+                        .is_some_and(|i| self.contains_type_param_inner(i, depth + 1))
             }
             _ => false,
         }
@@ -147,16 +157,45 @@ impl TypeStore {
                     .collect();
                 self.union(next)
             }
-            Ty::Function(sig) => {
-                let next = self.substitute_fn_sig(&sig, subst, depth + 1);
-                self.intern(Ty::Function(next))
-            }
-            Ty::Overloaded(sigs) => {
-                let next: Vec<FnSig> = sigs
+            Ty::Callable(mut c) => {
+                let mut changed = false;
+                let next_call: Vec<FnSig> = c
+                    .call_sigs
                     .iter()
                     .map(|s| self.substitute_fn_sig(s, subst, depth + 1))
                     .collect();
-                self.intern(Ty::Overloaded(next))
+                if next_call != c.call_sigs {
+                    c.call_sigs = next_call;
+                    changed = true;
+                }
+                let next_ctor: Vec<FnSig> = c
+                    .ctor_sigs
+                    .iter()
+                    .map(|s| self.substitute_fn_sig(s, subst, depth + 1))
+                    .collect();
+                if next_ctor != c.ctor_sigs {
+                    c.ctor_sigs = next_ctor;
+                    changed = true;
+                }
+                for p in &mut c.static_props {
+                    let np = self.substitute_type_params_inner(p.ty, subst, depth + 1);
+                    if np != p.ty {
+                        p.ty = np;
+                        changed = true;
+                    }
+                }
+                if let Some(proto) = c.prototype_ty {
+                    let np = self.substitute_type_params_inner(proto, subst, depth + 1);
+                    if np != proto {
+                        c.prototype_ty = Some(np);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.intern(Ty::Callable(c))
+                } else {
+                    id
+                }
             }
             Ty::Object(mut obj) => {
                 let mut changed = false;
@@ -167,17 +206,19 @@ impl TypeStore {
                         changed = true;
                     }
                 }
-                if let Some(idx) = obj.index_signature {
+                if let Some(idx) = obj.string_index {
                     let ni = self.substitute_type_params_inner(idx, subst, depth + 1);
                     if ni != idx {
-                        obj.index_signature = Some(ni);
+                        obj.string_index = Some(ni);
                         changed = true;
                     }
                 }
-                if let Some(ctor) = obj.ctor_sig.as_deref() {
-                    let nc = self.substitute_fn_sig(ctor, subst, depth + 1);
-                    obj.ctor_sig = Some(Box::new(nc));
-                    changed = true;
+                if let Some(idx) = obj.number_index {
+                    let ni = self.substitute_type_params_inner(idx, subst, depth + 1);
+                    if ni != idx {
+                        obj.number_index = Some(ni);
+                        changed = true;
+                    }
                 }
                 if changed {
                     self.intern(Ty::Object(obj))

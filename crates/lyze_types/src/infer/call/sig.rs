@@ -123,8 +123,10 @@ impl<'a> InferCtx<'a> {
                 None => (sig.rest_param, false),
             };
             if let Some(exp) = expected {
-                if let (Ty::Function(arg_sig), Ty::Function(param_sig)) =
+                if let (Ty::Callable(ac), Ty::Callable(pc)) =
                     (self.store.get(at), self.store.get(exp))
+                    && let (Some(arg_sig), Some(param_sig)) =
+                        (ac.call_sigs.first(), pc.call_sigs.first())
                     && arg_sig.this_ty.is_some()
                     && param_sig.this_ty.is_none()
                 {
@@ -206,7 +208,7 @@ impl<'a> InferCtx<'a> {
     pub(in crate::infer) fn record_thrown_error_names(&mut self, names: &[&str]) {
         if let Some((frame, _)) = self.throws_stack.last_mut() {
             for name in names {
-                if let Some(nom) = self.store.nominal_by_name(name)
+                if let Some(nom) = self.store.stdlib_nominal_by_name(name)
                     && let Some(inst) = self.store.nominal_instance_ty(nom)
                 {
                     frame.push(inst);
@@ -311,7 +313,7 @@ impl<'a> InferCtx<'a> {
         }
         let mut rejects = Vec::with_capacity(reason_members.len() + 2);
         for base_name in ["NotAllowedError", "TypeError"] {
-            if let Some(nom) = self.store.nominal_by_name(base_name)
+            if let Some(nom) = self.store.stdlib_nominal_by_name(base_name)
                 && let Some(inst) = self.store.nominal_instance_ty(nom)
             {
                 rejects.push(inst);

@@ -103,7 +103,7 @@ impl<'a> InferCtx<'a> {
             }
             existing
         } else {
-            self.store.new_nominal(name, parent_nom)
+            self.alloc_module_nominal(name, parent_nom)
         };
 
         let mut instance_props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();
@@ -210,7 +210,7 @@ impl<'a> InferCtx<'a> {
             let stub_ty = match method.kind {
                 ClassMethodKind::Get => stub_sig.ret,
                 ClassMethodKind::Set => continue,
-                ClassMethodKind::Method => self.store.intern(Ty::Function(stub_sig)),
+                ClassMethodKind::Method => self.store.function(stub_sig),
             };
             instance_props.insert(
                 method.name.clone(),
@@ -373,8 +373,12 @@ impl<'a> InferCtx<'a> {
             self.this_stack.pop();
             let prop_ty = match method.kind {
                 ClassMethodKind::Get => match self.store.get(m_fn_ty) {
-                    Ty::Function(sig) => sig.ret,
-                    _ => TypeStore::UNKNOWN,
+                    Ty::Callable(c) => c
+                        .call_sigs
+                        .first()
+                        .map(|s| s.ret)
+                        .unwrap_or_else(|| self.placeholder_ty()),
+                    _ => self.placeholder_ty(),
                 },
                 ClassMethodKind::Set => {
                     continue;
@@ -457,8 +461,12 @@ impl<'a> InferCtx<'a> {
             self.current_class_nominal.pop();
             let prop_ty = match method.kind {
                 ClassMethodKind::Get => match self.store.get(m_fn_ty) {
-                    Ty::Function(sig) => sig.ret,
-                    _ => TypeStore::UNKNOWN,
+                    Ty::Callable(c) => c
+                        .call_sigs
+                        .first()
+                        .map(|s| s.ret)
+                        .unwrap_or_else(|| self.placeholder_ty()),
+                    _ => self.placeholder_ty(),
                 },
                 ClassMethodKind::Set => {
                     continue;
@@ -488,16 +496,51 @@ impl<'a> InferCtx<'a> {
         }
         ctor_ty
     }
-    pub(super) fn ensure_fn_prototype_nominal(&mut self, fn_b: lyze_hir::BindingId) -> NominalId {
-        if let Some(&nom) = self.fn_prototypes.get(&fn_b) {
+    pub(super) fn ensure_fn_prototype_nominal(
+        &mut self,
+        fn_b: lyze_hir::BindingId,
+        env: &mut FlowEnv,
+    ) -> NominalId {
+        let cur = env.get_binding(fn_b);
+        if let Ty::Callable(c) = self.store.get(cur).clone() {
+            if let Some(proto) = c.prototype_ty
+                && let Ty::Object(o) = self.store.get(proto)
+                && let Some(nom) = o.nominal
+            {
+                return nom;
+            }
+            let name = self.hir.bindings[fn_b.0 as usize].name.clone();
+            let nom = self.alloc_module_nominal(name, None);
+            let inst = self.store.open_object(Vec::new(), None, Some(nom));
+            self.store.set_nominal_instance_ty(nom, inst);
+            let mut updated = c;
+            updated.prototype_ty = Some(inst);
+            if updated.nominal.is_none() {
+                updated.nominal = Some(nom);
+            }
+            let new_ty = self.store.callable(updated);
+            self.define_binding_both(env, fn_b, new_ty);
             return nom;
         }
         let name = self.hir.bindings[fn_b.0 as usize].name.clone();
-        let nom = self.store.new_nominal(name, None);
+        let nom = self.alloc_module_nominal(name, None);
         let inst = self.store.open_object(Vec::new(), None, Some(nom));
         self.store.set_nominal_instance_ty(nom, inst);
-        self.fn_prototypes.insert(fn_b, nom);
         nom
+    }
+
+    pub(super) fn set_fn_prototype_ty(
+        &mut self,
+        fn_b: lyze_hir::BindingId,
+        inst_ty: TypeId,
+        env: &mut FlowEnv,
+    ) {
+        let cur = env.get_binding(fn_b);
+        if let Ty::Callable(mut c) = self.store.get(cur).clone() {
+            c.prototype_ty = Some(inst_ty);
+            let new_ty = self.store.callable(c);
+            self.define_binding_both(env, fn_b, new_ty);
+        }
     }
 
     pub(super) fn mark_object_readonly(&mut self, ty: TypeId) -> TypeId {

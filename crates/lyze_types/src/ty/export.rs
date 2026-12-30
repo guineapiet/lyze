@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
 
 use super::{
-    ArityMode, DynamicReason, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty,
-    TypeId, TypeStore,
+    ArityMode, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, NominalOrigin, PropTy,
+    PropVisibility, Ty, TypeId, TypeStore,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -36,14 +38,34 @@ pub struct ExportedPropTy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExportedNominalDef {
+    pub key: NominalKey,
+    pub parent: Option<NominalKey>,
+    pub properties: Vec<ExportedPropTy>,
+    pub string_index: Option<Box<ExportedTy>>,
+    pub number_index: Option<Box<ExportedTy>>,
+    pub open: bool,
+    pub init_fields: Vec<(Box<str>, ExportedTy)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExportedObjectTy {
     pub properties: Vec<ExportedPropTy>,
-    pub index_signature: Option<Box<ExportedTy>>,
-    pub nominal_name: Option<Box<str>>,
-    pub parent_nominal: Option<Box<str>>,
-    pub call_sig: Option<Box<ExportedFnSig>>,
-    pub ctor_sig: Option<Box<ExportedFnSig>>,
+    pub string_index: Option<Box<ExportedTy>>,
+    pub number_index: Option<Box<ExportedTy>>,
+    pub nominal: Option<NominalKey>,
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExportedCallableTy {
+    pub call_sigs: Vec<ExportedFnSig>,
+    pub ctor_sigs: Vec<ExportedFnSig>,
+    pub is_abstract_ctor: bool,
+    pub static_props: Vec<ExportedPropTy>,
+    pub prototype_ty: Option<Box<ExportedTy>>,
+    pub nominal: Option<NominalKey>,
     pub open: bool,
 }
 
@@ -71,8 +93,8 @@ pub enum ExportedTy {
     RefinedSymbol(SymbolDomain),
     Union(Vec<ExportedTy>),
     Object(ExportedObjectTy),
-    Function(ExportedFnSig),
-    Overloaded(Vec<ExportedFnSig>),
+    Callable(ExportedCallableTy),
+    Nominal(NominalKey),
     Array(Box<ExportedTy>),
     Tuple(Vec<ExportedTy>),
     Promise(Box<ExportedTy>),
@@ -80,21 +102,103 @@ pub enum ExportedTy {
     Set(Box<ExportedTy>),
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ExportArena {
+    pub nominals: Vec<ExportedNominalDef>,
+    seen: HashMap<NominalKey, usize>,
+}
+
 const EXPORT_MAX_DEPTH: usize = 10;
 
 pub fn export_ty(store: &TypeStore, id: TypeId) -> ExportedTy {
     let mut seen_nominals = Vec::new();
-    export_ty_inner(store, id, 0, &mut seen_nominals)
+    export_ty_inline(store, id, 0, &mut seen_nominals, None)
 }
 
-fn export_ty_inner(
+pub fn export_ty_with_arena(store: &TypeStore, id: TypeId, arena: &mut ExportArena) -> ExportedTy {
+    let mut seen_nominals = Vec::new();
+    export_ty_inline(store, id, 0, &mut seen_nominals, Some(arena))
+}
+
+fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut ExportArena) {
+    let key = store.nominal_key(nom).clone();
+    if matches!(key.origin, NominalOrigin::Stdlib) || arena.seen.contains_key(&key) {
+        return;
+    }
+    let slot = arena.nominals.len();
+    arena.seen.insert(key.clone(), slot);
+    arena.nominals.push(ExportedNominalDef {
+        key: key.clone(),
+        parent: None,
+        properties: Vec::new(),
+        string_index: None,
+        number_index: None,
+        open: false,
+        init_fields: Vec::new(),
+    });
+    let parent_nom = store.nominal_parent(nom);
+    let parent_key = parent_nom.map(|p| {
+        export_nominal_into_arena(store, p, arena);
+        store.nominal_key(p).clone()
+    });
+    let mut properties = Vec::new();
+    let mut string_index = None;
+    let mut number_index = None;
+    let mut open = false;
+    let mut init_fields = Vec::new();
+    if let Some(inst) = store.nominal_instance_ty(nom)
+        && let Ty::Object(obj) = store.get(inst)
+    {
+        let mut seen = Vec::new();
+        properties = obj
+            .properties
+            .iter()
+            .map(|p| ExportedPropTy {
+                name: p.name.clone(),
+                ty: export_ty_inline(store, p.ty, 1, &mut seen, Some(arena)),
+                optional: p.optional,
+                readonly: p.readonly,
+                visibility: p.visibility,
+            })
+            .collect();
+        string_index = obj
+            .string_index
+            .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
+        number_index = obj
+            .number_index
+            .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
+        open = obj.open;
+        init_fields = obj
+            .init_fields
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    export_ty_inline(store, *v, 1, &mut seen, Some(arena)),
+                )
+            })
+            .collect();
+    }
+    arena.nominals[slot] = ExportedNominalDef {
+        key,
+        parent: parent_key,
+        properties,
+        string_index,
+        number_index,
+        open,
+        init_fields,
+    };
+}
+
+fn export_ty_inline(
     store: &TypeStore,
     id: TypeId,
     depth: usize,
     seen_nominals: &mut Vec<NominalId>,
+    mut arena: Option<&mut ExportArena>,
 ) -> ExportedTy {
     if depth >= EXPORT_MAX_DEPTH {
-        return ExportedTy::Unknown;
+        return ExportedTy::Dynamic(DynamicReason::Unresolved);
     }
     match store.get(id) {
         Ty::Number => ExportedTy::Number,
@@ -120,27 +224,70 @@ fn export_ty_inner(
         Ty::Union(members) => ExportedTy::Union(
             members
                 .iter()
-                .map(|&m| export_ty_inner(store, m, depth + 1, seen_nominals))
+                .map(|&m| {
+                    export_ty_inline(store, m, depth + 1, seen_nominals, arena.as_deref_mut())
+                })
                 .collect(),
         ),
         Ty::Object(obj) => {
-            let parent_nominal = obj
-                .nominal
-                .and_then(|nom| store.nominal_parent(nom))
-                .map(|p_nom| Box::from(store.nominal_name(p_nom)));
-            if let Some(nom) = obj.nominal
-                && seen_nominals.contains(&nom)
-            {
-                return ExportedTy::Object(ExportedObjectTy {
-                    properties: Vec::new(),
-                    index_signature: None,
-                    nominal_name: Some(Box::from(store.nominal_name(nom))),
-                    parent_nominal,
-                    call_sig: None,
-                    ctor_sig: None,
-                    init_fields: Vec::new(),
-                    open: obj.open,
-                });
+            if let Some(nom) = obj.nominal {
+                let key = store.nominal_key(nom).clone();
+                if matches!(key.origin, NominalOrigin::Stdlib) {
+                    return ExportedTy::Nominal(key);
+                }
+                if let Some(a) = arena.as_deref_mut() {
+                    export_nominal_into_arena(store, nom, a);
+                    if let Some(canon_ty) = store.nominal_instance_ty(nom)
+                        && let Ty::Object(canon_obj) = store.get(canon_ty)
+                    {
+                        let mut extra_props = Vec::new();
+                        for p in &obj.properties {
+                            let same_as_canon = canon_obj
+                                .properties
+                                .iter()
+                                .any(|cp| cp.name == p.name && cp.ty == p.ty);
+                            if !same_as_canon {
+                                extra_props.push(p);
+                            }
+                        }
+                        if !extra_props.is_empty() {
+                            let slot = a.seen[&key];
+                            for p in extra_props {
+                                if !a.nominals[slot]
+                                    .properties
+                                    .iter()
+                                    .any(|ep| ep.name == p.name)
+                                {
+                                    let ty = export_ty_inline(
+                                        store,
+                                        p.ty,
+                                        depth + 1,
+                                        seen_nominals,
+                                        Some(a),
+                                    );
+                                    a.nominals[slot].properties.push(ExportedPropTy {
+                                        name: p.name.clone(),
+                                        ty,
+                                        optional: p.optional,
+                                        readonly: p.readonly,
+                                        visibility: p.visibility,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    return ExportedTy::Nominal(key);
+                }
+                if seen_nominals.contains(&nom) {
+                    return ExportedTy::Object(ExportedObjectTy {
+                        properties: Vec::new(),
+                        string_index: None,
+                        number_index: None,
+                        nominal: Some(key),
+                        init_fields: Vec::new(),
+                        open: obj.open,
+                    });
+                }
             }
             let mut merged_props: Vec<PropTy> = obj.properties.clone();
             if let Some(nom) = obj.nominal {
@@ -154,26 +301,6 @@ fn export_ty_inner(
                         }
                     }
                 }
-                if let Some(p_nom) = store.nominal_parent(nom) {
-                    let mut cur = Some(p_nom);
-                    let mut steps = 0usize;
-                    while let Some(pid) = cur {
-                        if let Some(p_ty) = store.nominal_instance_ty(pid)
-                            && let Ty::Object(p_obj) = store.get(p_ty)
-                        {
-                            for pp in &p_obj.properties {
-                                if !merged_props.iter().any(|p| p.name == pp.name) {
-                                    merged_props.push(pp.clone());
-                                }
-                            }
-                        }
-                        cur = store.nominal_parent(pid);
-                        steps += 1;
-                        if steps > 32 {
-                            break;
-                        }
-                    }
-                }
                 seen_nominals.push(nom);
             }
             ExportedTy::Object(ExportedObjectTy {
@@ -181,73 +308,146 @@ fn export_ty_inner(
                     .iter()
                     .map(|p| ExportedPropTy {
                         name: p.name.clone(),
-                        ty: export_ty_inner(store, p.ty, depth + 1, seen_nominals),
+                        ty: export_ty_inline(
+                            store,
+                            p.ty,
+                            depth + 1,
+                            seen_nominals,
+                            arena.as_deref_mut(),
+                        ),
                         optional: p.optional,
                         readonly: p.readonly,
                         visibility: p.visibility,
                     })
                     .collect(),
-                index_signature: obj
-                    .index_signature
-                    .map(|idx| Box::new(export_ty_inner(store, idx, depth + 1, seen_nominals))),
-                nominal_name: obj.nominal.map(|nom| Box::from(store.nominal_name(nom))),
-                parent_nominal,
-                call_sig: obj
-                    .call_sig
-                    .as_deref()
-                    .map(|s| Box::new(export_fn_sig(store, s, depth + 1, seen_nominals))),
-                ctor_sig: obj
-                    .ctor_sig
-                    .as_deref()
-                    .map(|s| Box::new(export_fn_sig(store, s, depth + 1, seen_nominals))),
+                string_index: obj.string_index.map(|idx| {
+                    Box::new(export_ty_inline(
+                        store,
+                        idx,
+                        depth + 1,
+                        seen_nominals,
+                        arena.as_deref_mut(),
+                    ))
+                }),
+                number_index: obj.number_index.map(|idx| {
+                    Box::new(export_ty_inline(
+                        store,
+                        idx,
+                        depth + 1,
+                        seen_nominals,
+                        arena.as_deref_mut(),
+                    ))
+                }),
+                nominal: obj.nominal.map(|nom| store.nominal_key(nom).clone()),
                 init_fields: obj
                     .init_fields
                     .iter()
                     .map(|(k, v)| {
                         (
                             k.clone(),
-                            export_ty_inner(store, *v, depth + 1, seen_nominals),
+                            export_ty_inline(
+                                store,
+                                *v,
+                                depth + 1,
+                                seen_nominals,
+                                arena.as_deref_mut(),
+                            ),
                         )
                     })
                     .collect(),
                 open: obj.open,
             })
         }
-        Ty::Function(sig) => {
-            ExportedTy::Function(export_fn_sig(store, sig, depth + 1, seen_nominals))
+        Ty::Callable(c) => {
+            if let Some(nom) = c.nominal
+                && let Some(a) = arena.as_deref_mut()
+            {
+                export_nominal_into_arena(store, nom, a);
+            }
+            ExportedTy::Callable(ExportedCallableTy {
+                call_sigs: c
+                    .call_sigs
+                    .iter()
+                    .map(|s| {
+                        export_fn_sig(store, s, depth + 1, seen_nominals, arena.as_deref_mut())
+                    })
+                    .collect(),
+                ctor_sigs: c
+                    .ctor_sigs
+                    .iter()
+                    .map(|s| {
+                        export_fn_sig(store, s, depth + 1, seen_nominals, arena.as_deref_mut())
+                    })
+                    .collect(),
+                is_abstract_ctor: c.is_abstract_ctor,
+                static_props: c
+                    .static_props
+                    .iter()
+                    .map(|p| ExportedPropTy {
+                        name: p.name.clone(),
+                        ty: export_ty_inline(
+                            store,
+                            p.ty,
+                            depth + 1,
+                            seen_nominals,
+                            arena.as_deref_mut(),
+                        ),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        visibility: p.visibility,
+                    })
+                    .collect(),
+                prototype_ty: c.prototype_ty.map(|t| {
+                    Box::new(export_ty_inline(
+                        store,
+                        t,
+                        depth + 1,
+                        seen_nominals,
+                        arena.as_deref_mut(),
+                    ))
+                }),
+                nominal: c.nominal.map(|nom| store.nominal_key(nom).clone()),
+                open: c.open,
+            })
         }
-        Ty::Overloaded(sigs) => ExportedTy::Overloaded(
-            sigs.iter()
-                .map(|s| export_fn_sig(store, s, depth + 1, seen_nominals))
-                .collect(),
-        ),
-        Ty::Array(e) => ExportedTy::Array(Box::new(export_ty_inner(
+        Ty::Array(e) => ExportedTy::Array(Box::new(export_ty_inline(
             store,
             *e,
             depth + 1,
             seen_nominals,
+            arena,
         ))),
         Ty::Tuple(items) => ExportedTy::Tuple(
             items
                 .iter()
-                .map(|&i| export_ty_inner(store, i, depth + 1, seen_nominals))
+                .map(|&i| {
+                    export_ty_inline(store, i, depth + 1, seen_nominals, arena.as_deref_mut())
+                })
                 .collect(),
         ),
-        Ty::Promise(inner) => ExportedTy::Promise(Box::new(export_ty_inner(
+        Ty::Promise(inner) => ExportedTy::Promise(Box::new(export_ty_inline(
             store,
             *inner,
             depth + 1,
             seen_nominals,
+            arena,
         ))),
         Ty::Map(k, v) => ExportedTy::Map(
-            Box::new(export_ty_inner(store, *k, depth + 1, seen_nominals)),
-            Box::new(export_ty_inner(store, *v, depth + 1, seen_nominals)),
+            Box::new(export_ty_inline(
+                store,
+                *k,
+                depth + 1,
+                seen_nominals,
+                arena.as_deref_mut(),
+            )),
+            Box::new(export_ty_inline(store, *v, depth + 1, seen_nominals, arena)),
         ),
-        Ty::Set(v) => ExportedTy::Set(Box::new(export_ty_inner(
+        Ty::Set(v) => ExportedTy::Set(Box::new(export_ty_inline(
             store,
             *v,
             depth + 1,
             seen_nominals,
+            arena,
         ))),
         Ty::TypeParam(_) => ExportedTy::Dynamic(DynamicReason::Unresolved),
     }
@@ -258,6 +458,7 @@ fn export_fn_sig(
     sig: &FnSig,
     depth: usize,
     seen_nominals: &mut Vec<NominalId>,
+    mut arena: Option<&mut ExportArena>,
 ) -> ExportedFnSig {
     ExportedFnSig {
         params: sig
@@ -265,192 +466,41 @@ fn export_fn_sig(
             .iter()
             .map(|p| ExportedParamTy {
                 name: p.name.clone(),
-                ty: export_ty_inner(store, p.ty, depth, seen_nominals),
+                ty: export_ty_inline(store, p.ty, depth, seen_nominals, arena.as_deref_mut()),
                 optional: p.optional,
             })
             .collect(),
-        rest_param: sig
-            .rest_param
-            .map(|r| Box::new(export_ty_inner(store, r, depth, seen_nominals))),
-        ret: Box::new(export_ty_inner(store, sig.ret, depth, seen_nominals)),
+        rest_param: sig.rest_param.map(|r| {
+            Box::new(export_ty_inline(
+                store,
+                r,
+                depth,
+                seen_nominals,
+                arena.as_deref_mut(),
+            ))
+        }),
+        ret: Box::new(export_ty_inline(
+            store,
+            sig.ret,
+            depth,
+            seen_nominals,
+            arena.as_deref_mut(),
+        )),
         throws: sig
             .throws
             .iter()
-            .map(|&t| export_ty_inner(store, t, depth, seen_nominals))
+            .map(|&t| export_ty_inline(store, t, depth, seen_nominals, arena.as_deref_mut()))
             .collect(),
         rejects: sig
             .rejects
             .iter()
-            .map(|&t| export_ty_inner(store, t, depth, seen_nominals))
+            .map(|&t| export_ty_inline(store, t, depth, seen_nominals, arena.as_deref_mut()))
             .collect(),
         summary: sig.summary.clone(),
         arity: sig.arity,
         call_kind: sig.call_kind,
         this_ty: sig
             .this_ty
-            .map(|t| Box::new(export_ty_inner(store, t, depth, seen_nominals))),
-    }
-}
-
-pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
-    match ty {
-        ExportedTy::Number => TypeStore::NUMBER,
-        ExportedTy::String => TypeStore::STRING,
-        ExportedTy::Boolean => TypeStore::BOOLEAN,
-        ExportedTy::BigInt => TypeStore::BIGINT,
-        ExportedTy::Symbol => TypeStore::SYMBOL,
-        ExportedTy::Null => TypeStore::NULL,
-        ExportedTy::Undefined => TypeStore::UNDEFINED,
-        ExportedTy::Void => TypeStore::VOID,
-        ExportedTy::Never => TypeStore::NEVER,
-        ExportedTy::Unknown => TypeStore::UNKNOWN,
-        ExportedTy::Any => TypeStore::ANY,
-        ExportedTy::Error => TypeStore::ERROR,
-        ExportedTy::Dynamic(DynamicReason::UnannotatedParam) => TypeStore::DYNAMIC_PARAM,
-        ExportedTy::Dynamic(DynamicReason::UnsupportedDts) => TypeStore::DYNAMIC_DTS,
-        ExportedTy::Dynamic(DynamicReason::ExternalUrl) => TypeStore::DYNAMIC_EXTERNAL_URL,
-        ExportedTy::Dynamic(DynamicReason::OpenProperty) => TypeStore::DYNAMIC_OPEN_PROP,
-        ExportedTy::Dynamic(DynamicReason::Unresolved) => TypeStore::DYNAMIC_UNRESOLVED,
-        ExportedTy::NumberLiteral(bits) => store.number_lit(*bits),
-        ExportedTy::StringLiteral(s) => store.string_lit(s.clone()),
-        ExportedTy::BoolLiteral(b) => store.bool_lit(*b),
-        ExportedTy::RefinedNumber(nd) => store.refined_number(nd.clone()),
-        ExportedTy::RefinedString(sd) => store.refined_string(sd.clone()),
-        ExportedTy::RefinedBigInt(bd) => store.refined_bigint(bd.clone()),
-        ExportedTy::RefinedSymbol(sd) => store.refined_symbol(sd.clone()),
-        ExportedTy::Union(members) => {
-            let ids: Vec<TypeId> = members.iter().map(|m| import_ty(store, m)).collect();
-            store.union(ids)
-        }
-        ExportedTy::Object(obj) => {
-            let properties: Vec<PropTy> = obj
-                .properties
-                .iter()
-                .map(|p| PropTy {
-                    name: p.name.clone(),
-                    ty: import_ty(store, &p.ty),
-                    optional: p.optional,
-                    readonly: p.readonly,
-                    visibility: p.visibility,
-                })
-                .collect();
-            let prop_count = properties.len();
-            let index_signature = obj.index_signature.as_deref().map(|i| import_ty(store, i));
-            let parent_nom = obj.parent_nominal.as_deref().map(|pname| {
-                store
-                    .nominal_by_name(pname)
-                    .unwrap_or_else(|| store.new_nominal(pname, None))
-            });
-            let nominal = obj.nominal_name.as_deref().map(|name| {
-                if let Some(existing) = store.nominal_by_name(name) {
-                    if store.nominal_parent(existing).is_none() && parent_nom.is_some() {
-                        store.set_nominal_parent(existing, parent_nom);
-                    }
-                    existing
-                } else {
-                    store.new_nominal(name, parent_nom)
-                }
-            });
-            let call_sig = obj
-                .call_sig
-                .as_deref()
-                .map(|s| Box::new(import_fn_sig(store, s)));
-            let ctor_sig = obj
-                .ctor_sig
-                .as_deref()
-                .map(|s| Box::new(import_fn_sig(store, s)));
-            let init_fields = obj
-                .init_fields
-                .iter()
-                .map(|(k, v)| (k.clone(), import_ty(store, v)))
-                .collect();
-            let id = if call_sig.is_some() {
-                store.object_with_call_and_ctor(
-                    properties,
-                    index_signature,
-                    nominal,
-                    call_sig,
-                    ctor_sig,
-                    obj.open,
-                )
-            } else {
-                store.object_with_ctor_and_init(
-                    properties,
-                    index_signature,
-                    nominal,
-                    ctor_sig,
-                    init_fields,
-                )
-            };
-            let final_id = if obj.open {
-                store.set_object_open(id, true)
-            } else {
-                id
-            };
-            if let Some(nom) = nominal {
-                let should_set = match store.nominal_instance_ty(nom) {
-                    None => true,
-                    Some(prev) => match store.get(prev) {
-                        Ty::Object(prev_obj) => prop_count >= prev_obj.properties.len(),
-                        _ => true,
-                    },
-                };
-                if should_set && prop_count > 0 {
-                    store.set_nominal_instance_ty(nom, final_id);
-                }
-            }
-            final_id
-        }
-        ExportedTy::Function(sig) => {
-            let imported = import_fn_sig(store, sig);
-            store.intern(Ty::Function(imported))
-        }
-        ExportedTy::Overloaded(sigs) => {
-            let imported: Vec<FnSig> = sigs.iter().map(|s| import_fn_sig(store, s)).collect();
-            store.intern(Ty::Overloaded(imported))
-        }
-        ExportedTy::Array(e) => {
-            let elem = import_ty(store, e);
-            store.array(elem)
-        }
-        ExportedTy::Tuple(items) => {
-            let ids: Vec<TypeId> = items.iter().map(|i| import_ty(store, i)).collect();
-            store.intern(Ty::Tuple(ids))
-        }
-        ExportedTy::Promise(inner) => {
-            let i = import_ty(store, inner);
-            store.promise(i)
-        }
-        ExportedTy::Map(k, v) => {
-            let ki = import_ty(store, k);
-            let vi = import_ty(store, v);
-            store.intern(Ty::Map(ki, vi))
-        }
-        ExportedTy::Set(v) => {
-            let vi = import_ty(store, v);
-            store.intern(Ty::Set(vi))
-        }
-    }
-}
-
-fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
-    FnSig {
-        params: sig
-            .params
-            .iter()
-            .map(|p| ParamTy {
-                name: p.name.clone(),
-                ty: import_ty(store, &p.ty),
-                optional: p.optional,
-            })
-            .collect(),
-        rest_param: sig.rest_param.as_deref().map(|r| import_ty(store, r)),
-        ret: import_ty(store, &sig.ret),
-        throws: sig.throws.iter().map(|t| import_ty(store, t)).collect(),
-        rejects: sig.rejects.iter().map(|t| import_ty(store, t)).collect(),
-        summary: sig.summary.clone(),
-        arity: sig.arity,
-        call_kind: sig.call_kind,
-        this_ty: sig.this_ty.as_deref().map(|t| import_ty(store, t)),
+            .map(|t| Box::new(export_ty_inline(store, t, depth, seen_nominals, arena))),
     }
 }

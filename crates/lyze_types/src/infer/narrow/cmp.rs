@@ -102,7 +102,7 @@ impl<'a> InferCtx<'a> {
             "bigint" => matches!(self.store.get(ty), Ty::BigInt | Ty::RefinedBigInt(_)),
             "symbol" => matches!(self.store.get(ty), Ty::Symbol | Ty::RefinedSymbol(_)),
             "undefined" => matches!(self.store.get(ty), Ty::Undefined | Ty::Void),
-            "function" => matches!(self.store.get(ty), Ty::Function(_) | Ty::Overloaded(_)),
+            "function" => matches!(self.store.get(ty), Ty::Callable(_)),
             "object" => matches!(
                 self.store.get(ty),
                 Ty::Object(_)
@@ -125,11 +125,11 @@ impl<'a> InferCtx<'a> {
             "bigint" => TypeStore::BIGINT,
             "symbol" => TypeStore::SYMBOL,
             "undefined" => TypeStore::UNDEFINED,
-            "function" => self.store.intern(Ty::Function(FnSig::simple(
+            "function" => self.store.function(FnSig::simple(
                 vec![],
-                Some(TypeStore::UNKNOWN),
-                TypeStore::UNKNOWN,
-            ))),
+                Some(TypeStore::DYNAMIC_UNRESOLVED),
+                TypeStore::DYNAMIC_UNRESOLVED,
+            )),
             "object" => TypeStore::UNKNOWN,
             _ => return cur,
         };
@@ -429,7 +429,7 @@ impl<'a> InferCtx<'a> {
             GuardAtom::Nullish(_) => self.keep_nullish(cur),
             GuardAtom::Truthy(_) => self.store.keep_truthy(cur),
             GuardAtom::InstanceOf { nominal_name, .. } => {
-                if let Some(nom) = self.store.nominal_by_name(nominal_name)
+                if let Some(nom) = self.store.stdlib_nominal_by_name(nominal_name)
                     && let Some(inst) = self.store.nominal_instance_ty(nom)
                 {
                     inst

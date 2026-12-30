@@ -123,7 +123,7 @@ impl<'a> InferCtx<'a> {
         let jsdoc = self.jsdoc_map.get(&b).copied();
         let harvested = self.harvest_fn_this_props(&func);
         if !harvested.is_empty() {
-            let nom = self.ensure_fn_prototype_nominal(b);
+            let nom = self.ensure_fn_prototype_nominal(b, env);
             let mut inst_ty = self
                 .store
                 .nominal_instance_ty(nom)
@@ -148,14 +148,29 @@ impl<'a> InferCtx<'a> {
         self.in_setup_fn_stack.remove(&b);
         self.checked_top_level_fns.insert(b);
         let existing_ty = env.get_binding(b);
-        let merged_fn_ty = if let Ty::Object(mut obj) = self.store.get(existing_ty).clone()
-            && !obj.properties.is_empty()
-            && let Ty::Function(new_sig) = self.store.get(fn_ty).clone()
-        {
-            obj.call_sig = Some(Box::new(new_sig));
-            self.store.intern(Ty::Object(obj))
-        } else {
-            fn_ty
+        let merged_fn_ty = match (
+            self.store.get(existing_ty).clone(),
+            self.store.get(fn_ty).clone(),
+        ) {
+            (Ty::Callable(old_c), Ty::Callable(mut new_c)) => {
+                for p in old_c.static_props {
+                    if !new_c.static_props.iter().any(|np| np.name == p.name) {
+                        new_c.static_props.push(p);
+                    }
+                }
+                if new_c.prototype_ty.is_none() {
+                    new_c.prototype_ty = old_c.prototype_ty;
+                }
+                if new_c.nominal.is_none() {
+                    new_c.nominal = old_c.nominal;
+                }
+                self.store.callable(new_c)
+            }
+            (Ty::Object(obj), Ty::Callable(mut new_c)) if !obj.properties.is_empty() => {
+                new_c.static_props = obj.properties;
+                self.store.callable(new_c)
+            }
+            _ => fn_ty,
         };
         self.define_binding_both(env, b, merged_fn_ty);
         if self.hir.root_stmts.iter().any(|&sid| {

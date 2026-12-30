@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use lyze_hir::{AssignTarget, Expr, ExprId, FunctionData, ObjectProp, Stmt, StmtId};
 
 use crate::infer::{FlowEnv, InferCtx};
-use crate::ty::{FnSig, NominalId, PropTy, Ty, TypeId, TypeStore};
+use crate::ty::{CallableTy, FnCallKind, FnSig, NominalId, PropTy, Ty, TypeId, TypeStore};
 
 use super::{PropEntry, prop_visibility};
 
@@ -25,24 +25,19 @@ impl<'a> InferCtx<'a> {
             return (obj.nominal, Some(sc_ty));
         }
         match self.store.get(sc_ty).clone() {
-            Ty::Function(sig) => {
-                let nom = match self.store.get(sig.ret) {
-                    Ty::Object(obj) => obj.nominal,
-                    _ => None,
-                };
-                (nom, Some(sc_ty))
-            }
-            Ty::Object(obj) => {
-                let nom = obj
-                    .ctor_sig
-                    .as_deref()
+            Ty::Callable(c) => {
+                let nom = c
+                    .ctor_sigs
+                    .first()
+                    .or_else(|| c.call_sigs.first())
                     .and_then(|sig| match self.store.get(sig.ret) {
-                        Ty::Object(ret_obj) => ret_obj.nominal,
+                        Ty::Object(obj) => obj.nominal,
                         _ => None,
                     })
-                    .or(obj.nominal);
+                    .or(c.nominal);
                 (nom, Some(sc_ty))
             }
+            Ty::Object(obj) => (obj.nominal, Some(sc_ty)),
             _ => (None, None),
         }
     }
@@ -52,22 +47,37 @@ impl<'a> InferCtx<'a> {
         static_props: &BTreeMap<Box<str>, PropEntry>,
         ctor_sig: FnSig,
     ) -> TypeId {
-        if static_props.is_empty() {
-            self.store.intern(Ty::Function(ctor_sig))
-        } else {
-            let props_vec = static_props
-                .iter()
-                .map(|(name, entry)| PropTy {
-                    name: name.clone(),
-                    ty: entry.ty,
-                    optional: entry.optional,
-                    readonly: entry.readonly,
-                    visibility: entry.visibility,
-                })
-                .collect();
-            self.store
-                .object_with_ctor(props_vec, None, None, Some(Box::new(ctor_sig)))
-        }
+        let is_abstract_ctor = matches!(
+            ctor_sig.call_kind,
+            FnCallKind::ClassCtor { is_abstract: true }
+        );
+        let prototype_ty = match self.store.get(ctor_sig.ret) {
+            Ty::Object(_) => Some(ctor_sig.ret),
+            _ => None,
+        };
+        let nominal = match self.store.get(ctor_sig.ret) {
+            Ty::Object(o) => o.nominal,
+            _ => None,
+        };
+        let props_vec = static_props
+            .iter()
+            .map(|(name, entry)| PropTy {
+                name: name.clone(),
+                ty: entry.ty,
+                optional: entry.optional,
+                readonly: entry.readonly,
+                visibility: entry.visibility,
+            })
+            .collect();
+        self.store.callable(CallableTy {
+            call_sigs: Vec::new(),
+            ctor_sigs: vec![ctor_sig],
+            is_abstract_ctor,
+            static_props: props_vec,
+            prototype_ty,
+            nominal,
+            open: !self.options.strict,
+        })
     }
 
     pub(super) fn harvest_this_props_in_stmts(

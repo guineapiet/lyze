@@ -232,7 +232,9 @@ impl<'a> InferCtx<'a> {
 
         if let Some(pt) = lookup_member_on_type(&mut self.store, ty, prop) {
             pt
-        } else if matches!(self.store.get(ty), Ty::Object(obj) if obj.open) {
+        } else if matches!(self.store.get(ty), Ty::Object(obj) if obj.open)
+            || matches!(self.store.get(ty), Ty::Callable(c) if c.open)
+        {
             TypeStore::DYNAMIC_OPEN_PROP
         } else {
             if !suppress_missing && !matches!(self.store.get(ty), Ty::Never | Ty::Error) {
@@ -280,7 +282,7 @@ impl<'a> InferCtx<'a> {
                 {
                     return p.ty;
                 }
-                obj.index_signature.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
+                obj.string_index.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
             }
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
             _ => TypeStore::DYNAMIC_UNRESOLVED,

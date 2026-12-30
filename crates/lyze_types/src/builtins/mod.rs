@@ -1,23 +1,19 @@
 mod dom;
 pub(crate) mod exceptions;
+mod lookup;
 mod primitives;
 
 use std::collections::HashMap;
 
 use crate::domain::NumDomain;
-use crate::stdlib_bridge::{
-    ensure_stdlib_nominal, materialize_stdlib_global, materialize_stdlib_member,
-};
+use crate::stdlib_bridge::{ensure_stdlib_nominal, materialize_stdlib_global};
 use crate::ty::{FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
 pub(crate) use self::dom::abort_signal_with_reason;
 use self::dom::{build_dom_overlay, make_error_hierarchy};
-use self::exceptions::{apply_global_effects, apply_member_effects};
+use self::exceptions::apply_global_effects;
+pub(crate) use self::lookup::lookup_member_on_type;
 pub use self::primitives::list_properties;
-use self::primitives::{
-    lookup_array_member, lookup_boolean_member, lookup_map_member, lookup_number_member,
-    lookup_object_proto_member, lookup_promise_member, lookup_set_member, lookup_string_member,
-};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EnvKind {
@@ -68,7 +64,7 @@ pub(super) fn opt_prop(name: &str, ty: TypeId) -> PropTy {
 }
 
 pub(super) fn fn_ty(store: &mut TypeStore, params: Vec<ParamTy>, ret: TypeId) -> TypeId {
-    store.intern(Ty::Function(FnSig::simple(params, None, ret)))
+    store.function(FnSig::simple(params, None, ret))
 }
 
 pub(super) fn fn_ty_throws(
@@ -79,7 +75,7 @@ pub(super) fn fn_ty_throws(
 ) -> TypeId {
     let mut sig = FnSig::simple(params, None, ret);
     sig.throws = throws;
-    store.intern(Ty::Function(sig))
+    store.function(sig)
 }
 
 pub(super) fn fn_ty_rejects(
@@ -90,7 +86,7 @@ pub(super) fn fn_ty_rejects(
 ) -> TypeId {
     let mut sig = FnSig::simple(params, None, ret);
     sig.rejects = rejects;
-    store.intern(Ty::Function(sig))
+    store.function(sig)
 }
 
 pub(super) fn fn_rest(
@@ -99,7 +95,7 @@ pub(super) fn fn_rest(
     rest: TypeId,
     ret: TypeId,
 ) -> TypeId {
-    store.intern(Ty::Function(FnSig::simple(params, Some(rest), ret)))
+    store.function(FnSig::simple(params, Some(rest), ret))
 }
 
 pub(super) fn make_ctor_obj(
@@ -110,9 +106,17 @@ pub(super) fn make_ctor_obj(
 ) -> TypeId {
     let ctor_name = format!("{name}Constructor");
     let nom = store
-        .nominal_by_name(&ctor_name)
-        .unwrap_or_else(|| store.new_nominal(ctor_name, None));
-    let ty = store.object_with_ctor(props, None, Some(nom), Some(Box::new(ctor_sig)));
+        .stdlib_nominal_by_name(&ctor_name)
+        .unwrap_or_else(|| store.new_stdlib_nominal(ctor_name, None));
+    let ty = store.callable(crate::ty::CallableTy {
+        call_sigs: Vec::new(),
+        ctor_sigs: vec![ctor_sig],
+        is_abstract_ctor: false,
+        static_props: props,
+        prototype_ty: None,
+        nominal: Some(nom),
+        open: false,
+    });
     store.set_nominal_instance_ty(nom, ty);
     ty
 }
@@ -539,119 +543,6 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     Builtins {
         globals,
         ctor_instances,
-    }
-}
-
-pub(crate) fn lookup_member_on_type(
-    store: &mut TypeStore,
-    ty: TypeId,
-    prop_name: &str,
-) -> Option<TypeId> {
-    let cloned = store.get(ty).clone();
-    match cloned {
-        Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
-        Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "String", prop_name)),
-        Ty::RefinedString(sd) => {
-            if prop_name == "length" {
-                return Some(store.refined_number(sd.len));
-            }
-            lookup_string_member(store, prop_name)
-                .or_else(|| materialize_stdlib_member(store, "String", prop_name))
-        }
-        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => {
-            lookup_number_member(store, prop_name)
-                .or_else(|| materialize_stdlib_member(store, "Number", prop_name))
-        }
-        Ty::BigInt | Ty::RefinedBigInt(_) => match prop_name {
-            "toString" => Some(fn_ty(
-                store,
-                vec![opt_param("radix", TypeStore::NUMBER)],
-                TypeStore::STRING,
-            )),
-            "valueOf" => Some(fn_ty(store, vec![], TypeStore::BIGINT)),
-            _ => materialize_stdlib_member(store, "BigInt", prop_name),
-        },
-        Ty::Symbol | Ty::RefinedSymbol(_) => match prop_name {
-            "toString" => Some(fn_ty(store, vec![], TypeStore::STRING)),
-            "valueOf" => Some(fn_ty(store, vec![], TypeStore::SYMBOL)),
-            "description" => Some(store.union([TypeStore::STRING, TypeStore::UNDEFINED])),
-            _ => materialize_stdlib_member(store, "Symbol", prop_name),
-        },
-        Ty::Boolean | Ty::BoolLiteral(_) => lookup_boolean_member(store, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Boolean", prop_name)),
-        Ty::Array(elem) => lookup_array_member(store, elem, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Array", prop_name)),
-        Ty::Tuple(items) => {
-            if prop_name == "length" {
-                return Some(store.number_lit((items.len() as f64).to_bits()));
-            }
-            if let Ok(idx) = prop_name.parse::<usize>()
-                && let Some(&item) = items.get(idx)
-            {
-                return Some(item);
-            }
-            let elem = store.union(items);
-            lookup_array_member(store, elem, prop_name)
-                .or_else(|| materialize_stdlib_member(store, "Array", prop_name))
-        }
-        Ty::Promise(inner) => lookup_promise_member(store, inner, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Promise", prop_name)),
-        Ty::Map(k, v) => lookup_map_member(store, k, v, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Map", prop_name)),
-        Ty::Set(v) => lookup_set_member(store, v, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Set", prop_name)),
-        Ty::Object(obj) => {
-            if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop_name) {
-                return Some(p.ty);
-            }
-            if let Some(idx_ty) = obj.index_signature {
-                return Some(idx_ty);
-            }
-            if let Some(nom) = obj.nominal
-                && let Some(canon_ty) = store.nominal_instance_ty(nom)
-                && let Ty::Object(canon_obj) = store.get(canon_ty)
-                && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
-            {
-                return Some(p.ty);
-            }
-            if let Some(mut parent) = store_parent(store, obj.nominal) {
-                let mut steps = 0usize;
-                while let Some(pid) = parent {
-                    if let Some(pty) = store.nominal_instance_ty(pid)
-                        && let Ty::Object(pobj) = store.get(pty)
-                        && let Some(p) = pobj.properties.iter().find(|p| &*p.name == prop_name)
-                    {
-                        return Some(p.ty);
-                    }
-                    parent = store.nominal_parent(pid);
-                    steps += 1;
-                    if steps > 32 {
-                        break;
-                    }
-                }
-            }
-            if let Some(nom) = obj.nominal {
-                let nom_name = store.nominal_name(nom).to_owned();
-                if let Some(mty) = materialize_stdlib_member(store, &nom_name, prop_name) {
-                    return Some(apply_member_effects(store, &nom_name, prop_name, mty));
-                }
-            }
-            lookup_object_proto_member(store, prop_name)
-        }
-        Ty::Function(_) | Ty::Overloaded(_) => match prop_name {
-            "length" => Some(store.refined_number(NumDomain::non_negative_int())),
-            "name" => Some(TypeStore::STRING),
-            "prototype" => Some(store.open_object(Vec::new(), None, None)),
-            "call" | "apply" | "bind" => Some(fn_rest(
-                store,
-                vec![opt_param("thisArg", TypeStore::UNKNOWN)],
-                TypeStore::UNKNOWN,
-                TypeStore::ANY,
-            )),
-            _ => None,
-        },
-        _ => None,
     }
 }
 

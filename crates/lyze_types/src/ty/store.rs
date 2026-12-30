@@ -2,16 +2,19 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
-use super::{DynamicReason, FnSig, NominalId, ObjectTy, PropTy, PropVisibility, Ty, TypeId};
+use super::{
+    ArityMode, CallableTy, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, ObjectTy,
+    PropTy, PropVisibility, Ty, TypeId,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeStore {
     types: Vec<Ty>,
     intern_map: HashMap<Ty, TypeId>,
-    nominal_names: Vec<Box<str>>,
-    nominal_parents: Vec<Option<NominalId>>,
-    nominal_by_name: HashMap<Box<str>, NominalId>,
-    nominal_instance_tys: Vec<Option<TypeId>>,
+    pub(super) nominal_keys: Vec<NominalKey>,
+    pub(super) nominal_parents: Vec<Option<NominalId>>,
+    pub(super) nominal_by_key: HashMap<NominalKey, NominalId>,
+    pub(super) nominal_instance_tys: Vec<Option<TypeId>>,
 }
 
 impl Default for TypeStore {
@@ -43,9 +46,9 @@ impl TypeStore {
         let mut store = Self {
             types: Vec::with_capacity(64),
             intern_map: HashMap::with_capacity(64),
-            nominal_names: Vec::new(),
+            nominal_keys: Vec::new(),
             nominal_parents: Vec::new(),
-            nominal_by_name: HashMap::new(),
+            nominal_by_key: HashMap::new(),
             nominal_instance_tys: Vec::new(),
         };
         let pre = [
@@ -89,85 +92,6 @@ impl TypeStore {
         &self.types[id.0 as usize]
     }
 
-    pub fn new_nominal(
-        &mut self,
-        name: impl Into<Box<str>>,
-        parent: Option<NominalId>,
-    ) -> NominalId {
-        let name: Box<str> = name.into();
-        let id = NominalId(self.nominal_names.len() as u32);
-        self.nominal_by_name.insert(name.clone(), id);
-        self.nominal_names.push(name);
-        self.nominal_parents.push(parent);
-        self.nominal_instance_tys.push(None);
-        id
-    }
-
-    pub fn nominal_by_name(&self, name: &str) -> Option<NominalId> {
-        self.nominal_by_name.get(name).copied()
-    }
-
-    pub fn nominal_name(&self, id: NominalId) -> &str {
-        &self.nominal_names[id.0 as usize]
-    }
-
-    pub fn nominal_parent(&self, id: NominalId) -> Option<NominalId> {
-        self.nominal_parents[id.0 as usize]
-    }
-
-    pub fn set_nominal_parent(&mut self, id: NominalId, parent: Option<NominalId>) {
-        if let Some(p) = parent
-            && p == id
-        {
-            return;
-        }
-        self.nominal_parents[id.0 as usize] = parent;
-    }
-
-    pub fn find_prop_owner(&self, start: NominalId, prop: &str) -> Option<NominalId> {
-        let mut cur = Some(start);
-        let mut owner = None;
-        let mut steps = 0usize;
-        while let Some(id) = cur {
-            if let Some(inst) = self.nominal_instance_tys[id.0 as usize]
-                && let Ty::Object(obj) = self.get(inst)
-                && obj.properties.iter().any(|p| &*p.name == prop)
-            {
-                owner = Some(id);
-            }
-            cur = self.nominal_parents[id.0 as usize];
-            steps += 1;
-            if steps > self.nominal_parents.len() {
-                break;
-            }
-        }
-        owner
-    }
-
-    pub fn set_nominal_instance_ty(&mut self, id: NominalId, ty: TypeId) {
-        self.nominal_instance_tys[id.0 as usize] = Some(ty);
-    }
-
-    pub fn nominal_instance_ty(&self, id: NominalId) -> Option<TypeId> {
-        self.nominal_instance_tys[id.0 as usize]
-    }
-
-    pub fn is_nominal_subtype(&self, sub: NominalId, sup: NominalId) -> bool {
-        let mut cur = Some(sub);
-        let mut steps = 0usize;
-        while let Some(id) = cur {
-            if id == sup {
-                return true;
-            }
-            cur = self.nominal_parents[id.0 as usize];
-            steps += 1;
-            if steps > self.nominal_parents.len() {
-                break;
-            }
-        }
-        false
-    }
-
     pub fn object(&mut self, properties: Vec<PropTy>) -> TypeId {
         self.object_full(properties, None, None)
     }
@@ -175,99 +99,145 @@ impl TypeStore {
     pub fn object_full(
         &mut self,
         properties: Vec<PropTy>,
-        index_signature: Option<TypeId>,
+        string_index: Option<TypeId>,
         nominal: Option<NominalId>,
     ) -> TypeId {
-        self.object_with_ctor(properties, index_signature, nominal, None)
+        self.object_with_init(properties, string_index, None, nominal, Vec::new(), false)
     }
 
-    pub fn object_with_ctor(
+    pub fn object_split_index(
         &mut self,
         properties: Vec<PropTy>,
-        index_signature: Option<TypeId>,
+        string_index: Option<TypeId>,
+        number_index: Option<TypeId>,
         nominal: Option<NominalId>,
-        ctor_sig: Option<Box<FnSig>>,
     ) -> TypeId {
-        self.object_with_ctor_and_init(properties, index_signature, nominal, ctor_sig, Vec::new())
-    }
-
-    pub fn object_with_ctor_and_init(
-        &mut self,
-        mut properties: Vec<PropTy>,
-        index_signature: Option<TypeId>,
-        nominal: Option<NominalId>,
-        ctor_sig: Option<Box<FnSig>>,
-        init_fields: Vec<(Box<str>, TypeId)>,
-    ) -> TypeId {
-        properties.sort_by(|a, b| a.name.cmp(&b.name));
-        properties.dedup_by(|a, b| a.name == b.name);
-        self.intern(Ty::Object(ObjectTy {
+        self.object_with_init(
             properties,
-            index_signature,
+            string_index,
+            number_index,
             nominal,
-            call_sig: None,
-            ctor_sig,
-            init_fields,
-            open: false,
-        }))
+            Vec::new(),
+            false,
+        )
     }
 
-    pub fn object_with_call_and_ctor(
+    pub fn object_with_init(
         &mut self,
         mut properties: Vec<PropTy>,
-        index_signature: Option<TypeId>,
+        string_index: Option<TypeId>,
+        number_index: Option<TypeId>,
         nominal: Option<NominalId>,
-        call_sig: Option<Box<FnSig>>,
-        ctor_sig: Option<Box<FnSig>>,
+        init_fields: Vec<(Box<str>, TypeId)>,
         open: bool,
     ) -> TypeId {
         properties.sort_by(|a, b| a.name.cmp(&b.name));
         properties.dedup_by(|a, b| a.name == b.name);
         self.intern(Ty::Object(ObjectTy {
             properties,
-            index_signature,
+            string_index,
+            number_index,
             nominal,
-            call_sig,
-            ctor_sig,
-            init_fields: Vec::new(),
+            init_fields,
             open,
         }))
     }
 
     pub fn open_object(
         &mut self,
-        mut properties: Vec<PropTy>,
-        index_signature: Option<TypeId>,
+        properties: Vec<PropTy>,
+        string_index: Option<TypeId>,
         nominal: Option<NominalId>,
     ) -> TypeId {
-        properties.sort_by(|a, b| a.name.cmp(&b.name));
-        properties.dedup_by(|a, b| a.name == b.name);
-        self.intern(Ty::Object(ObjectTy {
-            properties,
-            index_signature,
-            nominal,
-            call_sig: None,
-            ctor_sig: None,
-            init_fields: Vec::new(),
-            open: true,
+        self.object_with_init(properties, string_index, None, nominal, Vec::new(), true)
+    }
+
+    pub fn callable(&mut self, mut c: CallableTy) -> TypeId {
+        c.static_props.sort_by(|a, b| a.name.cmp(&b.name));
+        c.static_props.dedup_by(|a, b| a.name == b.name);
+        self.intern(Ty::Callable(c))
+    }
+
+    pub fn function(&mut self, sig: FnSig) -> TypeId {
+        let open = matches!(sig.arity, ArityMode::PlainJs);
+        let ctor_sigs = match sig.call_kind {
+            FnCallKind::Function => vec![sig.clone()],
+            FnCallKind::NonConstructible => Vec::new(),
+            FnCallKind::ClassCtor { .. } => vec![sig.clone()],
+        };
+        let is_abstract_ctor = matches!(sig.call_kind, FnCallKind::ClassCtor { is_abstract: true });
+        let call_sigs = match sig.call_kind {
+            FnCallKind::ClassCtor { .. } => Vec::new(),
+            FnCallKind::Function | FnCallKind::NonConstructible => vec![sig],
+        };
+        self.intern(Ty::Callable(CallableTy {
+            call_sigs,
+            ctor_sigs,
+            is_abstract_ctor,
+            static_props: Vec::new(),
+            prototype_ty: None,
+            nominal: None,
+            open,
+        }))
+    }
+
+    pub fn overloaded(&mut self, sigs: Vec<FnSig>) -> TypeId {
+        if sigs.len() == 1 {
+            return self.function(sigs.into_iter().next().unwrap());
+        }
+        let open = sigs.iter().any(|s| matches!(s.arity, ArityMode::PlainJs));
+        let ctor_sigs: Vec<FnSig> = sigs
+            .iter()
+            .filter(|s| !matches!(s.call_kind, FnCallKind::NonConstructible))
+            .cloned()
+            .collect();
+        self.intern(Ty::Callable(CallableTy {
+            call_sigs: sigs,
+            ctor_sigs,
+            is_abstract_ctor: false,
+            static_props: Vec::new(),
+            prototype_ty: None,
+            nominal: None,
+            open,
         }))
     }
 
     pub fn set_object_open(&mut self, obj_id: TypeId, open: bool) -> TypeId {
-        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
-            if obj.open == open {
-                return obj_id;
+        match self.get(obj_id).clone() {
+            Ty::Object(mut obj) => {
+                if obj.open == open {
+                    return obj_id;
+                }
+                obj.open = open;
+                self.intern(Ty::Object(obj))
             }
-            obj.open = open;
+            Ty::Callable(mut c) => {
+                if c.open == open {
+                    return obj_id;
+                }
+                c.open = open;
+                self.intern(Ty::Callable(c))
+            }
+            _ => obj_id,
+        }
+    }
+
+    pub fn set_object_index_sig(&mut self, obj_id: TypeId, idx_ty: TypeId) -> TypeId {
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            obj.string_index = Some(match obj.string_index {
+                Some(prev) => self.union([prev, idx_ty]),
+                None => idx_ty,
+            });
+            obj.open = true;
             self.intern(Ty::Object(obj))
         } else {
             obj_id
         }
     }
 
-    pub fn set_object_index_sig(&mut self, obj_id: TypeId, idx_ty: TypeId) -> TypeId {
+    pub fn set_object_number_index(&mut self, obj_id: TypeId, idx_ty: TypeId) -> TypeId {
         if let Ty::Object(mut obj) = self.get(obj_id).clone() {
-            obj.index_signature = Some(match obj.index_signature {
+            obj.number_index = Some(match obj.number_index {
                 Some(prev) => self.union([prev, idx_ty]),
                 None => idx_ty,
             });
@@ -395,14 +365,11 @@ impl TypeStore {
         if flat.is_empty() {
             return Self::NEVER;
         }
-        if flat.contains(&Self::ANY) {
-            return Self::ANY;
-        }
-        if flat.contains(&Self::UNKNOWN) {
-            return Self::UNKNOWN;
-        }
         if flat.contains(&Self::ERROR) {
             return Self::ERROR;
+        }
+        if flat.contains(&Self::ANY) {
+            return Self::ANY;
         }
         if let Some(&dyn_id) = flat
             .iter()
@@ -410,6 +377,9 @@ impl TypeStore {
             .min()
         {
             return dyn_id;
+        }
+        if flat.contains(&Self::UNKNOWN) {
+            return Self::UNKNOWN;
         }
 
         let has_number = flat.contains(&Self::NUMBER);
@@ -538,24 +508,42 @@ impl TypeStore {
 
     pub fn merge_object_prop(&mut self, obj_id: TypeId, name: &str, prop_ty: TypeId) -> TypeId {
         let widened = self.widen_union_literals(prop_ty);
-        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
-            if let Some(existing) = obj.properties.iter_mut().find(|p| &*p.name == name) {
-                let old_ty = existing.ty;
-                existing.ty = self.union([old_ty, widened]);
-                existing.optional = false;
-            } else {
-                obj.properties.push(PropTy {
-                    name: name.into(),
-                    ty: widened,
-                    optional: false,
-                    readonly: false,
-                    visibility: PropVisibility::Public,
-                });
-                obj.properties.sort_by(|a, b| a.name.cmp(&b.name));
+        match self.get(obj_id).clone() {
+            Ty::Object(mut obj) => {
+                if let Some(existing) = obj.properties.iter_mut().find(|p| &*p.name == name) {
+                    let old_ty = existing.ty;
+                    existing.ty = self.union([old_ty, widened]);
+                    existing.optional = false;
+                } else {
+                    obj.properties.push(PropTy {
+                        name: name.into(),
+                        ty: widened,
+                        optional: false,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    });
+                    obj.properties.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+                self.intern(Ty::Object(obj))
             }
-            self.intern(Ty::Object(obj))
-        } else {
-            obj_id
+            Ty::Callable(mut c) => {
+                if let Some(existing) = c.static_props.iter_mut().find(|p| &*p.name == name) {
+                    let old_ty = existing.ty;
+                    existing.ty = self.union([old_ty, widened]);
+                    existing.optional = false;
+                } else {
+                    c.static_props.push(PropTy {
+                        name: name.into(),
+                        ty: widened,
+                        optional: false,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    });
+                    c.static_props.sort_by(|a, b| a.name.cmp(&b.name));
+                }
+                self.intern(Ty::Callable(c))
+            }
+            _ => obj_id,
         }
     }
 

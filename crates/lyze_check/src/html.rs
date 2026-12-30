@@ -234,6 +234,7 @@ fn process_embedded_script(
     let hir = unit_hir(db, unit);
     let unit_sm = unit_source_map(db, unit);
 
+    let mut imported_nominals = Vec::new();
     let imported_types = if script.kind == ScriptKind::Module {
         let host_ctx = HostContext::new(db, HostContextKind::HtmlHost(file));
         resolve_unit_imports(
@@ -244,6 +245,7 @@ fn process_embedded_script(
             base_offset,
             host_ctx,
             diagnostics.as_deref_mut(),
+            &mut imported_nominals,
         )
     } else {
         Vec::new()
@@ -260,7 +262,9 @@ fn process_embedded_script(
         &InferOptions {
             strict: options.strict,
             env: EnvKind::Browser,
+            file_hash: crate::path_file_hash(db, file),
             external_globals,
+            imported_nominals,
             imported_types,
             cjs_requires: Vec::new(),
             html_dom,

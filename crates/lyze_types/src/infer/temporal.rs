@@ -316,7 +316,7 @@ pub(super) fn is_deferred_callback_call(
 
 pub(super) fn extract_fn_param_sig_hint(ty: TypeId, store: &TypeStore) -> Option<FnSig> {
     match store.get(ty) {
-        Ty::Function(s) => Some(s.clone()),
+        Ty::Callable(c) => c.call_sigs.first().cloned(),
         _ => None,
     }
 }

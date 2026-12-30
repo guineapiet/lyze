@@ -5,7 +5,7 @@ use lyze_stdlib::model::{StdlibFnSig, StdlibType};
 
 use crate::builtins::EnvKind;
 use crate::domain::NumDomain;
-use crate::ty::{FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
+use crate::ty::{CallableTy, FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
 const MAX_NOMINAL_DEPTH: u8 = 16;
 const MAX_TYPE_DEPTH: u8 = 6;
@@ -21,7 +21,7 @@ fn ensure_stdlib_nominal_inner(
     depth: u8,
     visited: &mut HashSet<Box<str>>,
 ) -> TypeId {
-    if let Some(nom) = store.nominal_by_name(iface_name) {
+    if let Some(nom) = store.stdlib_nominal_by_name(iface_name) {
         if let Some(inst) = store.nominal_instance_ty(nom) {
             return inst;
         }
@@ -39,12 +39,28 @@ fn ensure_stdlib_nominal_inner(
         let &parent_id = iface.extends.first()?;
         let parent_name = reg.str_at(parent_id);
         let _ = ensure_stdlib_nominal_inner(store, parent_name, depth + 1, visited);
-        store.nominal_by_name(parent_name)
+        store.stdlib_nominal_by_name(parent_name)
     });
 
-    if let Some(nom) = store.nominal_by_name(iface_name)
+    if let Some(nom) = store.stdlib_nominal_by_name(iface_name)
         && let Some(inst) = store.nominal_instance_ty(nom)
     {
+        return inst;
+    }
+
+    if iface_name == "Function" {
+        let nom = store.new_stdlib_nominal("Function", parent_nom);
+        let any_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), TypeStore::ANY);
+        let inst = store.callable(CallableTy {
+            call_sigs: vec![any_sig.clone()],
+            ctor_sigs: vec![any_sig],
+            is_abstract_ctor: false,
+            static_props: Vec::new(),
+            prototype_ty: None,
+            nominal: Some(nom),
+            open: true,
+        });
+        store.set_nominal_instance_ty(nom, inst);
         return inst;
     }
 
@@ -60,22 +76,29 @@ fn ensure_stdlib_nominal_inner(
             .collect();
         let fn_ty = match sigs.len() {
             1 => {
-                let sig = sigs
-                    .into_iter()
-                    .next()
-                    .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
-                store.intern(Ty::Function(sig))
+                let sig = sigs.into_iter().next().unwrap_or_else(|| {
+                    FnSig::simple(Vec::new(), None, TypeStore::DYNAMIC_UNRESOLVED)
+                });
+                store.function(sig)
             }
-            _ => store.intern(Ty::Overloaded(sigs)),
+            _ => store.overloaded(sigs),
         };
         return fn_ty;
     }
-    let nom = store.new_nominal(iface_name, parent_nom);
+    let nom = store.new_stdlib_nominal(iface_name, parent_nom);
     let placeholder = store.object_full(Vec::new(), None, Some(nom));
     store.set_nominal_instance_ty(nom, placeholder);
     if let Some(ctor) = first_ctor {
         let converted = convert_fn_sig(store, &ctor, 0);
-        let inst = store.object_with_ctor(Vec::new(), None, Some(nom), Some(Box::new(converted)));
+        let inst = store.callable(CallableTy {
+            call_sigs: Vec::new(),
+            ctor_sigs: vec![converted],
+            is_abstract_ctor: false,
+            static_props: Vec::new(),
+            prototype_ty: Some(placeholder),
+            nominal: Some(nom),
+            open: false,
+        });
         store.set_nominal_instance_ty(nom, inst);
         inst
     } else {
@@ -161,7 +184,7 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
         }
         StdlibType::Fn(sig) => {
             let converted = convert_fn_sig(store, sig, depth + 1);
-            store.intern(Ty::Function(converted))
+            store.function(converted)
         }
         StdlibType::Overloaded(sigs) => {
             let converted: Vec<FnSig> = sigs
@@ -169,15 +192,14 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
                 .map(|s| convert_fn_sig(store, s, depth + 1))
                 .collect();
             match converted.len() {
-                0 => TypeStore::UNKNOWN,
+                0 => TypeStore::DYNAMIC_UNRESOLVED,
                 1 => {
-                    let sig = converted
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
-                    store.intern(Ty::Function(sig))
+                    let sig = converted.into_iter().next().unwrap_or_else(|| {
+                        FnSig::simple(Vec::new(), None, TypeStore::DYNAMIC_UNRESOLVED)
+                    });
+                    store.function(sig)
                 }
-                _ => store.intern(Ty::Overloaded(converted)),
+                _ => store.overloaded(converted),
             }
         }
         StdlibType::Object(props) => {
@@ -209,7 +231,7 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
             ) {
                 return TypeStore::ANY;
             }
-            if let Some(nom) = store.nominal_by_name(name)
+            if let Some(nom) = store.stdlib_nominal_by_name(name)
                 && let Some(inst) = store.nominal_instance_ty(nom)
             {
                 return inst;
@@ -243,34 +265,35 @@ pub(crate) fn materialize_stdlib_global(
             let iface_name = reg.str_at(*iface_id);
             if let Some(iface) = reg.lookup_interface(iface_name) {
                 let _ = ensure_stdlib_nominal(store, iface_name);
-                let nom = store.nominal_by_name(iface_name);
-                if let Some(first_ctor) = iface.ctor_sigs.first() {
-                    let mut ctor_sig = convert_fn_sig(store, first_ctor, 0);
-                    if matches!(store.get(ctor_sig.ret), Ty::Unknown)
-                        && let Some(inst) = ctor_instance
-                    {
-                        ctor_sig.ret = inst;
-                    }
-                    let index_sig = iface
-                        .index_sig
-                        .as_ref()
-                        .map(|t| convert_stdlib_type(store, t, 1));
-                    store.object_with_ctor(Vec::new(), index_sig, nom, Some(Box::new(ctor_sig)))
-                } else if !iface.call_sigs.is_empty() {
-                    let sigs: Vec<FnSig> = iface
-                        .call_sigs
-                        .iter()
-                        .map(|s| convert_fn_sig(store, s, 0))
-                        .collect();
-                    if sigs.len() == 1 {
-                        let sig = sigs
-                            .into_iter()
-                            .next()
-                            .unwrap_or_else(|| FnSig::simple(Vec::new(), None, TypeStore::UNKNOWN));
-                        store.intern(Ty::Function(sig))
-                    } else {
-                        store.intern(Ty::Overloaded(sigs))
-                    }
+                let nom = store.stdlib_nominal_by_name(iface_name);
+                let ctor_sigs: Vec<FnSig> = iface
+                    .ctor_sigs
+                    .iter()
+                    .map(|cs| {
+                        let mut ctor_sig = convert_fn_sig(store, cs, 0);
+                        if matches!(store.get(ctor_sig.ret), Ty::Unknown)
+                            && let Some(inst) = ctor_instance
+                        {
+                            ctor_sig.ret = inst;
+                        }
+                        ctor_sig
+                    })
+                    .collect();
+                let call_sigs: Vec<FnSig> = iface
+                    .call_sigs
+                    .iter()
+                    .map(|s| convert_fn_sig(store, s, 0))
+                    .collect();
+                if !ctor_sigs.is_empty() || !call_sigs.is_empty() {
+                    store.callable(CallableTy {
+                        call_sigs,
+                        ctor_sigs,
+                        is_abstract_ctor: false,
+                        static_props: Vec::new(),
+                        prototype_ty: ctor_instance,
+                        nominal: nom,
+                        open: false,
+                    })
                 } else {
                     ensure_stdlib_nominal(store, iface_name)
                 }
@@ -306,11 +329,18 @@ pub(crate) fn materialize_stdlib_global(
                 ctor_instance = Some(inst);
                 let ctor_name = format!("{name}Constructor");
                 let nom = store
-                    .nominal_by_name(&ctor_name)
-                    .unwrap_or_else(|| store.new_nominal(ctor_name, None));
+                    .stdlib_nominal_by_name(&ctor_name)
+                    .unwrap_or_else(|| store.new_stdlib_nominal(ctor_name, None));
                 let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
-                let ty =
-                    store.object_with_ctor(converted, None, Some(nom), Some(Box::new(ctor_sig)));
+                let ty = store.callable(CallableTy {
+                    call_sigs: Vec::new(),
+                    ctor_sigs: vec![ctor_sig],
+                    is_abstract_ctor: false,
+                    static_props: converted,
+                    prototype_ty: Some(inst),
+                    nominal: Some(nom),
+                    open: false,
+                });
                 store.set_nominal_instance_ty(nom, ty);
                 ty
             } else {

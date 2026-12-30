@@ -125,7 +125,7 @@ fn eval_atom(store: &TypeStore, atom: &GuardAtom, vals: &[TypeId]) -> Truth3 {
             if matches!(store.get(ty), Ty::Unknown | Ty::Any | Ty::Dynamic(_)) {
                 return Truth3::Maybe;
             }
-            if let Some(target_nom) = store.nominal_by_name(nominal_name)
+            if let Some(target_nom) = store.stdlib_nominal_by_name(nominal_name)
                 && let Ty::Object(obj) = store.get(ty)
                 && let Some(actual_nom) = obj.nominal
             {
@@ -279,7 +279,7 @@ fn eval_typeof(store: &TypeStore, ty: TypeId, tag: &str) -> Truth3 {
                 Truth3::False
             }
         }
-        Ty::Function(_) | Ty::Overloaded(_) => {
+        Ty::Callable(_) => {
             if tag == "function" {
                 Truth3::True
             } else {

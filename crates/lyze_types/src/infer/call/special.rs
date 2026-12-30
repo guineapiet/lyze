@@ -47,13 +47,15 @@ impl<'a> InferCtx<'a> {
         let has_spread = args.iter().any(|a| a.is_spread());
         let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
         if prop == "bind"
-            && let Ty::Function(mut sig) = self.store.get(recv_ty).clone()
+            && let Ty::Callable(mut c) = self.store.get(recv_ty).clone()
         {
             for &arg in &arg_ids {
                 let _ = self.infer_expr(arg, env, None);
             }
-            sig.this_ty = None;
-            return Some(self.store.intern(Ty::Function(sig)));
+            for sig in &mut c.call_sigs {
+                sig.this_ty = None;
+            }
+            return Some(self.store.callable(c));
         }
         if prop == "assign"
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
@@ -68,7 +70,7 @@ impl<'a> InferCtx<'a> {
             && let Expr::Ident { ref_id: fn_ref } = self.hir.exprs[fn_obj.0 as usize]
             && let Some(fn_b) = self.hir.references[fn_ref.0 as usize].resolved
         {
-            let nom = self.ensure_fn_prototype_nominal(fn_b);
+            let nom = self.ensure_fn_prototype_nominal(fn_b, env);
             let mut inst_ty = self
                 .store
                 .nominal_instance_ty(nom)
@@ -109,6 +111,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             self.store.set_nominal_instance_ty(nom, inst_ty);
+            self.set_fn_prototype_ty(fn_b, inst_ty, env);
             self.record_expr(arg0, inst_ty);
             return Some(inst_ty);
         }
@@ -403,7 +406,7 @@ impl<'a> InferCtx<'a> {
             }
             match prop {
                 "timeout" => {
-                    if let Some(nom) = self.store.nominal_by_name("TimeoutError")
+                    if let Some(nom) = self.store.stdlib_nominal_by_name("TimeoutError")
                         && let Some(timeout_err) = self.store.nominal_instance_ty(nom)
                     {
                         return Some(abort_signal_with_reason(&mut self.store, timeout_err));
@@ -418,7 +421,7 @@ impl<'a> InferCtx<'a> {
                     if let Some(r) = reason {
                         return Some(abort_signal_with_reason(&mut self.store, r));
                     }
-                    if let Some(nom) = self.store.nominal_by_name("AbortError")
+                    if let Some(nom) = self.store.stdlib_nominal_by_name("AbortError")
                         && let Some(abort_err) = self.store.nominal_instance_ty(nom)
                     {
                         return Some(abort_signal_with_reason(&mut self.store, abort_err));
@@ -445,7 +448,7 @@ impl<'a> InferCtx<'a> {
                             return Some(abort_signal_with_reason(&mut self.store, union_reason));
                         }
                     }
-                    if let Some(nom) = self.store.nominal_by_name("AbortSignal")
+                    if let Some(nom) = self.store.stdlib_nominal_by_name("AbortSignal")
                         && let Some(base) = self.store.nominal_instance_ty(nom)
                     {
                         return Some(base);
@@ -467,9 +470,7 @@ impl<'a> InferCtx<'a> {
                 TypeStore::VOID
             };
             let ret = self.store.promise(inner);
-            let fn_sig_ty = self
-                .store
-                .intern(Ty::Function(FnSig::simple(vec![], None, ret)));
+            let fn_sig_ty = self.store.function(FnSig::simple(vec![], None, ret));
             self.record_expr(callee, fn_sig_ty);
             return Some(ret);
         }
@@ -536,7 +537,7 @@ impl<'a> InferCtx<'a> {
                 } else {
                     TypeStore::UNKNOWN
                 };
-                let ctx_cb = self.store.intern(Ty::Function(FnSig::simple(
+                let ctx_cb = self.store.function(FnSig::simple(
                     vec![ParamTy {
                         name: "value".into(),
                         ty: cb_param_ty,
@@ -544,9 +545,10 @@ impl<'a> InferCtx<'a> {
                     }],
                     None,
                     TypeStore::ANY,
-                )));
+                ));
                 let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
-                if let Ty::Function(sig) = self.store.get(cb_ty)
+                if let Ty::Callable(c) = self.store.get(cb_ty)
+                    && let Some(sig) = c.call_sigs.first()
                     && sig.this_ty.is_some()
                 {
                     self.emit(
@@ -556,12 +558,14 @@ impl<'a> InferCtx<'a> {
                         Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
                     );
                 }
-                if let Ty::Function(sig) = self.store.get(cb_ty) {
+                if let Ty::Callable(c) = self.store.get(cb_ty)
+                    && let Some(sig) = c.call_sigs.first()
+                {
                     out_rejects.extend(sig.throws.iter().copied());
                     out_rejects.extend(sig.rejects.iter().copied());
                     sig.ret
                 } else {
-                    TypeStore::UNKNOWN
+                    self.placeholder_ty()
                 }
             } else {
                 inner_ty
@@ -574,7 +578,7 @@ impl<'a> InferCtx<'a> {
                 } else {
                     self.store.union(recv_rejects.clone())
                 };
-                let ctx_rej = self.store.intern(Ty::Function(FnSig::simple(
+                let ctx_rej = self.store.function(FnSig::simple(
                     vec![ParamTy {
                         name: "reason".into(),
                         ty: reason_ty,
@@ -582,9 +586,11 @@ impl<'a> InferCtx<'a> {
                     }],
                     None,
                     TypeStore::ANY,
-                )));
+                ));
                 let rej_ty = self.infer_expr(rej_expr, env, Some(ctx_rej));
-                if let Ty::Function(sig) = self.store.get(rej_ty) {
+                if let Ty::Callable(c) = self.store.get(rej_ty)
+                    && let Some(sig) = c.call_sigs.first()
+                {
                     out_rejects.extend(sig.throws.iter().copied());
                     out_rejects.extend(sig.rejects.iter().copied());
                 }

@@ -335,8 +335,9 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 let callee_ty = self.expr_types[callee.0 as usize];
-                if let Ty::Function(sig) = self.store.get(callee_ty).clone()
-                    && let Some(summary) = sig.summary
+                if let Ty::Callable(c) = self.store.get(callee_ty).clone()
+                    && let Some(sig) = c.call_sigs.first()
+                    && let Some(summary) = sig.summary.clone()
                     && let Some((wt, wf)) = summary.pred_corr
                 {
                     let guard = if truthy { wt } else { wf };

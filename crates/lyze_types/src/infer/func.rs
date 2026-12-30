@@ -70,8 +70,11 @@ impl<'a> InferCtx<'a> {
             false,
         );
         self.suppress_diagnostics = saved_suppress;
-        if !saved_suppress && let Ty::Function(sig) = self.store.get(ty).clone() {
-            self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig, is_entrypoint);
+        if !saved_suppress
+            && let Ty::Callable(c) = self.store.get(ty).clone()
+            && let Some(sig) = c.call_sigs.first()
+        {
+            self.queue_deferred_closure(expr_id, func, env, contextual_sig, sig, is_entrypoint);
         }
         ty
     }
@@ -268,7 +271,7 @@ impl<'a> InferCtx<'a> {
         }
         let mut all_throws: Vec<TypeId> = jsdoc_throws;
         for name in &compiled.declared_throws {
-            if let Some(nom) = self.store.nominal_by_name(name)
+            if let Some(nom) = self.store.stdlib_nominal_by_name(name)
                 && let Some(inst) = self.store.nominal_instance_ty(nom)
                 && !all_throws.contains(&inst)
             {
@@ -287,7 +290,33 @@ impl<'a> InferCtx<'a> {
         }
 
         let raw_ret = if let Some(exp) = body_expected_ret {
-            exp
+            if let Ty::Object(exp_obj) = self.store.get(exp).clone()
+                && returns.iter().any(
+                    |&r| matches!(self.store.get(r), Ty::Callable(c) if !c.call_sigs.is_empty()),
+                )
+            {
+                let mut call_sigs = Vec::new();
+                for &r in &returns {
+                    if let Ty::Callable(c) = self.store.get(r) {
+                        for s in &c.call_sigs {
+                            if !call_sigs.contains(s) {
+                                call_sigs.push(s.clone());
+                            }
+                        }
+                    }
+                }
+                self.store.callable(crate::ty::CallableTy {
+                    call_sigs,
+                    ctor_sigs: Vec::new(),
+                    is_abstract_ctor: false,
+                    static_props: exp_obj.properties,
+                    prototype_ty: None,
+                    nominal: exp_obj.nominal,
+                    open: true,
+                })
+            } else {
+                exp
+            }
         } else if returns.is_empty() {
             TypeStore::VOID
         } else {
@@ -339,7 +368,7 @@ impl<'a> InferCtx<'a> {
             None
         };
 
-        self.store.intern(Ty::Function(FnSig {
+        self.store.function(FnSig {
             params,
             rest_param,
             ret,
@@ -349,7 +378,7 @@ impl<'a> InferCtx<'a> {
             arity,
             call_kind,
             this_ty,
-        }))
+        })
     }
 }
 

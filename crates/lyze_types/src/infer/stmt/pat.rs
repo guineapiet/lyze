@@ -34,7 +34,7 @@ impl<'a> InferCtx<'a> {
                                 .into_iter()
                                 .filter(|p| !excluded.contains(p.name.as_ref()))
                                 .collect();
-                            self.store.object_full(rem, obj.index_signature, None)
+                            self.store.object_full(rem, obj.string_index, None)
                         }
                         Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
                         _ => self

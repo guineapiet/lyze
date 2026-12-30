@@ -67,18 +67,18 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
     let map_sn = store.intern(Ty::Map(TypeStore::STRING, TypeStore::NUMBER));
     let set_str = store.intern(Ty::Set(TypeStore::STRING));
 
-    let nom_et = store.new_nominal("EventTarget", None);
-    let nom_node = store.new_nominal("Node", Some(nom_et));
-    let nom_elem = store.new_nominal("Element", Some(nom_node));
-    let nom_html = store.new_nominal("HTMLElement", Some(nom_elem));
-    let nom_input = store.new_nominal("HTMLInputElement", Some(nom_html));
+    let nom_et = store.new_stdlib_nominal("EventTarget", None);
+    let nom_node = store.new_stdlib_nominal("Node", Some(nom_et));
+    let nom_elem = store.new_stdlib_nominal("Element", Some(nom_node));
+    let nom_html = store.new_stdlib_nominal("HTMLElement", Some(nom_elem));
+    let nom_input = store.new_stdlib_nominal("HTMLInputElement", Some(nom_html));
     let ty_et = store.object_full(vec![], None, Some(nom_et));
     let ty_node = store.object_full(vec![], None, Some(nom_node));
     let ty_elem = store.object_full(vec![], None, Some(nom_elem));
     let ty_html = store.object_full(vec![], None, Some(nom_html));
     let ty_input = store.object_full(vec![], None, Some(nom_input));
 
-    let fn_n_to_s = store.intern(Ty::Function(FnSig::simple(
+    let fn_n_to_s = store.function(FnSig::simple(
         vec![ParamTy {
             name: "x".into(),
             ty: TypeStore::NUMBER,
@@ -86,8 +86,8 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         }],
         None,
         TypeStore::STRING,
-    )));
-    let fn_u_to_s = store.intern(Ty::Function(FnSig::simple(
+    ));
+    let fn_u_to_s = store.function(FnSig::simple(
         vec![ParamTy {
             name: "x".into(),
             ty: TypeStore::UNKNOWN,
@@ -95,7 +95,7 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         }],
         None,
         TypeStore::STRING,
-    )));
+    ));
 
     let num_0_10 = store.refined_number(NumDomain::closed(0.0, 10.0, false, NanState::Latent));
     let num_0_1_open = store.refined_number(NumDomain::unit_open_hi());
