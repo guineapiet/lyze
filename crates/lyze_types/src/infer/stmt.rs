@@ -19,9 +19,6 @@ impl<'a> InferCtx<'a> {
             {
                 let jsdoc = self.jsdoc_map.get(&b).copied();
                 let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                if jsdoc.is_none_or(|j| j.params.is_empty()) {
-                    self.unannotated_fn_bindings.insert(b);
-                }
                 let ty = self.store.intern(Ty::Function(sig));
                 self.define_binding_both(env, b, ty);
             }
@@ -284,11 +281,6 @@ impl<'a> InferCtx<'a> {
                 let ty = self.infer_function(&func, env, None, jsdoc);
                 if let Some(b) = func.name {
                     self.define_binding_both(env, b, ty);
-                    if jsdoc.is_none_or(|j| j.params.is_empty()) {
-                        self.unannotated_fn_bindings.insert(b);
-                    } else {
-                        self.unannotated_fn_bindings.remove(&b);
-                    }
                 }
             }
             Stmt::ClassDecl(class) => {
@@ -395,18 +387,11 @@ impl<'a> InferCtx<'a> {
                 final_ty
             };
 
-            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
-                match &self.hir.exprs[init_expr.0 as usize] {
-                    Expr::Array(items) if items.is_empty() => {
-                        self.empty_arr_bindings.insert(*b, Vec::new());
-                    }
-                    Expr::Function(_)
-                        if jsdoc.is_none_or(|j| j.params.is_empty() && j.type_ann.is_none()) =>
-                    {
-                        self.unannotated_fn_bindings.insert(*b);
-                    }
-                    _ => {}
-                }
+            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
+                && let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize]
+                && items.is_empty()
+            {
+                self.empty_arr_bindings.insert(*b, Vec::new());
             }
 
             self.bind_pattern(&decl.pattern, final_ty, env);

@@ -293,6 +293,7 @@ pub struct ExportedFnSummary {
     pub pred_corr: Option<(GuardId, GuardId)>,
     pub params: Vec<ParamContract>,
     pub inferred_params: Vec<Option<ExportedTy>>,
+    pub param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
     pub is_async: bool,
 }
 

@@ -28,9 +28,9 @@ pub use crate::summary::{
     eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw,
 };
 pub use crate::ty::{
-    DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy,
-    FnSig, NominalId, ObjectTy, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore, export_ty,
-    import_ty,
+    ArityMode, DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy,
+    ExportedTy, FnCallKind, FnSig, NominalId, ObjectTy, ParamTy, PropTy, PropVisibility, Ty,
+    TypeId, TypeStore, export_ty, import_ty,
 };
 pub use crate::type_expr::infer_dts_exports;
 

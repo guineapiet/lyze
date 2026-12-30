@@ -2,7 +2,8 @@ use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
 
 use super::{
-    DynamicReason, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore,
+    ArityMode, DynamicReason, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty,
+    TypeId, TypeStore,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +21,9 @@ pub struct ExportedFnSig {
     pub throws: Vec<ExportedTy>,
     pub rejects: Vec<ExportedTy>,
     pub summary: Option<Box<ExportedFnSummary>>,
+    pub arity: ArityMode,
+    pub call_kind: FnCallKind,
+    pub this_ty: Option<Box<ExportedTy>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -269,6 +273,11 @@ fn export_fn_sig(
             .map(|&t| export_ty_inner(store, t, depth, seen_nominals))
             .collect(),
         summary: sig.summary.clone(),
+        arity: sig.arity,
+        call_kind: sig.call_kind,
+        this_ty: sig
+            .this_ty
+            .map(|t| Box::new(export_ty_inner(store, t, depth, seen_nominals))),
     }
 }
 
@@ -429,5 +438,8 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
         throws: sig.throws.iter().map(|t| import_ty(store, t)).collect(),
         rejects: sig.rejects.iter().map(|t| import_ty(store, t)).collect(),
         summary: sig.summary.clone(),
+        arity: sig.arity,
+        call_kind: sig.call_kind,
+        this_ty: sig.this_ty.as_deref().map(|t| import_ty(store, t)),
     }
 }

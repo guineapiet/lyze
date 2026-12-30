@@ -641,6 +641,19 @@ impl<'a> InferCtx<'a> {
             return;
         }
 
+        let is_known_pure_call = callee_sig
+            .and_then(|s| s.summary.as_ref())
+            .is_some_and(|sum| {
+                sum.param_field_deltas.is_empty()
+                    && sum.params.iter().all(|c| {
+                        matches!(c.mutation, crate::summary::ParamMutation::ReadOnly)
+                            && !c.calls_methods
+                    })
+            });
+        if !is_known_pure_call {
+            env.member_narrowings.clear();
+        }
+
         for (i, &arg) in args.iter().enumerate() {
             let Some(alloc) = self.expr_alloc_id(arg, env) else {
                 continue;

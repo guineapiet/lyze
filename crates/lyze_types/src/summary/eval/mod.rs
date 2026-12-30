@@ -404,6 +404,11 @@ fn eval_node(
                 .get(base.0 as usize)
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN);
+            if is_guaranteed_nullish(store, b_ty) {
+                implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+                *implicit_always = true;
+                return TypeStore::NEVER;
+            }
             crate::builtins::lookup_member_on_type(store, b_ty, key).unwrap_or(TypeStore::UNKNOWN)
         }
         SymNode::Unary { op, arg } => {
@@ -525,4 +530,17 @@ pub fn eval_guard(
 ) -> Truth3 {
     let mut memo = HashMap::new();
     eval_guard_memo(store, summary, g, vals, &mut memo)
+}
+
+fn is_guaranteed_nullish(store: &TypeStore, ty: TypeId) -> bool {
+    match store.get(ty) {
+        Ty::Null | Ty::Undefined => true,
+        Ty::Union(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|&m| matches!(store.get(m), Ty::Null | Ty::Undefined))
+        }
+        _ => false,
+    }
 }

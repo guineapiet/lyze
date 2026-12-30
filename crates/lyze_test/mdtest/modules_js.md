@@ -46,6 +46,7 @@ export const s = label("hi"); // revealed: "hi"
 ## Cross-file type mismatch and wrong arity
 
 ```js path=api.js
+/** @param {number} [n] */
 export function takeNum(n = 0) {
   return n + 1;
 }

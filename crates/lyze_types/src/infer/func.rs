@@ -1,7 +1,7 @@
-use lyze_hir::{BindingKind, FunctionData, JsDocInfo};
+use lyze_hir::{ArrayItem, BindingKind, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, ObjectProp, Stmt, StmtId};
 
 use crate::summary::compile_fn_summary;
-use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
+use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
@@ -41,7 +41,7 @@ impl<'a> InferCtx<'a> {
         env: &FlowEnv,
         contextual_sig: Option<&FnSig>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, None, true, false, false)
+        self.infer_function_inner(func, env, contextual_sig, None, true, false, false, false)
     }
 
     pub(super) fn infer_deferred_callback(
@@ -54,8 +54,16 @@ impl<'a> InferCtx<'a> {
     ) -> TypeId {
         let saved_suppress = self.suppress_diagnostics;
         self.suppress_diagnostics = true;
-        let ty =
-            self.infer_function_inner(func, env, contextual_sig, None, true, true, is_entrypoint);
+        let ty = self.infer_function_inner(
+            func,
+            env,
+            contextual_sig,
+            None,
+            true,
+            true,
+            is_entrypoint,
+            false,
+        );
         self.suppress_diagnostics = saved_suppress;
         if !saved_suppress && let Ty::Function(sig) = self.store.get(ty).clone() {
             self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig, is_entrypoint);
@@ -68,7 +76,7 @@ impl<'a> InferCtx<'a> {
         func: &FunctionData,
         env: &FlowEnv,
     ) -> TypeId {
-        self.infer_function_inner(func, env, None, None, false, false, true)
+        self.infer_function_inner(func, env, None, None, false, false, true, false)
     }
 
     pub(super) fn infer_function(
@@ -78,7 +86,16 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         jsdoc: Option<&JsDocInfo>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false, false)
+        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false, false, false)
+    }
+
+    pub(super) fn infer_method(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+        jsdoc: Option<&JsDocInfo>,
+    ) -> TypeId {
+        self.infer_function_inner(func, env, None, jsdoc, false, false, false, true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -91,6 +108,7 @@ impl<'a> InferCtx<'a> {
         is_sync: bool,
         skip_temporal_drain: bool,
         is_entrypoint: bool,
+        is_method: bool,
     ) -> TypeId {
         let fn_name = func
             .name
@@ -294,6 +312,22 @@ impl<'a> InferCtx<'a> {
             raw_ret
         };
 
+        let arity = if jsdoc.is_some_and(|j| !j.params.is_empty()) {
+            ArityMode::Declared
+        } else {
+            ArityMode::PlainJs
+        };
+        let call_kind = if func.is_arrow || func.is_async || is_method {
+            FnCallKind::NonConstructible
+        } else {
+            FnCallKind::Function
+        };
+        let this_ty = if is_method && !func.is_arrow && fn_uses_this_or_super(self.hir, func) {
+            self.this_stack.last().copied()
+        } else {
+            None
+        };
+
         self.store.intern(Ty::Function(FnSig {
             params,
             rest_param,
@@ -301,6 +335,138 @@ impl<'a> InferCtx<'a> {
             throws,
             rejects,
             summary: summary_box,
+            arity,
+            call_kind,
+            this_ty,
         }))
+    }
+}
+
+fn fn_uses_this_or_super(hir: &HirUnit, func: &FunctionData) -> bool {
+    if let Some(e) = func.expr_body
+        && expr_uses_this_or_super(hir, e)
+    {
+        return true;
+    }
+    stmts_use_this_or_super(hir, &func.body)
+}
+
+fn stmts_use_this_or_super(hir: &HirUnit, stmts: &[StmtId]) -> bool {
+    stmts.iter().any(|&sid| stmt_uses_this_or_super(hir, sid))
+}
+
+fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
+    match &hir.stmts[sid.0 as usize] {
+        Stmt::Expr(e) | Stmt::Throw(e) => expr_uses_this_or_super(hir, *e),
+        Stmt::Return(Some(e)) => expr_uses_this_or_super(hir, *e),
+        Stmt::VarDecl { declarators, .. } => declarators
+            .iter()
+            .any(|d| d.init.is_some_and(|e| expr_uses_this_or_super(hir, e))),
+        Stmt::Block(ss) => stmts_use_this_or_super(hir, ss),
+        Stmt::If {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_uses_this_or_super(hir, *test)
+                || stmt_uses_this_or_super(hir, *consequent)
+                || alternate.is_some_and(|a| stmt_uses_this_or_super(hir, a))
+        }
+        Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
+            expr_uses_this_or_super(hir, *test) || stmt_uses_this_or_super(hir, *body)
+        }
+        Stmt::For {
+            init,
+            test,
+            update,
+            body,
+        } => {
+            init.is_some_and(|i| stmt_uses_this_or_super(hir, i))
+                || test.is_some_and(|t| expr_uses_this_or_super(hir, t))
+                || update.is_some_and(|u| expr_uses_this_or_super(hir, u))
+                || stmt_uses_this_or_super(hir, *body)
+        }
+        Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
+            expr_uses_this_or_super(hir, *right) || stmt_uses_this_or_super(hir, *body)
+        }
+        Stmt::Switch { discriminant, cases } => {
+            expr_uses_this_or_super(hir, *discriminant)
+                || cases.iter().any(|c| {
+                    c.test.is_some_and(|t| expr_uses_this_or_super(hir, t))
+                        || stmts_use_this_or_super(hir, &c.stmts)
+                })
+        }
+        Stmt::Try {
+            block,
+            catch_body,
+            finally_body,
+            ..
+        } => {
+            stmts_use_this_or_super(hir, block)
+                || catch_body.as_deref().is_some_and(|cb| stmts_use_this_or_super(hir, cb))
+                || finally_body.as_deref().is_some_and(|fb| stmts_use_this_or_super(hir, fb))
+        }
+        Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
+            stmt_uses_this_or_super(hir, *d)
+        }
+        Stmt::ExportDefault { expr: Some(e), .. } => expr_uses_this_or_super(hir, *e),
+        _ => false,
+    }
+}
+
+fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
+    match &hir.exprs[eid.0 as usize] {
+        Expr::This | Expr::Super => true,
+        Expr::Function(f) if f.is_arrow => fn_uses_this_or_super(hir, f),
+        Expr::Function(_) | Expr::Class(_) => false,
+        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
+            expr_uses_this_or_super(hir, *object)
+        }
+        Expr::Index { object, index, .. } => {
+            expr_uses_this_or_super(hir, *object) || expr_uses_this_or_super(hir, *index)
+        }
+        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+            expr_uses_this_or_super(hir, *callee)
+                || args.iter().any(|&a| expr_uses_this_or_super(hir, a))
+        }
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            expr_uses_this_or_super(hir, *left) || expr_uses_this_or_super(hir, *right)
+        }
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_uses_this_or_super(hir, *test)
+                || expr_uses_this_or_super(hir, *consequent)
+                || expr_uses_this_or_super(hir, *alternate)
+        }
+        Expr::Assign { target, value, .. } => {
+            let target_uses = match target {
+                lyze_hir::AssignTarget::Member { object, .. } => {
+                    expr_uses_this_or_super(hir, *object)
+                }
+                lyze_hir::AssignTarget::Index { object, index } => {
+                    expr_uses_this_or_super(hir, *object) || expr_uses_this_or_super(hir, *index)
+                }
+                lyze_hir::AssignTarget::Binding { .. }
+                | lyze_hir::AssignTarget::Pattern { .. }
+                | lyze_hir::AssignTarget::Other => false,
+            };
+            target_uses || expr_uses_this_or_super(hir, *value)
+        }
+        Expr::Array(items) => items.iter().any(|it| match it {
+            ArrayItem::Expr(e) | ArrayItem::Spread(e) => expr_uses_this_or_super(hir, *e),
+        }),
+        Expr::Object(props) => props.iter().any(|p| match p {
+            ObjectProp::Prop { value, .. } | ObjectProp::Spread(value) => {
+                expr_uses_this_or_super(hir, *value)
+            }
+            ObjectProp::Computed { key, value } => {
+                expr_uses_this_or_super(hir, *key) || expr_uses_this_or_super(hir, *value)
+            }
+        }),
+        Expr::Template { exprs, .. } => exprs.iter().any(|&e| expr_uses_this_or_super(hir, e)),
+        _ => false,
     }
 }

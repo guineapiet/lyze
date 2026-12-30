@@ -311,6 +311,7 @@ impl<'a> InferCtx<'a> {
                         );
                     }
                 }
+                env.member_narrowings.clear();
                 self.store.awaited(t)
             }
             Expr::Function(func) => {
@@ -405,7 +406,12 @@ impl<'a> InferCtx<'a> {
             let partial_obj = self.store.object_full(seed_props, index_sig, None);
             for (key, value) in deferred_methods {
                 self.this_stack.push(partial_obj);
-                let t = self.infer_expr(value, env, None);
+                let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
+                    let ft = self.infer_method(&func, env, None);
+                    self.record_expr(value, ft)
+                } else {
+                    self.infer_expr(value, env, None)
+                };
                 self.this_stack.pop();
                 map.insert(key, t);
             }

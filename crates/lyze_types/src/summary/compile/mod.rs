@@ -32,6 +32,7 @@ pub(super) struct SummaryCompiler<'a> {
     local_syms: HashMap<BindingId, SymId>,
     this_field_syms: BTreeMap<Box<str>, SymId>,
     this_field_deltas: HeapDelta,
+    param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
     branch_field_deltas: Vec<(GuardId, HeapDelta)>,
     returns: Vec<(GuardId, SymId, HeapDelta)>,
     can_return: GuardId,
@@ -78,6 +79,7 @@ impl<'a> SummaryCompiler<'a> {
             local_syms,
             this_field_syms: BTreeMap::new(),
             this_field_deltas: Vec::new(),
+            param_field_deltas: Vec::new(),
             branch_field_deltas: Vec::new(),
             returns: Vec::new(),
             can_return: GuardId::FALSE,
@@ -360,17 +362,45 @@ impl<'a> SummaryCompiler<'a> {
             }
             Expr::Assign {
                 target: AssignTarget::Member { object, prop },
+                op,
                 value,
-                ..
             } => {
                 let obj = self.compile_expr(object, path_guard);
+                let rhs = self.compile_expr(value, path_guard);
+                let val = if matches!(op, lyze_hir::AssignOp::AddAssign) {
+                    let prev = self.intern_node(SymNode::Prop {
+                        base: obj,
+                        key: prop.clone(),
+                    });
+                    self.intern_node(SymNode::Binary {
+                        op: SymBinOp::JsAdd,
+                        lhs: prev,
+                        rhs,
+                    })
+                } else {
+                    rhs
+                };
                 if let Some(pidx) = self.sym_param_index(obj) {
                     self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
                         ParamMutation::ReadOnly => ParamMutation::PropWrite,
                         other => other,
                     };
+                    let delta_ty = match self.nodes.get(val.0 as usize) {
+                        Some(SymNode::Const(exp_ty)) => exp_ty.clone(),
+                        _ => ExportedTy::Unknown,
+                    };
+                    let key_idx = pidx as u8;
+                    if let Some(slot) = self
+                        .param_field_deltas
+                        .iter_mut()
+                        .find(|(i, k, _)| *i == key_idx && k == &prop)
+                    {
+                        slot.2 = finish::union_exported_ty(slot.2.clone(), delta_ty);
+                    } else if self.param_field_deltas.len() < 16 {
+                        self.param_field_deltas
+                            .push((key_idx, prop.clone(), delta_ty));
+                    }
                 }
-                let val = self.compile_expr(value, path_guard);
                 if matches!(self.hir.exprs[object.0 as usize], Expr::This) {
                     self.this_field_syms.insert(prop.clone(), val);
                     if let Some(SymNode::Const(exp_ty)) = self.nodes.get(val.0 as usize).cloned() {
@@ -390,10 +420,24 @@ impl<'a> SummaryCompiler<'a> {
                     AssignTarget::Binding {
                         binding: Some(b), ..
                     },
+                op,
                 value,
-                ..
             } => {
-                let val = self.compile_expr(value, path_guard);
+                let rhs = self.compile_expr(value, path_guard);
+                let val = if matches!(op, lyze_hir::AssignOp::AddAssign) {
+                    let prev = self
+                        .local_syms
+                        .get(&b)
+                        .copied()
+                        .unwrap_or_else(|| self.intern_const(ExportedTy::Unknown));
+                    self.intern_node(SymNode::Binary {
+                        op: SymBinOp::JsAdd,
+                        lhs: prev,
+                        rhs,
+                    })
+                } else {
+                    rhs
+                };
                 self.local_syms.insert(b, val);
                 val
             }

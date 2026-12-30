@@ -2,7 +2,7 @@ use lyze_hir::{Expr, ExprId};
 
 use crate::heap::{HeapFact, InstanceTypestate};
 use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
-use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore, import_ty};
 
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
@@ -27,7 +27,8 @@ impl<'a> InferCtx<'a> {
                 && let Some(&inst) = self.class_instances.get(&b)
             {
                 let init_fields = self.class_init_fields.get(&b).cloned().unwrap_or_default();
-                let _ = self.infer_expr(callee, env, None);
+                let ctor_ty = self.infer_expr(callee, env, None);
+                self.check_ctor_call_kind(expr_id, ctor_ty);
                 self.pending_expr_fact = Some((
                     expr_id,
                     HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
@@ -141,6 +142,33 @@ impl<'a> InferCtx<'a> {
         ret
     }
 
+    fn check_ctor_call_kind(&mut self, expr_id: ExprId, ctor_ty: TypeId) {
+        let call_kind = match self.store.get(ctor_ty) {
+            Ty::Function(sig) => Some(sig.call_kind),
+            Ty::Object(obj) => obj.ctor_sig.as_deref().map(|s| s.call_kind),
+            _ => None,
+        };
+        match call_kind {
+            Some(FnCallKind::ClassCtor { is_abstract: true }) => {
+                self.emit(
+                    TypeDiagCode::AbstractInstantiation,
+                    expr_id,
+                    "Cannot create an instance of an abstract class".to_string(),
+                    Some("Instantiate a concrete subclass instead".to_string()),
+                );
+            }
+            Some(FnCallKind::NonConstructible) => {
+                self.emit(
+                    TypeDiagCode::NotConstructible,
+                    expr_id,
+                    "This function is not a constructor".to_string(),
+                    Some("Call it without `new`".to_string()),
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn construct_from_ty(
         &mut self,
         expr_id: ExprId,
@@ -155,11 +183,17 @@ impl<'a> InferCtx<'a> {
                     .collect();
                 self.store.union(results)
             }
-            Ty::Function(sig) => self.instantiate_sig_ret(&sig, arg_tys),
-            Ty::Object(obj) if obj.ctor_sig.is_some() => match obj.ctor_sig.as_deref() {
-                Some(sig) => self.instantiate_sig_ret(sig, arg_tys),
-                None => TypeStore::UNKNOWN,
-            },
+            Ty::Function(sig) => {
+                self.check_ctor_call_kind(expr_id, callee_ty);
+                self.instantiate_sig_ret(&sig, arg_tys)
+            }
+            Ty::Object(obj) if obj.ctor_sig.is_some() => {
+                self.check_ctor_call_kind(expr_id, callee_ty);
+                match obj.ctor_sig.as_deref() {
+                    Some(sig) => self.instantiate_sig_ret(sig, arg_tys),
+                    None => TypeStore::UNKNOWN,
+                }
+            }
             Ty::Unknown => TypeStore::UNKNOWN,
             _ if self.store.is_gradual(callee_ty) => callee_ty,
             _ => {
@@ -246,6 +280,38 @@ impl<'a> InferCtx<'a> {
             format!("Call may throw `{}`", names.join(" | ")),
             Some("Guard the arguments before calling or wrap in `try { ... } catch`".to_string()),
         );
+    }
+
+    pub(super) fn apply_param_field_deltas(
+        &mut self,
+        sig: &FnSig,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+    ) {
+        let Some(summary) = sig.summary.as_deref() else {
+            return;
+        };
+        if summary.param_field_deltas.is_empty() {
+            return;
+        }
+        for (pidx, prop, exp_ty) in &summary.param_field_deltas {
+            let Some(&arg_expr) = args.get(*pidx as usize) else {
+                continue;
+            };
+            let delta_ty = import_ty(&mut self.store, exp_ty);
+            if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(arg_expr) {
+                env.member_narrowings.remove(&(b, prop.clone()));
+                let cur_obj = env.get_binding(b);
+                let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
+                env.set_binding(b, updated);
+            } else if let Some(NarrowTarget::Member(b, outer_prop)) =
+                self.extract_binding_or_member(arg_expr)
+                && let Some(outer_ty) = env.get_member(b, &outer_prop)
+            {
+                let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
+                env.narrow_member(b, outer_prop, updated);
+            }
+        }
     }
 
     pub(super) fn eval_fn_summary_call(

@@ -210,6 +210,9 @@ impl TypeStore {
             throws: sig.throws.clone(),
             rejects: sig.rejects.clone(),
             summary: sig.summary.clone(),
+            arity: sig.arity,
+            call_kind: sig.call_kind,
+            this_ty: sig.this_ty,
         }
     }
 }

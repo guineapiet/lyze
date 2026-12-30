@@ -35,6 +35,23 @@ pub struct ParamTy {
     pub optional: bool,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ArityMode {
+    #[default]
+    Declared,
+    PlainJs,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub enum FnCallKind {
+    #[default]
+    Function,
+    NonConstructible,
+    ClassCtor {
+        is_abstract: bool,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnSig {
     pub params: Vec<ParamTy>,
@@ -43,6 +60,9 @@ pub struct FnSig {
     pub throws: Vec<TypeId>,
     pub rejects: Vec<TypeId>,
     pub summary: Option<Box<ExportedFnSummary>>,
+    pub arity: ArityMode,
+    pub call_kind: FnCallKind,
+    pub this_ty: Option<TypeId>,
 }
 
 impl FnSig {
@@ -54,6 +74,9 @@ impl FnSig {
             throws: Vec::new(),
             rejects: Vec::new(),
             summary: None,
+            arity: ArityMode::Declared,
+            call_kind: FnCallKind::Function,
+            this_ty: None,
         }
     }
 }

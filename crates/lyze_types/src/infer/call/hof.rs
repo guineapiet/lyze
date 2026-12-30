@@ -3,7 +3,7 @@ use lyze_hir::{Expr, ExprId};
 use crate::heap::HeapFact;
 use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
-use crate::infer::{FlowEnv, InferCtx};
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -60,6 +60,16 @@ impl<'a> InferCtx<'a> {
                 let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
                 self.infer_expr(cb_expr, env, Some(ctx_cb))
             };
+            if let Ty::Function(sig) = self.store.get(cb_ty)
+                && sig.this_ty.is_some()
+            {
+                self.emit(
+                    TypeDiagCode::UnboundMethod,
+                    cb_expr,
+                    "Passing method requiring `this` to `reduce` drops `this`".to_string(),
+                    Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
+                );
+            }
             return match self.store.get(cb_ty) {
                 Ty::Function(sig) => sig.ret,
                 _ => init_ty,
@@ -94,6 +104,19 @@ impl<'a> InferCtx<'a> {
             let ctx_cb = self.store.intern(Ty::Function(ctx_sig));
             self.infer_expr(cb_expr, env, Some(ctx_cb))
         };
+        if args.len() < 2
+            && let Ty::Function(sig) = self.store.get(cb_ty)
+            && sig.this_ty.is_some()
+        {
+            self.emit(
+                TypeDiagCode::UnboundMethod,
+                cb_expr,
+                format!(
+                    "Passing method requiring `this` to `.{prop}()` without `thisArg` drops `this`"
+                ),
+                Some("Pass `thisArg`, bind with `.bind(obj)`, or wrap in an arrow function".to_string()),
+            );
+        }
         let cb_ret = match self.store.get(cb_ty) {
             Ty::Function(sig) => sig.ret,
             _ => TypeStore::UNKNOWN,

@@ -15,7 +15,9 @@ use lyze_hir::{BindingId, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, Stmt, 
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
-use crate::ty::{ExportedTy, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty};
+use crate::ty::{
+    ArityMode, ExportedTy, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty,
+};
 use crate::type_expr::eval_type_expr;
 use exports::{
     collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
@@ -40,6 +42,10 @@ pub enum TypeDiagCode {
     SuperBeforeThis,
     PrivateAccess,
     JsDocPrivateAccess,
+    ClassRequiresNew,
+    NotConstructible,
+    AbstractInstantiation,
+    UnboundMethod,
 }
 
 impl TypeDiagCode {
@@ -58,6 +64,10 @@ impl TypeDiagCode {
             Self::ReadonlyAssign => "readonly-assign",
             Self::SuperBeforeThis => "super-before-this",
             Self::PrivateAccess | Self::JsDocPrivateAccess => "private-access",
+            Self::ClassRequiresNew => "class-requires-new",
+            Self::NotConstructible => "not-constructible",
+            Self::AbstractInstantiation => "abstract-instantiation",
+            Self::UnboundMethod => "unbound-method",
         }
     }
 
@@ -138,7 +148,6 @@ pub(super) struct InferCtx<'a> {
     pub(super) empty_arr_bindings: HashMap<BindingId, Vec<TypeId>>,
     pub(super) seeded_imports: HashSet<BindingId>,
     pub(super) reassigned_bindings: HashSet<BindingId>,
-    pub(super) unannotated_fn_bindings: HashSet<BindingId>,
     pub(super) default_export_ty: Option<TypeId>,
     pub(super) typedefs: HashMap<Box<str>, TypeExpr>,
     pub(super) jsdoc_map: HashMap<BindingId, &'a JsDocInfo>,
@@ -224,7 +233,6 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         empty_arr_bindings: HashMap::new(),
         seeded_imports: HashSet::new(),
         reassigned_bindings,
-        unannotated_fn_bindings: HashSet::new(),
         default_export_ty: None,
         typedefs,
         jsdoc_map,
@@ -416,10 +424,6 @@ impl<'a> InferCtx<'a> {
                 if let Some(b) = func.name {
                     let jsdoc = self.jsdoc_map.get(&b).copied();
                     let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                    let has_doc_params = jsdoc.is_some_and(|j| !j.params.is_empty());
-                    if !has_doc_params {
-                        self.unannotated_fn_bindings.insert(b);
-                    }
                     let ty = self.store.intern(Ty::Function(sig));
                     self.define_binding_both(env, b, ty);
                 }
@@ -427,13 +431,15 @@ impl<'a> InferCtx<'a> {
             Stmt::ClassDecl(class) => {
                 if let Some(b) = class.name {
                     let name = self.hir.bindings[b.0 as usize].name.clone();
+                    let is_abstract = self.jsdoc_map.get(&b).is_some_and(|j| j.is_abstract);
                     let nom = self.store.new_nominal(name, None);
                     let inst = self.store.object_full(vec![], None, Some(nom));
                     self.store.set_nominal_instance_ty(nom, inst);
                     self.class_instances.insert(b, inst);
-                    let ctor = self
-                        .store
-                        .intern(Ty::Function(FnSig::simple(vec![], None, inst)));
+                    let mut ctor_sig = FnSig::simple(vec![], None, inst);
+                    ctor_sig.arity = ArityMode::PlainJs;
+                    ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
+                    let ctor = self.store.intern(Ty::Function(ctor_sig));
                     self.class_ctors.insert(b, ctor);
                     self.define_binding_both(env, b, ctor);
                 }
@@ -492,7 +498,18 @@ impl<'a> InferCtx<'a> {
         } else {
             TypeStore::UNKNOWN
         };
-        FnSig::simple(params, rest_param, ret)
+        let mut sig = FnSig::simple(params, rest_param, ret);
+        sig.arity = if jsdoc.is_some_and(|j| !j.params.is_empty()) {
+            ArityMode::Declared
+        } else {
+            ArityMode::PlainJs
+        };
+        sig.call_kind = if func.is_arrow || func.is_async {
+            FnCallKind::NonConstructible
+        } else {
+            FnCallKind::Function
+        };
+        sig
     }
 
     pub(super) fn lookup_expr_rejects(&self, expr_id: ExprId) -> Vec<TypeId> {

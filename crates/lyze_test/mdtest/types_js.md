@@ -169,7 +169,7 @@ function f(a, b) {
   return a + b;
 }
 f(1);
-f(1, 2, 3); // error[wrong-arity]: argument
+f(1, 2, 3);
 
 /**
  * @param {number} a
@@ -179,6 +179,7 @@ function typed(a, b) {
   return a + b;
 }
 typed(1); // error[wrong-arity]: argument
+typed(1, 2, 3); // error[wrong-arity]: argument
 typed(1, 2);
 ```
 

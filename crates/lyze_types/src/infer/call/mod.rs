@@ -7,7 +7,7 @@ mod special;
 use lyze_hir::{Expr, ExprId};
 
 use crate::domain::{NumDomain, SymbolDomain};
-use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
 use super::narrow::NarrowTarget;
 use super::{FlowEnv, InferCtx, TypeDiagCode};
@@ -134,7 +134,6 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        let allow_fewer_args = !self.options.strict && self.is_unannotated_user_callee(callee);
         let callee_ty = if let Some((receiver, recv_ty, prop, mem_opt)) = pre_member {
             if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(receiver)
                 && let Some(narrowed) = env.get_member(b, &prop)
@@ -170,7 +169,6 @@ impl<'a> InferCtx<'a> {
                 callee,
                 non_null,
                 args,
-                allow_fewer_args,
                 is_deferred_call,
                 is_entrypoint_call,
                 env,
@@ -193,7 +191,6 @@ impl<'a> InferCtx<'a> {
                 callee,
                 non_null,
                 args,
-                allow_fewer_args,
                 is_deferred_call,
                 is_entrypoint_call,
                 env,
@@ -204,20 +201,10 @@ impl<'a> InferCtx<'a> {
             callee,
             callee_ty,
             args,
-            allow_fewer_args,
             is_deferred_call,
             is_entrypoint_call,
             env,
         )
-    }
-
-    fn is_unannotated_user_callee(&self, callee: ExprId) -> bool {
-        if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
-            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-        {
-            return self.unannotated_fn_bindings.contains(&b);
-        }
-        false
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -227,7 +214,6 @@ impl<'a> InferCtx<'a> {
         callee: ExprId,
         callee_ty: TypeId,
         args: &[ExprId],
-        allow_fewer_args: bool,
         is_deferred_call: bool,
         is_entrypoint_call: bool,
         env: &mut FlowEnv,
@@ -267,7 +253,6 @@ impl<'a> InferCtx<'a> {
                 callee,
                 &sig,
                 args,
-                allow_fewer_args,
                 is_deferred_call,
                 is_entrypoint_call,
                 env,
@@ -279,7 +264,6 @@ impl<'a> InferCtx<'a> {
                     callee,
                     &sig,
                     args,
-                    allow_fewer_args,
                     is_deferred_call,
                     is_entrypoint_call,
                     env,
@@ -287,9 +271,12 @@ impl<'a> InferCtx<'a> {
             }
             Ty::Object(obj)
                 if obj.ctor_sig.is_some()
-                    && obj
+                    && (matches!(
+                        obj.ctor_sig.as_deref().map(|s| s.call_kind),
+                        Some(FnCallKind::ClassCtor { .. })
+                    ) || obj
                         .nominal
-                        .is_some_and(|n| self.store.nominal_name(n).ends_with("Constructor")) =>
+                        .is_some_and(|n| self.store.nominal_name(n).ends_with("Constructor"))) =>
             {
                 let sig = *obj.ctor_sig.expect("checked is_some");
                 self.call_fn_sig(
@@ -297,7 +284,6 @@ impl<'a> InferCtx<'a> {
                     callee,
                     &sig,
                     args,
-                    allow_fewer_args,
                     is_deferred_call,
                     is_entrypoint_call,
                     env,
@@ -389,13 +375,7 @@ impl<'a> InferCtx<'a> {
                     match self.store.get(m).clone() {
                         Ty::Function(sig) => {
                             if single_fn {
-                                self.check_call_sig(
-                                    expr_id,
-                                    &sig,
-                                    args,
-                                    &arg_tys,
-                                    allow_fewer_args,
-                                );
+                                self.check_call_sig(expr_id, &sig, args, &arg_tys);
                             }
                             return_types.push(self.instantiate_sig_ret(&sig, &arg_tys));
                         }
@@ -438,11 +418,30 @@ impl<'a> InferCtx<'a> {
         callee: ExprId,
         sig: &FnSig,
         args: &[ExprId],
-        allow_fewer_args: bool,
         is_deferred_call: bool,
         is_entrypoint_call: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
+        if matches!(sig.call_kind, FnCallKind::ClassCtor { .. }) {
+            self.emit(
+                TypeDiagCode::ClassRequiresNew,
+                expr_id,
+                "Class constructor cannot be invoked without `new`".to_string(),
+                Some("Add `new` before the constructor call".to_string()),
+            );
+        } else if sig.this_ty.is_some()
+            && !matches!(
+                self.hir.exprs[callee.0 as usize],
+                Expr::Member { .. } | Expr::Super
+            )
+        {
+            self.emit(
+                TypeDiagCode::UnboundMethod,
+                expr_id,
+                "Calling detached method without a `this` receiver".to_string(),
+                Some("Call as `obj.method(...)`, bind with `.bind(obj)`, or wrap in an arrow function".to_string()),
+            );
+        }
         let is_expected_throw = self.is_expected_throw_call(expr_id);
         let prev_exp = self.in_expected_throw;
         if is_expected_throw {
@@ -471,7 +470,8 @@ impl<'a> InferCtx<'a> {
             })
             .collect();
         self.in_expected_throw = prev_exp;
-        self.check_call_sig(expr_id, sig, args, &arg_tys, allow_fewer_args);
+        self.check_call_sig(expr_id, sig, args, &arg_tys);
+        self.apply_param_field_deltas(sig, args, env);
         self.apply_reentrancy_widening_on_call(callee, args, Some(sig), env);
         if !sig.rejects.is_empty() {
             if let Some(refined) = self.refine_fetch_rejects(callee, &arg_tys) {

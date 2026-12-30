@@ -28,6 +28,15 @@ impl<'a> InferCtx<'a> {
             recv_ty,
             prop,
         } = target;
+        if prop == "bind"
+            && let Ty::Function(mut sig) = self.store.get(recv_ty).clone()
+        {
+            for &arg in args {
+                let _ = self.infer_expr(arg, env, None);
+            }
+            sig.this_ty = None;
+            return Some(self.store.intern(Ty::Function(sig)));
+        }
         if prop == "assign"
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
@@ -471,6 +480,18 @@ impl<'a> InferCtx<'a> {
                     TypeStore::ANY,
                 )));
                 let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+                if let Ty::Function(sig) = self.store.get(cb_ty)
+                    && sig.this_ty.is_some()
+                {
+                    self.emit(
+                        TypeDiagCode::UnboundMethod,
+                        cb_expr,
+                        format!(
+                            "Passing method requiring `this` to `.{prop}()` drops `this`"
+                        ),
+                        Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
+                    );
+                }
                 if let Ty::Function(sig) = self.store.get(cb_ty) {
                     out_rejects.extend(sig.throws.iter().copied());
                     out_rejects.extend(sig.rejects.iter().copied());

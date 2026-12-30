@@ -5,7 +5,7 @@ use lyze_hir::{
     Stmt, StmtId,
 };
 
-use crate::ty::{FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore};
+use crate::ty::{ArityMode, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx};
 
@@ -85,6 +85,10 @@ impl<'a> InferCtx<'a> {
             .name
             .map(|b| self.hir.bindings[b.0 as usize].name.clone())
             .unwrap_or_else(|| "AnonymousClass".into());
+        let is_abstract = class
+            .name
+            .and_then(|b| self.jsdoc_map.get(&b))
+            .is_some_and(|j| j.is_abstract);
 
         let (parent_nom, super_ctor_ty) = self.resolve_superclass(class.super_class, env);
 
@@ -325,7 +329,10 @@ impl<'a> InferCtx<'a> {
         let mut method_env = env.clone();
         if let Some(b) = class.name {
             self.class_instances.insert(b, current_inst);
-            let prelim_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
+            let mut prelim_ctor_sig =
+                FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
+            prelim_ctor_sig.arity = ArityMode::PlainJs;
+            prelim_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let prelim_ctor_ty = self.build_ctor_ty(&static_props, prelim_ctor_sig);
             self.class_ctors.insert(b, prelim_ctor_ty);
             method_env.set_binding(b, prelim_ctor_ty);
@@ -336,7 +343,7 @@ impl<'a> InferCtx<'a> {
             self.this_stack.push(current_inst);
             self.current_class_nominal.push(nom);
             self.super_parent_stack.push(parent_nom);
-            let m_fn_ty = self.infer_function(&method.func, &method_env, None, m_jsdoc);
+            let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
             self.super_parent_stack.pop();
             self.current_class_nominal.pop();
             self.this_stack.pop();
@@ -377,7 +384,9 @@ impl<'a> InferCtx<'a> {
 
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);
-            let updated_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, final_inst);
+            let mut updated_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, final_inst);
+            updated_ctor_sig.arity = ArityMode::PlainJs;
+            updated_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let updated_ctor_ty = self.build_ctor_ty(&static_props, updated_ctor_sig);
             self.class_ctors.insert(b, updated_ctor_ty);
             method_env.set_binding(b, updated_ctor_ty);
@@ -386,7 +395,7 @@ impl<'a> InferCtx<'a> {
         for method in class.methods.iter().filter(|m| m.is_static) {
             let m_jsdoc = method.jsdoc.as_ref();
             self.current_class_nominal.push(nom);
-            let m_fn_ty = self.infer_function(&method.func, &method_env, None, m_jsdoc);
+            let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
             self.current_class_nominal.pop();
             let prop_ty = match method.kind {
                 ClassMethodKind::Get => match self.store.get(m_fn_ty) {
@@ -410,7 +419,9 @@ impl<'a> InferCtx<'a> {
             );
         }
 
-        let ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
+        let mut ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
+        ctor_sig.arity = ArityMode::PlainJs;
+        ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
         let ctor_ty = self.build_ctor_ty(&static_props, ctor_sig);
 
         if let Some(b) = class.name {

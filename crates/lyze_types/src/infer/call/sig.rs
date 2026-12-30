@@ -1,7 +1,7 @@
 use lyze_hir::{Expr, ExprId};
 
 use crate::builtins::lookup_member_on_type;
-use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+use crate::ty::{ArityMode, FnSig, Ty, TypeId, TypeStore};
 
 use crate::infer::{InferCtx, TypeDiagCode};
 
@@ -49,58 +49,70 @@ impl<'a> InferCtx<'a> {
         sig: &FnSig,
         args: &[ExprId],
         arg_tys: &[TypeId],
-        allow_fewer_args: bool,
     ) {
-        let required = if allow_fewer_args {
-            0
-        } else {
-            sig.params.iter().take_while(|p| !p.optional).count()
-        };
-        let max = if sig.rest_param.is_some() {
-            usize::MAX
-        } else {
-            sig.params.len()
-        };
-        if arg_tys.len() < required || arg_tys.len() > max {
-            let expected_msg = if max == usize::MAX {
-                format!("at least {required}")
-            } else if required == max {
-                format!("{required}")
+        let skip_arity = !self.options.strict && sig.arity == ArityMode::PlainJs;
+        if !skip_arity {
+            let required = sig.params.iter().take_while(|p| !p.optional).count();
+            let max = if sig.rest_param.is_some() {
+                usize::MAX
             } else {
-                format!("{required}-{max}")
+                sig.params.len()
             };
-            self.emit(
-                TypeDiagCode::WrongArity,
-                call_expr,
-                format!("Expected {expected_msg} argument(s), got {}", arg_tys.len()),
-                None,
-            );
-            return;
+            if arg_tys.len() < required || arg_tys.len() > max {
+                let expected_msg = if max == usize::MAX {
+                    format!("at least {required}")
+                } else if required == max {
+                    format!("{required}")
+                } else {
+                    format!("{required}-{max}")
+                };
+                self.emit(
+                    TypeDiagCode::WrongArity,
+                    call_expr,
+                    format!("Expected {expected_msg} argument(s), got {}", arg_tys.len()),
+                    None,
+                );
+                return;
+            }
         }
         for (i, (&arg_expr, &at)) in args.iter().zip(arg_tys.iter()).enumerate() {
             let (expected, is_optional) = match sig.params.get(i) {
                 Some(p) => (Some(p.ty), p.optional),
                 None => (sig.rest_param, false),
             };
-            if let Some(exp) = expected
-                && !self.store.is_assignable(at, exp)
-                && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
-            {
-                let display_exp = if is_optional {
-                    self.store.union([exp, TypeStore::UNDEFINED])
-                } else {
-                    exp
-                };
-                self.emit(
-                    TypeDiagCode::TypeMismatch,
-                    arg_expr,
-                    format!(
-                        "Argument of type `{}` is not assignable to parameter of type `{}`",
-                        self.store.display(at),
-                        self.store.display(display_exp)
-                    ),
-                    None,
-                );
+            if let Some(exp) = expected {
+                if let (Ty::Function(arg_sig), Ty::Function(param_sig)) =
+                    (self.store.get(at), self.store.get(exp))
+                    && arg_sig.this_ty.is_some()
+                    && param_sig.this_ty.is_none()
+                {
+                    self.emit(
+                        TypeDiagCode::UnboundMethod,
+                        arg_expr,
+                        "Passing method requiring `this` to callback that drops `this`"
+                            .to_string(),
+                        Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
+                    );
+                }
+                if !self.store.is_assignable(at, exp)
+                    && !(is_optional && self.store.is_assignable(at, TypeStore::UNDEFINED))
+                {
+                    let display_exp = if is_optional {
+                        self.store.union([exp, TypeStore::UNDEFINED])
+                    } else {
+                        exp
+                    };
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        arg_expr,
+                        format!(
+                            "Argument of type `{}` is not assignable to parameter of type `{}`",
+                            self.store.display(at),
+                            self.store.display(display_exp)
+                        ),
+                        None,
+                    );
+                }
             }
         }
     }
