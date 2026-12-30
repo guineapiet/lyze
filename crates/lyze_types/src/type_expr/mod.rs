@@ -14,11 +14,19 @@ use nominal::{
 
 const MAX_TYPE_EVAL_DEPTH: u8 = 16;
 
+#[derive(Clone, Debug)]
+pub(crate) struct TypeDefEntry {
+    pub(crate) ty: TypeExpr,
+    pub(crate) templates: Vec<Box<str>>,
+}
+
+pub(crate) type TypeDefMap = FxHashMap<Box<str>, TypeDefEntry>;
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_type_expr(
     store: &mut TypeStore,
     expr: &TypeExpr,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     depth: u8,
@@ -42,7 +50,7 @@ pub(crate) type JsDocImportTable = Vec<(Box<str>, Option<Box<str>>, ExportedTy)>
 pub(crate) fn eval_type_expr_with_mode(
     store: &mut TypeStore,
     expr: &TypeExpr,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     prefer_open_dom_collision: bool,
@@ -66,7 +74,7 @@ pub(crate) fn eval_type_expr_with_mode(
 pub(crate) fn eval_type_expr_full(
     store: &mut TypeStore,
     expr: &TypeExpr,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     jsdoc_imports: Option<&JsDocImportTable>,
@@ -668,6 +676,7 @@ pub(crate) fn eval_type_expr_full(
             resolve_named_type(
                 store,
                 name,
+                args,
                 typedefs,
                 builtins,
                 local_types,
@@ -716,10 +725,18 @@ pub fn infer_dts_exports_with_imports(
 ) -> Vec<(Box<str>, ExportedTy)> {
     let mut store = TypeStore::new();
     let builtins = populate_builtins(&mut store, EnvKind::Universal);
-    let typedefs: FxHashMap<Box<str>, TypeExpr> = hir
+    let typedefs: TypeDefMap = hir
         .typedefs
         .iter()
-        .map(|td| (td.name.clone(), td.ty.clone()))
+        .map(|td| {
+            (
+                td.name.clone(),
+                TypeDefEntry {
+                    ty: td.ty.clone(),
+                    templates: td.templates.clone(),
+                },
+            )
+        })
         .collect();
     let local_types: FxHashMap<Box<str>, TypeId> = imports
         .iter()

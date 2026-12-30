@@ -38,7 +38,8 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn expected_prop_ty(&mut self, ctx_ty: TypeId, key: &str) -> Option<TypeId> {
-        match self.store.get(ctx_ty).clone() {
+        let clean = self.store.remove_nullish(ctx_ty);
+        match self.store.get(clean).clone() {
             Ty::Object(obj) => obj
                 .properties
                 .iter()
@@ -557,9 +558,12 @@ impl<'a> InferCtx<'a> {
                 TypeStore::DYNAMIC_UNRESOLVED
             }
             Expr::Function(func) => {
-                let ctx_sig = contextual.and_then(|cid| match self.store.get(cid) {
-                    Ty::Callable(c) => c.call_sigs.first().cloned(),
-                    _ => None,
+                let ctx_sig = contextual.and_then(|cid| {
+                    let clean = self.store.remove_nullish(cid);
+                    match self.store.get(clean) {
+                        Ty::Callable(c) => c.call_sigs.first().cloned(),
+                        _ => None,
+                    }
                 });
                 self.infer_function(func, env, ctx_sig.as_ref(), None)
             }
@@ -722,9 +726,12 @@ impl<'a> InferCtx<'a> {
                     self.this_stack.push(method_this);
                 }
                 let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
-                    let ctx_sig = prop_ctx.and_then(|cid| match self.store.get(cid) {
-                        Ty::Callable(c) => c.call_sigs.first().cloned(),
-                        _ => None,
+                    let ctx_sig = prop_ctx.and_then(|cid| {
+                        let clean = self.store.remove_nullish(cid);
+                        match self.store.get(clean) {
+                            Ty::Callable(c) => c.call_sigs.first().cloned(),
+                            _ => None,
+                        }
                     });
                     let ft = if let Some(csig) = ctx_sig {
                         self.infer_function(&func, env, Some(&csig), None)

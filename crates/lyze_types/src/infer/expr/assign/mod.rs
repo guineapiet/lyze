@@ -43,6 +43,15 @@ impl<'a> InferCtx<'a> {
                 _ => false,
             };
             is_struct_or_disc_union.then_some(candidate)
+        } else if matches!(op, AssignOp::Assign)
+            && matches!(target, AssignTarget::Member { .. })
+            && let Some(type_ann) = self
+                .expr_jsdoc
+                .get(&expr_id)
+                .and_then(|j| j.type_ann.as_ref())
+                .cloned()
+        {
+            Some(self.eval_type(&type_ann))
         } else {
             None
         };

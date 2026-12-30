@@ -188,12 +188,13 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ForInStatement(for_in) => {
                 let prev = self.current_scope;
-                let (binding, is_decl, right) =
+                let (binding, pattern, is_decl, right) =
                     self.visit_for_left_and_right(&for_in.left, &for_in.right);
                 let body = self.visit_stmt(&for_in.body);
                 self.pop_scope(prev);
                 Stmt::ForIn {
                     binding,
+                    pattern,
                     is_decl,
                     right,
                     body,
@@ -201,12 +202,13 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ForOfStatement(for_of) => {
                 let prev = self.current_scope;
-                let (binding, is_decl, right) =
+                let (binding, pattern, is_decl, right) =
                     self.visit_for_left_and_right(&for_of.left, &for_of.right);
                 let body = self.visit_stmt(&for_of.body);
                 self.pop_scope(prev);
                 Stmt::ForOf {
                     binding,
+                    pattern,
                     is_decl,
                     right,
                     is_await: for_of.r#await,
@@ -383,7 +385,7 @@ impl<'src> Lowerer<'src> {
         &mut self,
         left: &ForStatementLeft<'_>,
         right_expr: &Expression<'_>,
-    ) -> (Option<BindingId>, bool, ExprId) {
+    ) -> (Option<BindingId>, Option<Pattern>, bool, ExprId) {
         match left {
             ForStatementLeft::VariableDeclaration(decl) => {
                 if decl.kind != VariableDeclarationKind::Var {
@@ -392,12 +394,13 @@ impl<'src> Lowerer<'src> {
                     self.hoist_var_decl(decl, scope, fn_scope);
                 }
                 let right = self.visit_expr(right_expr);
-                let first = decl
-                    .declarations
-                    .first()
-                    .and_then(|d| self.first_binding_in_pattern(&d.id));
-                self.visit_var_decl(decl, None);
-                (first, true, right)
+                let (declarators, _) = self.visit_var_decl(decl, None);
+                let pattern = declarators.into_iter().next().map(|d| d.pattern);
+                let binding = match &pattern {
+                    Some(Pattern::Ident(b)) => Some(*b),
+                    _ => None,
+                };
+                (binding, pattern, true, right)
             }
             _ => {
                 let binding = if let Some(target) = left.as_assignment_target() {
@@ -409,7 +412,7 @@ impl<'src> Lowerer<'src> {
                     None
                 };
                 let right = self.visit_expr(right_expr);
-                (binding, false, right)
+                (binding, None, false, right)
             }
         }
     }

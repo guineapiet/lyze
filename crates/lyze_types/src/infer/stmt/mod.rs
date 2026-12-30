@@ -217,12 +217,15 @@ impl<'a> InferCtx<'a> {
             } => self.infer_for(init, test, update, body, env),
             Stmt::ForIn {
                 binding,
+                pattern,
                 is_decl,
                 right,
                 body,
             } => {
                 let _ = self.infer_expr(right, env, None);
-                if let Some(b) = binding {
+                if let Some(pat) = pattern {
+                    self.bind_pattern(&pat, TypeStore::STRING, env);
+                } else if let Some(b) = binding {
                     if !is_decl
                         && matches!(
                             self.hir.bindings[b.0 as usize].kind,
@@ -250,6 +253,7 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::ForOf {
                 binding,
+                pattern,
                 is_decl,
                 right,
                 is_await,
@@ -262,7 +266,9 @@ impl<'a> InferCtx<'a> {
                     self.store.iterable_elem_ty(r_ty)
                 }
                 .unwrap_or(TypeStore::UNKNOWN);
-                if let Some(b) = binding {
+                if let Some(pat) = pattern {
+                    self.bind_pattern(&pat, elem_ty, env);
+                } else if let Some(b) = binding {
                     if !is_decl
                         && matches!(
                             self.hir.bindings[b.0 as usize].kind,

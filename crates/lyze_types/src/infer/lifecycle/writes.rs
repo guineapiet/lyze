@@ -292,13 +292,19 @@ impl<'a> InferCtx<'a> {
             }
             let cur = env.bindings[b.0 as usize];
             if cur != entry.ty {
-                let joined = if self.promoted_bindings.contains(&b)
-                    && matches!(
-                        self.store.get(cur),
-                        crate::ty::Ty::Undefined | crate::ty::Ty::Null
-                    )
+                let joined = if (cur == TypeStore::UNKNOWN
                     && entry.ty != TypeStore::UNKNOWN
-                    && !self.store.is_nullable(entry.ty)
+                    && matches!(
+                        self.hir.bindings[b.0 as usize].kind,
+                        lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Let
+                    ))
+                    || (self.promoted_bindings.contains(&b)
+                        && matches!(
+                            self.store.get(cur),
+                            crate::ty::Ty::Undefined | crate::ty::Ty::Null
+                        )
+                        && entry.ty != TypeStore::UNKNOWN
+                        && !self.store.is_nullable(entry.ty))
                 {
                     entry.ty
                 } else if let (Some(na), Some(nb)) = (

@@ -132,6 +132,17 @@ impl<'a> InferCtx<'a> {
         )
     }
 
+    pub(super) fn fn_captures_unknown_lexical(&self, func: &FunctionData, env: &FlowEnv) -> bool {
+        let d = deps::collect_fn_deps(self.hir, func);
+        d.reads.iter().chain(d.writes.iter()).any(|&b| {
+            let kind = self.hir.bindings[b.0 as usize].kind;
+            matches!(
+                kind,
+                lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Let
+            ) && env.get_binding(b) == TypeStore::UNKNOWN
+        })
+    }
+
     pub(super) fn fn_captures_uninit_placeholder(&self, func: &FunctionData) -> bool {
         if self.binding_states.is_empty() {
             return false;

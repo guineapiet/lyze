@@ -24,10 +24,11 @@ impl<'a> InferCtx<'a> {
                     let has_sig_doc =
                         jsdoc.is_some_and(|j| !j.params.is_empty() || j.returns.is_some());
                     if !has_sig_doc
-                        && !self.options.strict
                         && !self.suppress_diagnostics
                         && let Pattern::Ident(b) = decl.pattern
-                        && self.fn_captures_uninit_placeholder(&func)
+                        && ((!self.options.strict && self.fn_captures_uninit_placeholder(&func))
+                            || (self.options.strict
+                                && self.fn_captures_unknown_lexical(&func, env)))
                     {
                         let (fn_ty, sig) = self.build_callback_header(&func, None, jsdoc);
                         self.queue_deferred_var_fn(b, init_expr, &func, env, &sig);

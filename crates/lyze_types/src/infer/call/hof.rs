@@ -86,27 +86,46 @@ impl<'a> InferCtx<'a> {
         } else {
             TypeStore::ANY
         };
-        let ctx_sig = FnSig::simple(
-            vec![
-                ParamTy {
-                    name: "value".into(),
-                    ty: elem_ty,
-                    optional: false,
-                },
-                ParamTy {
-                    name: "index".into(),
-                    ty: TypeStore::NUMBER,
-                    optional: true,
-                },
-                ParamTy {
-                    name: "array".into(),
-                    ty: arr_ty,
-                    optional: true,
-                },
-            ],
-            None,
-            ctx_ret,
-        );
+        let ctx_sig = if matches!(prop, "sort" | "toSorted") {
+            FnSig::simple(
+                vec![
+                    ParamTy {
+                        name: "a".into(),
+                        ty: elem_ty,
+                        optional: false,
+                    },
+                    ParamTy {
+                        name: "b".into(),
+                        ty: elem_ty,
+                        optional: false,
+                    },
+                ],
+                None,
+                TypeStore::NUMBER,
+            )
+        } else {
+            FnSig::simple(
+                vec![
+                    ParamTy {
+                        name: "value".into(),
+                        ty: elem_ty,
+                        optional: false,
+                    },
+                    ParamTy {
+                        name: "index".into(),
+                        ty: TypeStore::NUMBER,
+                        optional: true,
+                    },
+                    ParamTy {
+                        name: "array".into(),
+                        ty: arr_ty,
+                        optional: true,
+                    },
+                ],
+                None,
+                ctx_ret,
+            )
+        };
         let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
             let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
             self.record_expr(cb_expr, ty)
@@ -163,6 +182,7 @@ impl<'a> InferCtx<'a> {
             "forEach" => TypeStore::VOID,
             "find" | "findLast" => self.store.union([elem_ty, TypeStore::UNDEFINED]),
             "some" | "every" => TypeStore::BOOLEAN,
+            "sort" | "toSorted" => arr_ty,
             _ => TypeStore::UNKNOWN,
         }
     }

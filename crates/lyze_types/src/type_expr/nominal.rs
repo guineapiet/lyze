@@ -5,13 +5,14 @@ use lyze_hir::{TypeExpr, TypeExprFnSig, TypeExprProp};
 use crate::builtins::Builtins;
 use crate::ty::{FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
-use super::{JsDocImportTable, eval_type_expr_full};
+use super::{JsDocImportTable, TypeDefMap, eval_type_expr_full};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_named_type(
     store: &mut TypeStore,
     name: &str,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    args: &[TypeExpr],
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     jsdoc_imports: Option<&JsDocImportTable>,
@@ -25,24 +26,114 @@ pub(super) fn resolve_named_type(
     if let Some(locals) = local_types
         && let Some(&local_ty) = locals.get(name)
     {
+        if !args.is_empty() {
+            let hydrated = match store.get(local_ty) {
+                Ty::Object(o) => o
+                    .nominal
+                    .and_then(|n| {
+                        store
+                            .hydrate_nominal(n)
+                            .or_else(|| store.nominal_instance_ty(n))
+                    })
+                    .unwrap_or(local_ty),
+                _ => local_ty,
+            };
+            if store.contains_type_param(hydrated) {
+                let subst: Vec<Option<TypeId>> = args
+                    .iter()
+                    .map(|a| {
+                        Some(eval_type_expr_full(
+                            store,
+                            a,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            prefer_open_dom_collision,
+                            depth + 1,
+                            unsupported_count,
+                        ))
+                    })
+                    .collect();
+                return store.substitute_type_params(hydrated, &subst);
+            }
+        }
         return local_ty;
     }
     if let Some(def) = typedefs.get(name) {
-        let id = eval_type_expr_full(
-            store,
-            def,
-            typedefs,
-            builtins,
-            local_types,
-            jsdoc_imports,
-            prefer_open_dom_collision,
-            depth + 1,
-            unsupported_count,
-        );
-        store.set_type_alias(id, name.into());
+        let id = if def.templates.is_empty() {
+            eval_type_expr_full(
+                store,
+                &def.ty,
+                typedefs,
+                builtins,
+                local_types,
+                jsdoc_imports,
+                prefer_open_dom_collision,
+                depth + 1,
+                unsupported_count,
+            )
+        } else {
+            let mut scoped = local_types.cloned().unwrap_or_default();
+            for (i, tname) in def.templates.iter().enumerate() {
+                let arg_ty = if let Some(arg_expr) = args.get(i) {
+                    eval_type_expr_full(
+                        store,
+                        arg_expr,
+                        typedefs,
+                        builtins,
+                        local_types,
+                        jsdoc_imports,
+                        prefer_open_dom_collision,
+                        depth + 1,
+                        unsupported_count,
+                    )
+                } else {
+                    TypeStore::DYNAMIC_UNRESOLVED
+                };
+                scoped.insert(tname.clone(), arg_ty);
+            }
+            eval_type_expr_full(
+                store,
+                &def.ty,
+                typedefs,
+                builtins,
+                Some(&scoped),
+                jsdoc_imports,
+                prefer_open_dom_collision,
+                depth + 1,
+                unsupported_count,
+            )
+        };
+        if args.is_empty() {
+            store.set_type_alias(id, name.into());
+        }
         return id;
     }
-    if let Some(inst) = store.module_nominal_instance_by_name(name) {
+    if let Some(nom) = store.module_nominal_id_by_name(name)
+        && let Some(inst) = store
+            .hydrate_nominal(nom)
+            .or_else(|| store.nominal_instance_ty(nom))
+    {
+        if !args.is_empty() && store.contains_type_param(inst) {
+            let subst: Vec<Option<TypeId>> = args
+                .iter()
+                .map(|a| {
+                    Some(eval_type_expr_full(
+                        store,
+                        a,
+                        typedefs,
+                        builtins,
+                        local_types,
+                        jsdoc_imports,
+                        prefer_open_dom_collision,
+                        depth + 1,
+                        unsupported_count,
+                    ))
+                })
+                .collect();
+            return store.substitute_type_params(inst, &subst);
+        }
         return inst;
     }
     if prefer_open_dom_collision && name == "Node" {
@@ -61,7 +152,7 @@ pub(super) fn resolve_named_type(
 pub(super) fn eval_prop(
     store: &mut TypeStore,
     prop: &TypeExprProp,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     jsdoc_imports: Option<&JsDocImportTable>,
@@ -98,7 +189,7 @@ pub(super) fn eval_prop(
 pub(super) fn eval_fn_sig(
     store: &mut TypeStore,
     sig: &TypeExprFnSig,
-    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    typedefs: &TypeDefMap,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     jsdoc_imports: Option<&JsDocImportTable>,

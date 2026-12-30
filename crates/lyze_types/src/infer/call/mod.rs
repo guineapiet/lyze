@@ -582,10 +582,20 @@ impl<'a> InferCtx<'a> {
                 } else {
                     sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
                 };
-                let ctx = pat.map(|p| self.store.substitute_type_params(p, &subst));
+                let ctx = pat.and_then(|p| {
+                    if let Ty::TypeParam(idx) = self.store.get(p)
+                        && !subst.get(*idx as usize).is_some_and(Option::is_some)
+                    {
+                        None
+                    } else if self.store.contains_type_param(p) && subst.is_empty() {
+                        None
+                    } else {
+                        Some(self.store.substitute_type_params(p, &subst))
+                    }
+                });
                 let at = self.infer_expr(a, env, ctx);
                 if let Some(p_ty) = pat {
-                    self.store.unify_type_param(p_ty, at, &mut subst);
+                    self.store.unify_type_param_widen(p_ty, at, &mut subst);
                 }
                 results[i] = at;
             }
@@ -615,7 +625,7 @@ impl<'a> InferCtx<'a> {
                     self.infer_expr(a, env, ctx)
                 };
                 if let Some(p_ty) = pat {
-                    self.store.unify_type_param(p_ty, at, &mut subst);
+                    self.store.unify_type_param_widen(p_ty, at, &mut subst);
                 }
                 results[i] = at;
             }
@@ -761,7 +771,9 @@ impl<'a> InferCtx<'a> {
                 return non_null_recv;
             }
         }
-        if let Some(ret) = summary_ret {
+        if let Some(ret) = summary_ret
+            && (!is_generic || !matches!(self.store.get(ret), Ty::Unknown | Ty::Dynamic(_)))
+        {
             return ret;
         }
         if is_generic {

@@ -68,6 +68,8 @@ impl<'a> InferCtx<'a> {
                 merged = merged.join(&b_env, &mut self.store);
             }
             *env = merged;
+        } else {
+            env.terminated = true;
         }
     }
 

@@ -8,6 +8,106 @@ use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    fn infer_ctor_args_two_stage(
+        &mut self,
+        ctor_sig: &FnSig,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+        expected: Option<TypeId>,
+    ) -> (FnSig, Vec<TypeId>) {
+        let mut arg_tys = vec![TypeStore::UNKNOWN; args.len()];
+        if !self.store.sig_has_type_param(ctor_sig) {
+            for (i, &arg) in args.iter().enumerate() {
+                let ctx = ctor_sig.params.get(i).map(|p| p.ty);
+                arg_tys[i] = self.infer_expr(arg, env, ctx);
+            }
+            return (ctor_sig.clone(), arg_tys);
+        }
+        let mut subst = Vec::new();
+        if let Some(exp) = expected {
+            let pat_ret = match self.store.get(ctor_sig.ret) {
+                Ty::Object(o) => o
+                    .nominal
+                    .and_then(|n| {
+                        self.store
+                            .hydrate_nominal(n)
+                            .or_else(|| self.store.nominal_instance_ty(n))
+                    })
+                    .unwrap_or(ctor_sig.ret),
+                _ => ctor_sig.ret,
+            };
+            let exp_h = match self.store.get(exp) {
+                Ty::Object(o) => {
+                    if o.properties.is_empty() {
+                        o.nominal
+                            .and_then(|n| {
+                                self.store
+                                    .hydrate_nominal(n)
+                                    .or_else(|| self.store.nominal_instance_ty(n))
+                            })
+                            .unwrap_or(exp)
+                    } else {
+                        exp
+                    }
+                }
+                _ => exp,
+            };
+            self.store.unify_type_param(pat_ret, exp_h, &mut subst);
+        }
+        for (i, &arg) in args.iter().enumerate() {
+            if matches!(self.hir.exprs[arg.0 as usize], Expr::Function(_)) {
+                continue;
+            }
+            let ctx = ctor_sig.params.get(i).and_then(|p| {
+                if self.store.contains_type_param(p.ty) && subst.is_empty() {
+                    None
+                } else {
+                    Some(self.store.substitute_type_params(p.ty, &subst))
+                }
+            });
+            let at = self.infer_expr(arg, env, ctx);
+            arg_tys[i] = at;
+            if let Some(p) = ctor_sig.params.get(i) {
+                self.store.unify_type_param(p.ty, at, &mut subst);
+            }
+        }
+        for (i, &arg) in args.iter().enumerate() {
+            if !matches!(self.hir.exprs[arg.0 as usize], Expr::Function(_)) {
+                continue;
+            }
+            let ctx = ctor_sig.params.get(i).and_then(|p| {
+                if self.store.contains_type_param(p.ty) && subst.is_empty() {
+                    None
+                } else {
+                    Some(self.store.substitute_type_params(p.ty, &subst))
+                }
+            });
+            let at = self.infer_expr(arg, env, ctx);
+            arg_tys[i] = at;
+            if let Some(p) = ctor_sig.params.get(i) {
+                self.store.unify_type_param(p.ty, at, &mut subst);
+            }
+        }
+        let inst_ret = self.store.substitute_type_params(ctor_sig.ret, &subst);
+        let inst_params = ctor_sig
+            .params
+            .iter()
+            .map(|p| crate::ty::ParamTy {
+                name: p.name.clone(),
+                ty: self.store.substitute_type_params(p.ty, &subst),
+                optional: p.optional,
+            })
+            .collect();
+        let inst_rest = ctor_sig
+            .rest_param
+            .map(|r| self.store.substitute_type_params(r, &subst));
+        let mut inst_sig = ctor_sig.clone();
+        inst_sig.params = inst_params;
+        inst_sig.rest_param = inst_rest;
+        inst_sig.ret = inst_ret;
+        (inst_sig, arg_tys)
+    }
+
     pub(in crate::infer) fn infer_new(
         &mut self,
         expr_id: ExprId,
@@ -34,6 +134,97 @@ impl<'a> InferCtx<'a> {
                 && let Some(res) = self.infer_proxy_new_with_context(callee, args, env)
             {
                 return res;
+            }
+        }
+        if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize] {
+            let (resolved, name) = {
+                let r = &self.hir.references[ref_id.0 as usize];
+                (r.resolved, r.name.clone())
+            };
+            if let Some(b) = resolved
+                && !self.is_fn_in_any_frame(b)
+            {
+                let callee_ty = self.infer_expr(callee, env, None);
+                if let Ty::Callable(c) = self.store.get(callee_ty).clone()
+                    && let Some(raw_sig) = c.ctor_sigs.first().cloned()
+                {
+                    let (inst_sig, arg_tys) =
+                        self.infer_ctor_args_two_stage(&raw_sig, args, env, expected);
+                    if let Some(&inst) = self.class_instances.get(&b) {
+                        self.check_ctor_call_kind(expr_id, callee_ty);
+                        let call_args: Vec<CallArg> =
+                            args.iter().map(|&a| CallArg::Expr(a)).collect();
+                        self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                        let init_fields =
+                            self.class_init_fields.get(&b).cloned().unwrap_or_default();
+                        self.pending_expr_fact = Some((
+                            expr_id,
+                            HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
+                        ));
+                        let mut ret_inst = if self.store.contains_type_param(inst)
+                            && !self.store.contains_type_param(inst_sig.ret)
+                        {
+                            inst_sig.ret
+                        } else {
+                            inst
+                        };
+                        if !self.options.strict
+                            && let Some(param_fields) =
+                                self.class_param_truthy_non_null_fields.get(&b).cloned()
+                        {
+                            ret_inst = self.apply_param_truthy_non_null_fields(
+                                ret_inst,
+                                &param_fields,
+                                &arg_tys,
+                            );
+                        }
+                        return ret_inst;
+                    }
+                    self.check_ctor_call_kind(expr_id, callee_ty);
+                    let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
+                    self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                    let mut ret =
+                        if matches!(self.store.get(inst_sig.ret), Ty::Void | Ty::Undefined) {
+                            self.construct_from_ty(expr_id, callee_ty, &arg_tys)
+                        } else {
+                            inst_sig.ret
+                        };
+                    if let Ty::Object(obj) = self.store.get(ret)
+                        && let Some(nom) = obj.nominal
+                    {
+                        if let Some(hydrated) = self.store.hydrate_nominal(nom)
+                            && !self.store.contains_type_param(hydrated)
+                        {
+                            ret = hydrated;
+                        }
+                        if !self.options.strict
+                            && let Some(param_fields) = self
+                                .store
+                                .nominal_param_truthy_non_null_fields(nom)
+                                .map(|s| s.to_vec())
+                        {
+                            ret = self.apply_param_truthy_non_null_fields(
+                                ret,
+                                &param_fields,
+                                &arg_tys,
+                            );
+                        }
+                    }
+                    if let Ty::Object(obj) = self.store.get(ret)
+                        && !obj.init_fields.is_empty()
+                    {
+                        let nom_name = obj
+                            .nominal
+                            .map(|n| Box::from(self.store.nominal_name(n)))
+                            .unwrap_or_else(|| Box::from("AnonymousClass"));
+                        let init_fields = obj.init_fields.iter().cloned().collect();
+                        self.pending_expr_fact = Some((
+                            expr_id,
+                            HeapFact::Instance(InstanceTypestate::new(nom_name, init_fields)),
+                        ));
+                    }
+                    return ret;
+                }
             }
         }
         for &a in args {
@@ -571,7 +762,14 @@ impl<'a> InferCtx<'a> {
                 .any(|&m| matches!(self.store.get(m), Ty::Void | Ty::Undefined)),
             _ => false,
         };
-        if !matches!(self.store.get(eval_res.ret), Ty::Unknown)
+        let eval_is_unknown_promise = matches!(
+            (self.store.get(eval_res.ret), self.store.get(sig.ret)),
+            (Ty::Promise(ei), Ty::Promise(si))
+                if (matches!(self.store.get(*ei), Ty::Unknown) || self.store.is_gradual(*ei))
+                    && !matches!(self.store.get(*si), Ty::Unknown)
+        );
+        if !eval_is_unknown_promise
+            && !matches!(self.store.get(eval_res.ret), Ty::Unknown)
             && (!eval_has_void || sig_has_void_or_undef)
         {
             if let (Ty::Object(mut eval_obj), Ty::Object(sig_obj)) = (

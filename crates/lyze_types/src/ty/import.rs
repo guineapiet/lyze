@@ -51,6 +51,7 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
         ExportedTy::Dynamic(DynamicReason::ExternalUrl) => TypeStore::DYNAMIC_EXTERNAL_URL,
         ExportedTy::Dynamic(DynamicReason::OpenProperty) => TypeStore::DYNAMIC_OPEN_PROP,
         ExportedTy::Dynamic(DynamicReason::Unresolved) => TypeStore::DYNAMIC_UNRESOLVED,
+        ExportedTy::TypeParam(i) => store.intern(Ty::TypeParam(*i)),
         ExportedTy::NumberLiteral(bits) => store.number_lit(*bits),
         ExportedTy::StringLiteral(s) => store.string_lit(s.clone()),
         ExportedTy::BoolLiteral(b) => store.bool_lit(*b),

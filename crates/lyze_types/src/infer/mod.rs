@@ -26,7 +26,7 @@ use crate::ty::{
     ExportArena, ExportedNominalDef, ExportedTy, NominalId, Ty, TypeId, TypeStore, export_ty,
     import_nominal_arena, import_ty,
 };
-use crate::type_expr::eval_type_expr_full;
+use crate::type_expr::{TypeDefEntry, TypeDefMap, eval_type_expr_full};
 use exports::{
     CjsExports, collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
     contains_unsupported_dts, merge_props_onto_type,
@@ -209,7 +209,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) cjs_named_exports: FxHashMap<Box<str>, TypeId>,
     pub(super) cjs_named_export_bindings: FxHashMap<Box<str>, BindingId>,
     pub(super) cjs_requires: FxHashMap<Box<str>, ExportedTy>,
-    pub(super) typedefs: FxHashMap<Box<str>, TypeExpr>,
+    pub(super) typedefs: TypeDefMap,
     pub(super) jsdoc_map: FxHashMap<BindingId, &'a JsDocInfo>,
     pub(super) annotated_var_types: FxHashMap<BindingId, TypeId>,
     pub(super) expr_jsdoc: FxHashMap<ExprId, &'a JsDocInfo>,
@@ -281,10 +281,18 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     let expr_len = hir.exprs.len();
     let bind_len = hir.bindings.len();
 
-    let typedefs: FxHashMap<Box<str>, TypeExpr> = hir
+    let typedefs: TypeDefMap = hir
         .typedefs
         .iter()
-        .map(|td| (td.name.clone(), td.ty.clone()))
+        .map(|td| {
+            (
+                td.name.clone(),
+                TypeDefEntry {
+                    ty: td.ty.clone(),
+                    templates: td.templates.clone(),
+                },
+            )
+        })
         .collect();
     let jsdoc_map: FxHashMap<BindingId, &JsDocInfo> = hir
         .binding_jsdoc

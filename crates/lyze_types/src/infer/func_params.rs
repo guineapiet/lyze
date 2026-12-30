@@ -305,7 +305,12 @@ fn expr_guards_undef_in_expr(hir: &HirUnit, eid: ExprId, binding: BindingId) -> 
         Expr::Conditional { test, .. } => {
             expr_checks_undef(hir, *test, binding) || expr_checks_truthy(hir, *test, binding)
         }
-        Expr::Member { object, .. } => expr_guards_undef_in_expr(hir, *object, binding),
+        Expr::Member {
+            object, optional, ..
+        } => {
+            (*optional && is_binding_ident(hir, *object, binding))
+                || expr_guards_undef_in_expr(hir, *object, binding)
+        }
         Expr::Logical { left, right, .. } => {
             is_binding_ident(hir, *left, binding)
                 || expr_checks_undef(hir, *left, binding)

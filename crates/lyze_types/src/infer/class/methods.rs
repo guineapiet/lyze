@@ -8,6 +8,73 @@ use super::super::{FlowEnv, InferCtx};
 use super::{PropEntry, build_object_from_entries, prop_visibility};
 
 impl<'a> InferCtx<'a> {
+    fn extract_this_forwarding_sig(
+        &self,
+        func: &lyze_hir::FunctionData,
+        instance_props: &BTreeMap<Box<str>, PropEntry>,
+    ) -> Option<crate::ty::FnSig> {
+        if func.body.len() != 1 || func.params.is_empty() {
+            return None;
+        }
+        let call_id = match self.hir.stmts[func.body[0].0 as usize] {
+            lyze_hir::Stmt::Return(Some(e)) | lyze_hir::Stmt::Expr(e) => e,
+            _ => return None,
+        };
+        let lyze_hir::Expr::Call { callee, args, .. } = &self.hir.exprs[call_id.0 as usize] else {
+            return None;
+        };
+        let lyze_hir::Expr::Member {
+            object,
+            prop: target_name,
+            optional: false,
+        } = &self.hir.exprs[callee.0 as usize]
+        else {
+            return None;
+        };
+        if !matches!(self.hir.exprs[object.0 as usize], lyze_hir::Expr::This) {
+            return None;
+        }
+        let target_entry = instance_props.get(target_name)?;
+        let Ty::Callable(c) = self.store.get(target_entry.ty) else {
+            return None;
+        };
+        let target_sig = c.call_sigs.first()?;
+        let mut params = Vec::with_capacity(func.params.len());
+        let mut any_concrete = false;
+        for p in &func.params {
+            let pname = p
+                .binding
+                .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                .unwrap_or_else(|| "_".into());
+            let mut matched = None;
+            if let Some(pb) = p.binding {
+                for (arg_idx, arg) in args.iter().enumerate() {
+                    if let lyze_hir::Expr::Ident { ref_id } =
+                        &self.hir.exprs[arg.expr_id().0 as usize]
+                        && self.hir.references[ref_id.0 as usize].resolved == Some(pb)
+                        && let Some(tp) = target_sig.params.get(arg_idx)
+                    {
+                        matched = Some((tp.ty, tp.optional));
+                        if !matches!(self.store.get(tp.ty), Ty::Unknown | Ty::Dynamic(_)) {
+                            any_concrete = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            let (ty, optional) = matched.unwrap_or((TypeStore::UNKNOWN, false));
+            params.push(crate::ty::ParamTy {
+                name: pname,
+                ty,
+                optional,
+            });
+        }
+        if !any_concrete {
+            return None;
+        }
+        Some(crate::ty::FnSig::simple(params, None, target_sig.ret))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_class_instance_methods(
         &mut self,
@@ -246,7 +313,17 @@ impl<'a> InferCtx<'a> {
         self.this_stack.push(this_ty);
         self.current_class_nominal.push(nom);
         self.super_parent_stack.push(parent_nom);
-        let m_fn_ty = self.infer_method(&method.func, method_env, m_jsdoc);
+        let fwd_sig =
+            if self.options.strict && m_jsdoc.is_none() && method.kind == ClassMethodKind::Method {
+                self.extract_this_forwarding_sig(&method.func, instance_props)
+            } else {
+                None
+            };
+        let m_fn_ty = if fwd_sig.is_some() {
+            self.infer_method_with_ctx(&method.func, method_env, fwd_sig.as_ref(), m_jsdoc)
+        } else {
+            self.infer_method(&method.func, method_env, m_jsdoc)
+        };
         if !self.options.interface_only
             && !self.options.strict
             && super::super::lifecycle::init_view::is_init_method_name(&method.name)

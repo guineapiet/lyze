@@ -116,6 +116,16 @@ impl<'a> InferCtx<'a> {
         self.infer_function_inner(func, env, None, jsdoc, false, false, false, true)
     }
 
+    pub(super) fn infer_method_with_ctx(
+        &mut self,
+        func: &FunctionData,
+        env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+        jsdoc: Option<&JsDocInfo>,
+    ) -> TypeId {
+        self.infer_function_inner(func, env, contextual_sig, jsdoc, false, false, false, true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn infer_function_inner(
         &mut self,
@@ -405,12 +415,15 @@ impl<'a> InferCtx<'a> {
             self.fn_summaries.insert(b, summary_box.clone());
         }
 
-        if !self.options.strict && jsdoc.is_some() {
+        if jsdoc.is_some() {
             for i in (0..params.len()).rev() {
                 if params[i].optional {
                     continue;
                 }
-                let (binding, _) = param_doc_exprs[i];
+                let (binding, doc_expr) = &param_doc_exprs[i];
+                if self.options.strict && doc_expr.is_some() {
+                    break;
+                }
                 let forwarded_opt = binding.is_some_and(|b| {
                     super::func_params::param_only_forwarded_to_optional(
                         self.hir,

@@ -404,12 +404,14 @@ pub enum Stmt {
     },
     ForIn {
         binding: Option<BindingId>,
+        pattern: Option<Pattern>,
         is_decl: bool,
         right: ExprId,
         body: StmtId,
     },
     ForOf {
         binding: Option<BindingId>,
+        pattern: Option<Pattern>,
         is_decl: bool,
         right: ExprId,
         is_await: bool,

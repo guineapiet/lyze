@@ -367,17 +367,162 @@ impl<'a> InferCtx<'a> {
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
-            && &*self.hir.references[ref_id.0 as usize].name == "Promise"
-            && prop == "resolve"
+            && &*self.hir.references[ref_id.0 as usize].name == "Array"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && prop == "from"
+            && let Some(&arg0) = args.first()
         {
-            let inner = if let Some(&arg0) = args.first() {
-                let at = self.infer_expr(arg0, env, None);
-                let widened = self.store.widen_union_literals(at);
-                self.store.awaited(widened)
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            let arg0_ty = self.infer_expr(arg0, env, None);
+            let elem_ty = self
+                .store
+                .iterable_elem_ty(arg0_ty)
+                .unwrap_or_else(|| self.placeholder_ty());
+            let out_elem = if let Some(&map_expr) = args.get(1) {
+                let ctx_sig = FnSig::simple(
+                    vec![
+                        ParamTy {
+                            name: "v".into(),
+                            ty: elem_ty,
+                            optional: false,
+                        },
+                        ParamTy {
+                            name: "k".into(),
+                            ty: TypeStore::NUMBER,
+                            optional: true,
+                        },
+                    ],
+                    None,
+                    TypeStore::ANY,
+                );
+                let cb_ty =
+                    if let Expr::Function(func) = self.hir.exprs[map_expr.0 as usize].clone() {
+                        let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+                        self.record_expr(map_expr, ty)
+                    } else {
+                        let ctx_cb = self.store.function(ctx_sig);
+                        self.infer_expr(map_expr, env, Some(ctx_cb))
+                    };
+                for &extra in args.iter().skip(2) {
+                    let _ = self.infer_expr(extra, env, None);
+                }
+                let cb_ret = match self.store.get(cb_ty) {
+                    Ty::Callable(c) => c
+                        .call_sigs
+                        .first()
+                        .map(|s| s.ret)
+                        .unwrap_or_else(|| self.placeholder_ty()),
+                    _ => self.placeholder_ty(),
+                };
+                self.store.widen_union_literals(cb_ret)
             } else {
-                TypeStore::VOID
+                elem_ty
             };
-            let ret = self.store.promise(inner);
+            return Some(self.store.array(out_elem));
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "Promise"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && matches!(prop, "resolve" | "all" | "allSettled" | "race")
+        {
+            let ret = match prop {
+                "resolve" => {
+                    let inner = if let Some(&arg0) = args.first() {
+                        let at = self.infer_expr(arg0, env, None);
+                        let widened = self.store.widen_union_literals(at);
+                        self.store.awaited(widened)
+                    } else {
+                        TypeStore::VOID
+                    };
+                    self.store.promise(inner)
+                }
+                "all" => {
+                    let inner = if let Some(&arg0) = args.first() {
+                        let at = self.infer_expr(arg0, env, None);
+                        if let Ty::Tuple(items) = self.store.get(at).clone() {
+                            let awaited_items: Vec<TypeId> =
+                                items.into_iter().map(|i| self.store.awaited(i)).collect();
+                            self.store.intern(Ty::Tuple(awaited_items))
+                        } else {
+                            let elem = self
+                                .store
+                                .iterable_elem_ty(at)
+                                .unwrap_or(TypeStore::UNKNOWN);
+                            let val_ty = self.store.awaited(elem);
+                            self.store.array(val_ty)
+                        }
+                    } else {
+                        self.store.array(TypeStore::UNKNOWN)
+                    };
+                    self.store.promise(inner)
+                }
+                "allSettled" => {
+                    let val_ty = if let Some(&arg0) = args.first() {
+                        let at = self.infer_expr(arg0, env, None);
+                        let elem = self
+                            .store
+                            .iterable_elem_ty(at)
+                            .unwrap_or(TypeStore::UNKNOWN);
+                        self.store.awaited(elem)
+                    } else {
+                        TypeStore::UNKNOWN
+                    };
+                    let fulfilled_lit = self.store.string_lit("fulfilled");
+                    let rejected_lit = self.store.string_lit("rejected");
+                    let fulfilled = self.store.object(vec![
+                        crate::ty::PropTy {
+                            name: "status".into(),
+                            ty: fulfilled_lit,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                        crate::ty::PropTy {
+                            name: "value".into(),
+                            ty: val_ty,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                    ]);
+                    let rejected = self.store.object(vec![
+                        crate::ty::PropTy {
+                            name: "status".into(),
+                            ty: rejected_lit,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                        crate::ty::PropTy {
+                            name: "reason".into(),
+                            ty: TypeStore::ANY,
+                            optional: false,
+                            readonly: false,
+                            visibility: crate::ty::PropVisibility::Public,
+                        },
+                    ]);
+                    let settled = self.store.union([fulfilled, rejected]);
+                    let arr = self.store.array(settled);
+                    self.store.promise(arr)
+                }
+                "race" => {
+                    let val_ty = if let Some(&arg0) = args.first() {
+                        let at = self.infer_expr(arg0, env, None);
+                        let elem = self
+                            .store
+                            .iterable_elem_ty(at)
+                            .unwrap_or(TypeStore::UNKNOWN);
+                        self.store.awaited(elem)
+                    } else {
+                        TypeStore::UNKNOWN
+                    };
+                    self.store.promise(val_ty)
+                }
+                _ => unreachable!(),
+            };
             let fn_sig_ty = self.store.function(FnSig::simple(vec![], None, ret));
             self.record_expr(callee, fn_sig_ty);
             return Some(ret);
@@ -419,6 +564,8 @@ impl<'a> InferCtx<'a> {
                     | "every"
                     | "flatMap"
                     | "reduce"
+                    | "sort"
+                    | "toSorted"
             )
             && let Some(&cb_expr) = args.first()
         {

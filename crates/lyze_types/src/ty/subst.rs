@@ -13,83 +13,134 @@ impl TypeStore {
     }
 
     pub fn unify_type_param(
-        &self,
+        &mut self,
         pattern: TypeId,
         actual: TypeId,
         subst: &mut Vec<Option<TypeId>>,
     ) {
-        self.unify_type_param_inner(pattern, actual, subst, 0);
+        self.unify_type_param_inner(pattern, actual, subst, 0, true);
+    }
+
+    pub fn unify_type_param_widen(
+        &mut self,
+        pattern: TypeId,
+        actual: TypeId,
+        subst: &mut Vec<Option<TypeId>>,
+    ) {
+        self.unify_type_param_inner(pattern, actual, subst, 0, false);
     }
 
     fn unify_type_param_inner(
-        &self,
+        &mut self,
         pattern: TypeId,
         actual: TypeId,
         subst: &mut Vec<Option<TypeId>>,
         depth: usize,
+        allow_literals: bool,
     ) {
         if depth > 8 {
             return;
         }
-        match (self.get(pattern), self.get(actual)) {
-            (Ty::TypeParam(i), _) => {
-                let idx = *i as usize;
+        match (self.get(pattern).clone(), self.get(actual).clone()) {
+            (Ty::TypeParam(i), actual_ty) => {
+                if matches!(actual_ty, Ty::Never | Ty::Unknown)
+                    || matches!(actual_ty, Ty::TypeParam(j) if j == i)
+                {
+                    return;
+                }
+                let bound = if !allow_literals && depth == 0 {
+                    match actual_ty {
+                        Ty::NumberLiteral(_) => TypeStore::NUMBER,
+                        Ty::StringLiteral(_) => TypeStore::STRING,
+                        Ty::BoolLiteral(_) => TypeStore::BOOLEAN,
+                        _ => actual,
+                    }
+                } else {
+                    actual
+                };
+                let idx = i as usize;
                 if subst.len() <= idx {
                     subst.resize(idx + 1, None);
                 }
-                if subst[idx].is_none() {
-                    subst[idx] = Some(actual);
-                }
+                subst[idx] = match subst[idx] {
+                    None => Some(bound),
+                    Some(prev) if prev == bound => Some(prev),
+                    Some(prev) => Some(self.union([prev, bound])),
+                };
             }
             (Ty::Array(pe), Ty::Array(ae)) => {
-                self.unify_type_param_inner(*pe, *ae, subst, depth + 1);
+                self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
             }
             (Ty::Promise(pi), Ty::Promise(ai)) => {
-                self.unify_type_param_inner(*pi, *ai, subst, depth + 1);
+                self.unify_type_param_inner(pi, ai, subst, depth + 1, allow_literals);
             }
             (Ty::Set(pe), Ty::Set(ae)) => {
-                self.unify_type_param_inner(*pe, *ae, subst, depth + 1);
+                self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
             }
             (Ty::Map(pk, pv), Ty::Map(ak, av)) => {
-                self.unify_type_param_inner(*pk, *ak, subst, depth + 1);
-                self.unify_type_param_inner(*pv, *av, subst, depth + 1);
+                self.unify_type_param_inner(pk, ak, subst, depth + 1, allow_literals);
+                self.unify_type_param_inner(pv, av, subst, depth + 1, allow_literals);
             }
             (Ty::Tuple(ps), Ty::Tuple(acs)) => {
-                for (&p, &a) in ps.iter().zip(acs.iter()) {
-                    self.unify_type_param_inner(p, a, subst, depth + 1);
+                for (p, a) in ps.into_iter().zip(acs) {
+                    self.unify_type_param_inner(p, a, subst, depth + 1, allow_literals);
                 }
             }
             (Ty::Object(po), Ty::Object(ao)) => {
                 for pp in &po.properties {
                     if let Some(ap) = ao.properties.iter().find(|p| p.name == pp.name) {
-                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1, allow_literals);
                     }
                 }
             }
             (Ty::Callable(pc), Ty::Callable(ac)) => {
                 if let (Some(psig), Some(asig)) = (pc.call_sigs.first(), ac.call_sigs.first()) {
                     for (pp, ap) in psig.params.iter().zip(asig.params.iter()) {
-                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1, allow_literals);
                     }
-                    self.unify_type_param_inner(psig.ret, asig.ret, subst, depth + 1);
+                    self.unify_type_param_inner(
+                        psig.ret,
+                        asig.ret,
+                        subst,
+                        depth + 1,
+                        allow_literals,
+                    );
                 }
                 for pp in &pc.static_props {
                     if let Some(ap) = ac.static_props.iter().find(|p| p.name == pp.name) {
-                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1, allow_literals);
                     }
                 }
             }
             (Ty::Union(pms), Ty::Union(ams)) => {
-                for &pm in pms {
-                    for &am in ams {
-                        self.unify_type_param_inner(pm, am, subst, depth + 1);
+                let non_matching: Vec<TypeId> = ams
+                    .iter()
+                    .copied()
+                    .filter(|&am| {
+                        let am_ty = self.get(am);
+                        !pms.iter()
+                            .any(|&pm| !self.contains_type_param(pm) && self.get(pm) == am_ty)
+                    })
+                    .collect();
+                for pm in pms {
+                    if self.contains_type_param(pm) {
+                        for &am in &non_matching {
+                            self.unify_type_param_inner(pm, am, subst, depth + 1, allow_literals);
+                        }
                     }
                 }
             }
             (Ty::Union(pms), _) => {
-                for &pm in pms {
+                for pm in pms {
                     if self.contains_type_param(pm) {
-                        self.unify_type_param_inner(pm, actual, subst, depth + 1);
+                        self.unify_type_param_inner(pm, actual, subst, depth + 1, allow_literals);
+                    }
+                }
+            }
+            (_, Ty::Union(ams)) => {
+                for am in ams {
+                    if !matches!(self.get(am), Ty::Never) {
+                        self.unify_type_param_inner(pattern, am, subst, depth + 1, allow_literals);
                     }
                 }
             }

@@ -233,22 +233,6 @@ impl<'src> Lowerer<'src> {
         }
     }
 
-    pub(super) fn first_binding_in_pattern(
-        &self,
-        pattern: &BindingPattern<'_>,
-    ) -> Option<BindingId> {
-        match pattern {
-            BindingPattern::BindingIdentifier(ident) => self
-                .predeclared
-                .get(&(ident.span.start, ident.span.end))
-                .copied(),
-            BindingPattern::AssignmentPattern(assign) => {
-                self.first_binding_in_pattern(&assign.left)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn visit_assignment_target(
         &mut self,
         target: &AssignmentTarget<'_>,

@@ -61,7 +61,16 @@ impl<'a> InferCtx<'a> {
 
             let ctx_ty = doc_ty
                 .or_else(|| contextual_sig.and_then(|s| s.params.get(i).map(|cp| cp.ty)))
-                .or_else(|| contextual_sig.and_then(|s| s.rest_param));
+                .or_else(|| contextual_sig.and_then(|s| s.rest_param))
+                .or_else(|| {
+                    if self.options.strict
+                        && let Some(b) = binding
+                    {
+                        self.extract_entry_throw_guard_ty(&func.body, b)
+                    } else {
+                        None
+                    }
+                });
             let base_ty = ctx_ty.unwrap_or_else(|| self.unannotated_param_ty());
             let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
@@ -263,5 +272,153 @@ impl<'a> InferCtx<'a> {
             None,
             None,
         )
+    }
+
+    fn extract_entry_throw_guard_ty(
+        &mut self,
+        body: &[lyze_hir::StmtId],
+        binding: BindingId,
+    ) -> Option<TypeId> {
+        for &sid in body {
+            let lyze_hir::Stmt::If {
+                test,
+                consequent,
+                alternate: None,
+            } = self.hir.stmts[sid.0 as usize]
+            else {
+                break;
+            };
+            let throws = match &self.hir.stmts[consequent.0 as usize] {
+                lyze_hir::Stmt::Throw(_) => true,
+                lyze_hir::Stmt::Block(ss) => ss.last().is_some_and(|&s| {
+                    matches!(self.hir.stmts[s.0 as usize], lyze_hir::Stmt::Throw(_))
+                }),
+                _ => false,
+            };
+            if !throws {
+                break;
+            }
+            if let Some(ty) = self.match_negated_param_guard(test, binding) {
+                return Some(ty);
+            }
+        }
+        None
+    }
+
+    fn match_negated_param_guard(
+        &mut self,
+        test: lyze_hir::ExprId,
+        binding: BindingId,
+    ) -> Option<TypeId> {
+        let is_b = |eid: lyze_hir::ExprId| {
+            matches!(
+                &self.hir.exprs[eid.0 as usize],
+                lyze_hir::Expr::Ident { ref_id }
+                    if self.hir.references[ref_id.0 as usize].resolved == Some(binding)
+            )
+        };
+        match &self.hir.exprs[test.0 as usize] {
+            lyze_hir::Expr::Unary {
+                op: lyze_hir::UnaryOp::Not,
+                arg,
+            } => match &self.hir.exprs[arg.0 as usize] {
+                lyze_hir::Expr::Binary {
+                    op: lyze_hir::BinaryOp::Instanceof,
+                    left,
+                    right,
+                } if is_b(*left) => {
+                    if let lyze_hir::Expr::Ident { ref_id } = &self.hir.exprs[right.0 as usize] {
+                        let r = &self.hir.references[ref_id.0 as usize];
+                        if let Some(cb) = r.resolved
+                            && let Some(&inst) = self.class_instances.get(&cb)
+                        {
+                            return Some(inst);
+                        }
+                        if r.resolved.is_none() {
+                            if let Some(&inst) = self.builtins.ctor_instances.get(&r.name) {
+                                return Some(inst);
+                            }
+                            if let Some((gty, Some(inst))) =
+                                crate::stdlib_bridge::materialize_stdlib_global(
+                                    &mut self.store,
+                                    &r.name,
+                                    self.options.env,
+                                )
+                            {
+                                self.globals.insert(r.name.clone(), gty);
+                                self.builtins.ctor_instances.insert(r.name.clone(), inst);
+                                return Some(inst);
+                            }
+                        }
+                    }
+                    None
+                }
+                lyze_hir::Expr::Call { callee, args, .. } => {
+                    let arg0 = args.first().map(|a| a.expr_id())?;
+                    if !is_b(arg0) {
+                        return None;
+                    }
+                    if let lyze_hir::Expr::Member { object, prop, .. } =
+                        &self.hir.exprs[callee.0 as usize]
+                        && let lyze_hir::Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                    {
+                        let r = &self.hir.references[ref_id.0 as usize];
+                        if r.resolved.is_none() {
+                            if &*r.name == "Array" && &**prop == "isArray" {
+                                return Some(self.store.array(TypeStore::UNKNOWN));
+                            }
+                            if &*r.name == "Number" && matches!(&**prop, "isInteger" | "isFinite") {
+                                return Some(TypeStore::NUMBER);
+                            }
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            },
+            lyze_hir::Expr::Binary {
+                op: lyze_hir::BinaryOp::StrictNeq | lyze_hir::BinaryOp::Neq,
+                left,
+                right,
+            } => {
+                let (unary, lit) = match (
+                    &self.hir.exprs[left.0 as usize],
+                    &self.hir.exprs[right.0 as usize],
+                ) {
+                    (
+                        lyze_hir::Expr::Unary {
+                            op: lyze_hir::UnaryOp::Typeof,
+                            arg,
+                        },
+                        lyze_hir::Expr::Str(s),
+                    ) => (*arg, s.as_ref()),
+                    (
+                        lyze_hir::Expr::Str(s),
+                        lyze_hir::Expr::Unary {
+                            op: lyze_hir::UnaryOp::Typeof,
+                            arg,
+                        },
+                    ) => (*arg, s.as_ref()),
+                    _ => return None,
+                };
+                if !is_b(unary) {
+                    return None;
+                }
+                match lit {
+                    "string" => Some(TypeStore::STRING),
+                    "number" => Some(TypeStore::NUMBER),
+                    "boolean" => Some(TypeStore::BOOLEAN),
+                    "bigint" => Some(TypeStore::BIGINT),
+                    "symbol" => Some(TypeStore::SYMBOL),
+                    "undefined" => Some(TypeStore::UNDEFINED),
+                    "function" => Some(crate::stdlib_bridge::ensure_stdlib_nominal(
+                        &mut self.store,
+                        "Function",
+                    )),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 }

@@ -108,6 +108,7 @@ pub enum ExportedTy {
     Promise(Box<ExportedTy>),
     Map(Box<ExportedTy>, Box<ExportedTy>),
     Set(Box<ExportedTy>),
+    TypeParam(u8),
     Namespace(ExportedNamespace),
 }
 
@@ -576,7 +577,7 @@ fn export_ty_inline(
             seen_nominals,
             arena,
         ))),
-        Ty::TypeParam(_) => ExportedTy::Dynamic(DynamicReason::Unresolved),
+        Ty::TypeParam(i) => ExportedTy::TypeParam(*i),
     }
 }
 
