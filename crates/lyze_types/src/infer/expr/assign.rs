@@ -114,6 +114,15 @@ impl<'a> InferCtx<'a> {
         {
             let ty = self.infer_entrypoint_function(&func, env);
             self.record_expr(value, ty)
+        } else if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
+            && let Some(jsdoc) = self
+                .expr_jsdoc
+                .get(&value)
+                .or_else(|| self.expr_jsdoc.get(&expr_id))
+                .copied()
+        {
+            let ty = self.infer_function(&func, env, None, Some(jsdoc));
+            self.record_expr(value, ty)
         } else {
             self.infer_expr(value, env, None)
         };
@@ -179,6 +188,68 @@ impl<'a> InferCtx<'a> {
                 val_ty
             }
             AssignTarget::Member { object, prop } => {
+                if prop.as_ref() == "exports"
+                    && let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                    && self.hir.references[ref_id.0 as usize].name.as_ref() == "module"
+                {
+                    self.cjs_default_export = Some(val_ty);
+                    match self.hir.exprs[value.0 as usize].clone() {
+                        Expr::Ident { ref_id: v_ref } => {
+                            if let Some(b) = self.hir.references[v_ref.0 as usize].resolved {
+                                self.cjs_default_export_binding = Some(b);
+                            }
+                        }
+                        Expr::Object(props) => {
+                            for p in props {
+                                if let lyze_hir::ObjectProp::Prop { key, value: v_expr } = p
+                                    && let Expr::Ident { ref_id: v_ref } =
+                                        self.hir.exprs[v_expr.0 as usize]
+                                    && let Some(b) = self.hir.references[v_ref.0 as usize].resolved
+                                {
+                                    self.cjs_named_export_bindings.insert(key, b);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Ty::Object(obj) = self.store.get(val_ty).clone() {
+                        for p in obj.properties {
+                            self.cjs_named_exports.insert(p.name, p.ty);
+                        }
+                    }
+                    return val_ty;
+                }
+                if let Expr::Member {
+                    object: mod_obj,
+                    prop: ref exp_prop,
+                    ..
+                } = self.hir.exprs[object.0 as usize].clone()
+                    && exp_prop.as_ref() == "exports"
+                    && let Expr::Ident { ref_id } = self.hir.exprs[mod_obj.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                    && self.hir.references[ref_id.0 as usize].name.as_ref() == "module"
+                {
+                    if let Expr::Ident { ref_id: v_ref } = self.hir.exprs[value.0 as usize]
+                        && let Some(b) = self.hir.references[v_ref.0 as usize].resolved
+                    {
+                        self.cjs_named_export_bindings.insert(prop.clone(), b);
+                    }
+                    self.cjs_named_exports.insert(prop, val_ty);
+                    return val_ty;
+                }
+                if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                    && self.hir.references[ref_id.0 as usize].name.as_ref() == "exports"
+                {
+                    if let Expr::Ident { ref_id: v_ref } = self.hir.exprs[value.0 as usize]
+                        && let Some(b) = self.hir.references[v_ref.0 as usize].resolved
+                    {
+                        self.cjs_named_export_bindings.insert(prop.clone(), b);
+                    }
+                    self.cjs_named_exports.insert(prop, val_ty);
+                    return val_ty;
+                }
                 if self.check_frozen_mutation(
                     expr_id,
                     object,

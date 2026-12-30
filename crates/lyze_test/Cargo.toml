@@ -11,6 +11,8 @@ lyze_hir.workspace = true
 
 [dev-dependencies]
 lyze_ide.workspace = true
+lyze_resolve.workspace = true
+lyze_stdlib.workspace = true
 lyze_syntax.workspace = true
 lyze_types.workspace = true
 serde.workspace = true

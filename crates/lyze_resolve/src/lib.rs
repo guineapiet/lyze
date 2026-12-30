@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
 
-use lyze_db::{Db, SourceFile, normalize_path};
+use lyze_db::{Db, SourceFile, canonicalize_or_normalize, normalize_path};
 use lyze_hir::html_structure;
 use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
@@ -141,7 +141,7 @@ fn strip_query_and_hash(specifier: &str) -> &str {
 }
 
 fn local_file_if_exists(db: &dyn Db, path: PathBuf) -> ResolutionResult {
-    let norm = normalize_path(&path);
+    let norm = canonicalize_or_normalize(&path);
     if db.file_for_path(&norm).is_some() || norm.is_file() {
         ResolutionResult::LocalFile(norm)
     } else {
@@ -158,6 +158,145 @@ fn url_to_resolution(db: &dyn Db, url: &Url) -> ResolutionResult {
         },
         _ => ResolutionResult::Unresolved,
     }
+}
+
+fn pick_export_target(val: &serde_json::Value, mode: ResolveMode) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        return Some(s.to_string());
+    }
+    let obj = val.as_object()?;
+    let keys: &[&str] = match mode {
+        ResolveMode::Types => &["types", "import", "default", "require"],
+        ResolveMode::Esm => &["import", "module", "default", "require"],
+        ResolveMode::Cjs => &["require", "default", "import"],
+    };
+    for key in keys {
+        if let Some(sub) = obj.get(*key)
+            && let Some(found) = pick_export_target(sub, mode)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn try_candidate_file(db: &dyn Db, base: &Path) -> Option<PathBuf> {
+    let norm = canonicalize_or_normalize(base);
+    if db.file_for_path(&norm).is_some() || norm.is_file() {
+        return Some(norm);
+    }
+    for ext in ["js", "mjs", "cjs", "jsx", "d.ts"] {
+        let mut with_ext = base.as_os_str().to_os_string();
+        with_ext.push(".");
+        with_ext.push(ext);
+        let cand = canonicalize_or_normalize(Path::new(&with_ext));
+        if db.file_for_path(&cand).is_some() || cand.is_file() {
+            return Some(cand);
+        }
+    }
+    for idx in ["index.js", "index.mjs", "index.cjs", "index.d.ts"] {
+        let cand = canonicalize_or_normalize(&base.join(idx));
+        if db.file_for_path(&cand).is_some() || cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn try_self_package_fallback(
+    db: &dyn Db,
+    from_file: SourceFile,
+    specifier: &str,
+    mode: ResolveMode,
+) -> Option<PathBuf> {
+    if specifier.is_empty()
+        || specifier.starts_with('.')
+        || specifier.starts_with('/')
+        || specifier.starts_with("node:")
+        || is_url_like(specifier)
+    {
+        return None;
+    }
+    let start_dir = from_file.path(db).parent()?;
+    for dir in start_dir.ancestors() {
+        let pkg_path = dir.join("package.json");
+        let text = db
+            .read_virtual_file(&pkg_path)
+            .map(|s| s.to_string())
+            .or_else(|| fs::read_to_string(&pkg_path).ok());
+        let Some(text) = text else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(pkg_name) = json.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if specifier == pkg_name {
+            if mode == ResolveMode::Types {
+                for field in ["types", "typings"] {
+                    if let Some(rel) = json.get(field).and_then(|v| v.as_str())
+                        && let Some(found) = try_candidate_file(db, &dir.join(rel))
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+            if let Some(exports) = json.get("exports") {
+                let target = if let Some(dot) = exports.get(".") {
+                    pick_export_target(dot, mode)
+                } else {
+                    pick_export_target(exports, mode)
+                };
+                if let Some(rel) = target
+                    && let Some(found) = try_candidate_file(db, &dir.join(rel))
+                {
+                    return Some(found);
+                }
+            }
+            let fields: &[&str] = match mode {
+                ResolveMode::Types => &["types", "typings", "module", "main"],
+                ResolveMode::Esm => &["module", "main"],
+                ResolveMode::Cjs => &["main", "module"],
+            };
+            for field in fields {
+                if let Some(rel) = json.get(*field).and_then(|v| v.as_str())
+                    && let Some(found) = try_candidate_file(db, &dir.join(rel))
+                {
+                    return Some(found);
+                }
+            }
+            for fallback in ["src/index.js", "src/index.mjs", "index.js", "index.mjs", "index.cjs"] {
+                if let Some(found) = try_candidate_file(db, &dir.join(fallback)) {
+                    return Some(found);
+                }
+            }
+            return None;
+        }
+        if let Some(sub) = specifier
+            .strip_prefix(pkg_name)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            if let Some(exports) = json.get("exports").and_then(|e| e.as_object()) {
+                let key = format!("./{sub}");
+                if let Some(entry) = exports.get(&key)
+                    && let Some(rel) = pick_export_target(entry, mode)
+                    && let Some(found) = try_candidate_file(db, &dir.join(rel))
+                {
+                    return Some(found);
+                }
+            }
+            if let Some(found) = try_candidate_file(db, &dir.join(sub)) {
+                return Some(found);
+            }
+            if let Some(found) = try_candidate_file(db, &dir.join("src").join(sub)) {
+                return Some(found);
+            }
+            return None;
+        }
+    }
+    None
 }
 
 fn is_node_builtin(specifier: &str) -> bool {
@@ -274,9 +413,12 @@ pub fn resolve_specifier(
 
     let resolver = ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), options);
     match resolver.resolve_file(from_file.path(db), cleaned) {
-        Ok(resolution) => ResolutionResult::LocalFile(normalize_path(resolution.path())),
+        Ok(resolution) => ResolutionResult::LocalFile(canonicalize_or_normalize(resolution.path())),
         Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),
-        Err(_) => ResolutionResult::Unresolved,
+        Err(_) => match try_self_package_fallback(db, from_file, cleaned, mode) {
+            Some(path) => ResolutionResult::LocalFile(path),
+            None => ResolutionResult::Unresolved,
+        },
     }
 }
 

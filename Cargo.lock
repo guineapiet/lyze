@@ -814,6 +814,7 @@ dependencies = [
  "lyze_check",
  "lyze_db",
  "lyze_hir",
+ "lyze_resolve",
  "lyze_server",
  "miette",
  "notify",
@@ -863,6 +864,7 @@ dependencies = [
  "lyze_hir",
  "oxc_resolver",
  "salsa",
+ "serde_json",
  "url",
 ]
 
@@ -914,6 +916,8 @@ dependencies = [
  "lyze_db",
  "lyze_hir",
  "lyze_ide",
+ "lyze_resolve",
+ "lyze_stdlib",
  "lyze_syntax",
  "lyze_types",
  "serde",

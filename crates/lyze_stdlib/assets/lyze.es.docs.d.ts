@@ -459,3 +459,4 @@ declare function clearInterval(id: number | undefined): void;
  * [MDN Reference](https://developer.mozilla.org/en-US/docs/Web/API/Window/queueMicrotask)
  */
 declare function queueMicrotask(callback: VoidFunction): void;
+

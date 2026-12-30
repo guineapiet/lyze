@@ -1,9 +1,152 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use lyze_hir::{BindingId, BindingKind, DiagnosticLabel, HirSourceMap, HirUnit, ScopeId, TextSpan};
+use lyze_hir::{
+    BinaryOp, BindingId, BindingKind, DiagnosticLabel, Expr, ExprId, HirSourceMap, HirUnit,
+    LogicalOp, ScopeId, Stmt, TextSpan, UnaryOp,
+};
 use lyze_types::TypeDiagnostic;
 
 use crate::{Diagnostic, Severity};
+
+fn typeof_ident_name(hir: &HirUnit, expr_id: ExprId) -> Option<Box<str>> {
+    if let Expr::Unary {
+        op: UnaryOp::Typeof,
+        arg,
+    } = hir.exprs.get(expr_id.0 as usize)?
+        && let Expr::Ident { ref_id } = hir.exprs.get(arg.0 as usize)?
+    {
+        let r = hir.references.get(ref_id.0 as usize)?;
+        if r.resolved.is_none() {
+            return Some(r.name.clone());
+        }
+    }
+    None
+}
+
+fn string_lit_value(hir: &HirUnit, expr_id: ExprId) -> Option<&str> {
+    if let Expr::Str(s) = hir.exprs.get(expr_id.0 as usize)? {
+        Some(s.as_ref())
+    } else {
+        None
+    }
+}
+
+fn extract_typeof_guards(hir: &HirUnit, expr_id: ExprId, out: &mut Vec<Box<str>>) {
+    match hir.exprs.get(expr_id.0 as usize) {
+        Some(Expr::Binary { op, left, right }) => {
+            if matches!(op, BinaryOp::StrictNeq | BinaryOp::Neq) {
+                if let Some(name) = typeof_ident_name(hir, *left)
+                    && string_lit_value(hir, *right) == Some("undefined")
+                {
+                    out.push(name);
+                } else if let Some(name) = typeof_ident_name(hir, *right)
+                    && string_lit_value(hir, *left) == Some("undefined")
+                {
+                    out.push(name);
+                }
+            } else if matches!(op, BinaryOp::StrictEq | BinaryOp::Eq) {
+                let is_defined = |s: &str| {
+                    matches!(
+                        s,
+                        "object"
+                            | "function"
+                            | "string"
+                            | "number"
+                            | "boolean"
+                            | "symbol"
+                            | "bigint"
+                    )
+                };
+                if let Some(name) = typeof_ident_name(hir, *left)
+                    && string_lit_value(hir, *right).is_some_and(is_defined)
+                {
+                    out.push(name);
+                } else if let Some(name) = typeof_ident_name(hir, *right)
+                    && string_lit_value(hir, *left).is_some_and(is_defined)
+                {
+                    out.push(name);
+                }
+            }
+        }
+        Some(Expr::Logical {
+            op: LogicalOp::And,
+            left,
+            right,
+        }) => {
+            extract_typeof_guards(hir, *left, out);
+            extract_typeof_guards(hir, *right, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_typeof_guarded_spans(
+    hir: &HirUnit,
+    source_map: &HirSourceMap,
+) -> HashMap<Box<str>, Vec<TextSpan>> {
+    let mut map: HashMap<Box<str>, Vec<TextSpan>> = HashMap::new();
+    let mut buf = Vec::new();
+    for stmt in &hir.stmts {
+        if let Stmt::If {
+            test, consequent, ..
+        } = stmt
+        {
+            buf.clear();
+            extract_typeof_guards(hir, *test, &mut buf);
+            if !buf.is_empty()
+                && let Some(&span) = source_map.stmt_spans.get(consequent.0 as usize)
+            {
+                for name in buf.drain(..) {
+                    map.entry(name).or_default().push(span);
+                }
+            }
+        }
+    }
+    for expr in &hir.exprs {
+        match expr {
+            Expr::Logical {
+                op: LogicalOp::And,
+                left,
+                right,
+            } => {
+                buf.clear();
+                extract_typeof_guards(hir, *left, &mut buf);
+                if !buf.is_empty()
+                    && let Some(&span) = source_map.expr_spans.get(right.0 as usize)
+                {
+                    for name in buf.drain(..) {
+                        map.entry(name).or_default().push(span);
+                    }
+                }
+            }
+            Expr::Conditional {
+                test, consequent, ..
+            } => {
+                buf.clear();
+                extract_typeof_guards(hir, *test, &mut buf);
+                if !buf.is_empty()
+                    && let Some(&span) = source_map.expr_spans.get(consequent.0 as usize)
+                {
+                    for name in buf.drain(..) {
+                        map.entry(name).or_default().push(span);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
+fn is_guarded_by_typeof(
+    guards: &HashMap<Box<str>, Vec<TextSpan>>,
+    name: &str,
+    span: TextSpan,
+) -> bool {
+    guards
+        .get(name)
+        .is_some_and(|spans| spans.iter().any(|s| span.start >= s.start && span.end <= s.end))
+}
 
 pub(crate) fn check_unit_hir(
     hir: &HirUnit,
@@ -32,6 +175,12 @@ pub(crate) fn check_unit_hir(
         });
     }
 
+    let typeof_guards = if !is_dts && !hir.has_syntax_errors && !suppress_unresolved {
+        collect_typeof_guarded_spans(hir, source_map)
+    } else {
+        HashMap::new()
+    };
+
     for (ref_data, span) in hir.references.iter().zip(source_map.reference_spans.iter()) {
         if ref_data.is_tdz {
             diagnostics.push(Diagnostic {
@@ -51,6 +200,7 @@ pub(crate) fn check_unit_hir(
             && ref_data.resolved.is_none()
             && !ref_data.in_typeof
             && !is_allowed_global(&ref_data.name)
+            && !is_guarded_by_typeof(&typeof_guards, &ref_data.name, *span)
         {
             diagnostics.push(Diagnostic {
                 code: "unresolved-reference",

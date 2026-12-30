@@ -26,7 +26,12 @@ impl<'src> Lowerer<'src> {
     pub(super) fn attach_expr_jsdoc(&mut self, expr: crate::hir::ExprId, target_start: u32) {
         if let Some(parsed) = extract_leading_jsdoc(self.source, self.comments, target_start) {
             let info = parsed.info;
-            if info.type_ann.is_some() || info.readonly || info.is_private || info.enum_ty.is_some()
+            if info.type_ann.is_some()
+                || !info.params.is_empty()
+                || info.returns.is_some()
+                || info.readonly
+                || info.is_private
+                || info.enum_ty.is_some()
             {
                 self.hir.expr_jsdoc.push((expr, info));
             }

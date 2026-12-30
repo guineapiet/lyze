@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lyze_hir::{AssignTarget, BindingId, Expr, HirUnit, Pattern, Stmt};
 
-use crate::ty::{ExportedTy, Ty, TypeId, TypeStore, export_ty};
+use crate::ty::{
+    ExportedObjectTy, ExportedPropTy, ExportedTy, PropVisibility, Ty, TypeId, TypeStore, export_ty,
+};
 
 use super::FlowEnv;
 
@@ -89,12 +91,21 @@ fn collect_pattern_exports(
     }
 }
 
+#[derive(Default)]
+pub(super) struct CjsExports {
+    pub(super) default_ty: Option<TypeId>,
+    pub(super) default_binding: Option<BindingId>,
+    pub(super) named_tys: HashMap<Box<str>, TypeId>,
+    pub(super) named_bindings: HashMap<Box<str>, BindingId>,
+}
+
 pub(super) fn collect_unit_exports(
     hir: &HirUnit,
     env: &FlowEnv,
     expr_types: &[TypeId],
     store: &TypeStore,
     default_export_ty: Option<TypeId>,
+    cjs: &CjsExports,
 ) -> Vec<(Box<str>, ExportedTy)> {
     let mut map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
     for &stmt_id in &hir.root_stmts {
@@ -177,6 +188,84 @@ pub(super) fn collect_unit_exports(
             }
             _ => {}
         }
+    }
+    let resolve_named_ty = |name: &str, fallback_ty: TypeId| -> ExportedTy {
+        if let Some(&b) = cjs.named_bindings.get(name) {
+            export_ty(store, env.get_binding(b))
+        } else {
+            export_ty(store, fallback_ty)
+        }
+    };
+    if let Some(def_b) = cjs.default_binding {
+        if !map.contains_key("default") {
+            map.insert("default".into(), export_ty(store, env.get_binding(def_b)));
+        }
+        if let Ty::Object(obj) = store.get(env.get_binding(def_b)).clone() {
+            for prop in obj.properties {
+                map.entry(prop.name)
+                    .or_insert_with(|| export_ty(store, prop.ty));
+            }
+        }
+    } else if let Some(cjs_def) = cjs.default_ty {
+        let mut def_exp = export_ty(store, cjs_def);
+        if let ExportedTy::Object(ref mut obj) = def_exp {
+            for prop in &mut obj.properties {
+                if let Some(&b) = cjs.named_bindings.get(prop.name.as_ref()) {
+                    prop.ty = export_ty(store, env.get_binding(b));
+                }
+            }
+        }
+        if !map.contains_key("default") {
+            map.insert("default".into(), def_exp);
+        }
+        if let Ty::Object(obj) = store.get(cjs_def).clone() {
+            for prop in obj.properties {
+                let name = prop.name;
+                map.entry(name.clone())
+                    .or_insert_with(|| resolve_named_ty(&name, prop.ty));
+            }
+        }
+    }
+    for (name, &ty) in &cjs.named_tys {
+        map.entry(name.clone())
+            .or_insert_with(|| resolve_named_ty(name, ty));
+    }
+    for (name, &b) in &cjs.named_bindings {
+        map.entry(name.clone())
+            .or_insert_with(|| export_ty(store, env.get_binding(b)));
+    }
+    if (!cjs.named_tys.is_empty() || !cjs.named_bindings.is_empty()) && !map.contains_key("default")
+    {
+        let mut prop_map: BTreeMap<Box<str>, ExportedTy> = BTreeMap::new();
+        for (name, &ty) in &cjs.named_tys {
+            prop_map.insert(name.clone(), resolve_named_ty(name, ty));
+        }
+        for (name, &b) in &cjs.named_bindings {
+            prop_map.insert(name.clone(), export_ty(store, env.get_binding(b)));
+        }
+        let props: Vec<ExportedPropTy> = prop_map
+            .into_iter()
+            .map(|(name, ty)| ExportedPropTy {
+                name,
+                ty,
+                optional: false,
+                readonly: false,
+                visibility: PropVisibility::Public,
+            })
+            .collect();
+        map.insert(
+            "default".into(),
+            ExportedTy::Object(ExportedObjectTy {
+                properties: props,
+                index_signature: None,
+                nominal_name: None,
+                parent_nominal: None,
+                call_sig: None,
+                ctor_sig: None,
+                init_fields: Vec::new(),
+                open: false,
+            }),
+        );
     }
     map.into_iter().collect()
 }

@@ -21,6 +21,7 @@ fn main() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let assets_dir = manifest_dir.join("assets");
     let overlay_path = assets_dir.join("lyze.es.docs.d.ts");
+    let modern_path = assets_dir.join("lyze.es.modern.d.ts");
     let sources_path = assets_dir.join("stdlib_sources.bin.z");
 
     let mut builder = Builder::new();
@@ -32,7 +33,7 @@ fn main() {
         let bundle = decode_sources_compressed(&compressed)
             .expect("failed to decode stdlib_sources.bin.z");
         for f in bundle.files {
-            if f.name.as_ref() == "lyze.es.docs.d.ts" {
+            if f.name.as_ref() == "lyze.es.docs.d.ts" || f.name.as_ref() == "lyze.es.modern.d.ts" {
                 continue;
             }
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
@@ -86,6 +87,18 @@ fn main() {
         source_files.push(StdlibSourceFile {
             name: overlay_name.into(),
             bytes: overlay_bytes,
+        });
+    }
+
+    if modern_path.is_file() {
+        let modern_bytes = fs::read(&modern_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", modern_path.display()));
+        let modern_text = String::from_utf8_lossy(&modern_bytes).into_owned();
+        let modern_name = "lyze.es.modern.d.ts";
+        builder.parse_file(modern_name, &modern_text, StdlibPack::Es, false);
+        source_files.push(StdlibSourceFile {
+            name: modern_name.into(),
+            bytes: modern_bytes,
         });
     }
 

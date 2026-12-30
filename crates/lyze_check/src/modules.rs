@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
 use lyze_hir::{
-    BindingId, BindingKind, HirSourceMap, HirUnit, ScriptKind, Stmt, TextSpan, html_structure,
-    unit_hir,
+    BindingId, BindingKind, Expr, HirSourceMap, HirUnit, ScriptKind, Stmt, TextSpan,
+    html_structure, unit_hir,
 };
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
 use lyze_types::{
@@ -147,6 +147,40 @@ fn target_file_preferring_dts(db: &dyn Db, path: &std::path::Path) -> Option<Sou
     db.file_for_path(path)
 }
 
+fn is_importmap_sensitive_specifier(spec: &str) -> bool {
+    !spec.starts_with('.')
+        && !spec.starts_with("http://")
+        && !spec.starts_with("https://")
+        && !spec.starts_with("node:")
+}
+
+fn file_depends_on_html_host(db: &dyn Db, file: SourceFile) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = vec![file];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur) {
+            continue;
+        }
+        if cur.kind(db) == FileKind::Dts {
+            continue;
+        }
+        let hir = unit_hir(db, JsUnit::Standalone(cur));
+        for spec in collect_module_specifiers(&hir) {
+            if is_importmap_sensitive_specifier(&spec) {
+                return true;
+            }
+            if spec.starts_with('.')
+                && let ResolutionResult::LocalFile(path) =
+                    resolve_specifier(db, cur, &spec, ResolveMode::Esm, None)
+                && let Some(next) = db.file_for_path(&path)
+            {
+                stack.push(next);
+            }
+        }
+    }
+    false
+}
+
 #[salsa::tracked(
     cycle_fn = module_summary_cycle_fn,
     cycle_initial = module_summary_cycle_initial
@@ -156,6 +190,12 @@ pub fn module_summary<'db>(
     file: SourceFile,
     host_ctx: HostContext<'db>,
 ) -> Arc<ModuleSummary> {
+    if matches!(host_ctx.kind(db), HostContextKind::HtmlHost(_))
+        && !file_depends_on_html_host(db, file)
+    {
+        let standalone = HostContext::new(db, HostContextKind::Standalone);
+        return module_summary(db, file, standalone).clone();
+    }
     let unit = JsUnit::Standalone(file);
     let hir = unit_hir(db, unit);
     if file.kind(db) == FileKind::Dts {
@@ -166,6 +206,7 @@ pub fn module_summary<'db>(
     let html_host = html_host_of(db, host_ctx);
 
     let imported_types = resolve_unit_imports(db, file, &hir, None, 0, host_ctx, None);
+    let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
 
     let env = match html_host {
         Some(_) => EnvKind::Browser,
@@ -179,6 +220,7 @@ pub fn module_summary<'db>(
             env,
             external_globals: Vec::new(),
             imported_types,
+            cjs_requires,
             html_dom: None,
         },
     );
@@ -278,6 +320,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             env: EnvKind::Browser,
             external_globals: Vec::new(),
             imported_types: Vec::new(),
+            cjs_requires: Vec::new(),
             html_dom: None,
         },
     );
@@ -309,6 +352,72 @@ fn stmt_span(
         .copied()
         .unwrap_or_else(|| TextSpan::new(0, 0))
         .offset_by(base_offset)
+}
+
+pub(crate) fn resolve_unit_requires<'db>(
+    db: &'db dyn Db,
+    from_file: SourceFile,
+    hir: &HirUnit,
+    host_ctx: HostContext<'db>,
+) -> Vec<(Box<str>, ExportedTy)> {
+    let mut seen: HashSet<Box<str>> = HashSet::new();
+    let mut requires = Vec::new();
+    for expr in &hir.exprs {
+        if let Expr::Call { callee, args, .. } = expr
+            && args.len() == 1
+            && let Expr::Ident { ref_id } = hir.exprs[callee.0 as usize]
+            && hir.references[ref_id.0 as usize].resolved.is_none()
+            && hir.references[ref_id.0 as usize].name.as_ref() == "require"
+            && let Expr::Str(spec) = &hir.exprs[args[0].0 as usize]
+        {
+            if !seen.insert(spec.clone()) {
+                continue;
+            }
+            if spec.starts_with('.') {
+                match resolve_specifier(db, from_file, spec, ResolveMode::Cjs, None) {
+                    ResolutionResult::LocalFile(path) => {
+                        if let Some(target) = target_file_preferring_dts(db, &path) {
+                            let target_summary = module_summary(db, target, host_ctx);
+                            let ty = lookup_export(&target_summary.exports, "default")
+                                .cloned()
+                                .or_else(|| {
+                                    if target_summary.exports.is_empty() {
+                                        None
+                                    } else {
+                                        Some(build_namespace_export(&target_summary.exports))
+                                    }
+                                })
+                                .unwrap_or(ExportedTy::Dynamic(DynamicReason::Unresolved));
+                            requires.push((spec.clone(), ty));
+                        } else {
+                            requires.push((
+                                spec.clone(),
+                                ExportedTy::Dynamic(DynamicReason::Unresolved),
+                            ));
+                        }
+                    }
+                    ResolutionResult::ExternalUrl(_) => {
+                        requires.push((
+                            spec.clone(),
+                            ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                        ));
+                    }
+                    ResolutionResult::Unresolved => {
+                        requires.push((
+                            spec.clone(),
+                            ExportedTy::Dynamic(DynamicReason::Unresolved),
+                        ));
+                    }
+                }
+            } else {
+                requires.push((
+                    spec.clone(),
+                    ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                ));
+            }
+        }
+    }
+    requires
 }
 
 pub(crate) fn resolve_unit_imports<'db>(

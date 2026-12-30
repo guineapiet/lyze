@@ -1,3 +1,5 @@
+mod deps;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::io::{IsTerminal, Write};
@@ -11,7 +13,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use ignore::WalkBuilder;
 use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options, infer_file_units};
 use lyze_db::{
-    Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index, normalize_path,
+    Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, canonicalize_or_normalize,
+    line_index,
 };
 use miette::{
     Diagnostic as MietteDiagnostic, GraphicalReportHandler, GraphicalTheme, LabeledSpan,
@@ -310,8 +313,11 @@ fn run_check(args: &CheckArgs) -> u8 {
             Arc::clone(&text),
             Durability::LOW,
         );
-        loaded.insert(normalize_path(&entry.path), (file, text));
+        loaded.insert(canonicalize_or_normalize(&entry.path), (file, text));
     }
+
+    let target_files: Vec<SourceFile> = loaded.values().map(|(f, _)| *f).collect();
+    deps::load_reachable_dependencies(&mut db, &target_files);
 
     let (error_count, warning_count) = match check_and_render(&db, &loaded, args) {
         Ok(counts) => counts,
@@ -412,7 +418,7 @@ fn apply_watch_updates(db: &mut RootDatabase, changed_paths: &[PathBuf]) -> bool
         let Some(kind) = is_watch_candidate(raw_path) else {
             continue;
         };
-        let path = normalize_path(raw_path);
+        let path = canonicalize_or_normalize(raw_path);
         if !seen.insert(path.clone()) {
             continue;
         }
@@ -443,7 +449,7 @@ fn sync_loaded_from_paths(
         if is_watch_candidate(raw_path).is_none() {
             continue;
         }
-        let path = normalize_path(raw_path);
+        let path = canonicalize_or_normalize(raw_path);
         if !path.is_file() {
             loaded.remove(&path);
             continue;

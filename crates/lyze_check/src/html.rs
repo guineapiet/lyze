@@ -261,6 +261,7 @@ fn process_embedded_script(
             env: EnvKind::Browser,
             external_globals,
             imported_types,
+            cjs_requires: Vec::new(),
             html_dom,
         },
     );

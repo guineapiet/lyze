@@ -584,3 +584,49 @@ fn check_verify_invariants_and_dump_types_json() {
     assert!(exprs[0]["ty"].is_string());
     assert_eq!(entry["diagnostics"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn cli_relative_path_and_out_of_target_dep_loading() {
+    let dir = std::env::temp_dir().join(format!(
+        "lyze_p5_cli_rel_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let lib_dir = dir.join("lib");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&lib_dir).expect("mkdir lib");
+    std::fs::create_dir_all(&app_dir).expect("mkdir app");
+
+    std::fs::write(
+        lib_dir.join("helper.js"),
+        "export function greet(name) { return 'hi ' + name; }\n\
+         UNKNOWN_DEP_GLOBAL.boom();\n",
+    )
+    .expect("write helper");
+    std::fs::write(
+        app_dir.join("main.js"),
+        "import { greet } from '../lib/helper.js';\nconsole.log(greet('world'));\n",
+    )
+    .expect("write main");
+
+    let parent = dir.parent().expect("temp parent");
+    let rel_target = format!(
+        "{}/app",
+        dir.file_name().expect("dir name").to_string_lossy()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_lyze"))
+        .current_dir(parent)
+        .args(["check", "--format", "json", &rel_target])
+        .output()
+        .expect("run lyze");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "expected clean exit for app/, stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

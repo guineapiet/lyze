@@ -80,6 +80,18 @@ impl<'a> InferCtx<'a> {
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
         {
             let name = self.hir.references[ref_id.0 as usize].name.clone();
+            if &*name == "require" {
+                for &arg in args {
+                    let _ = self.infer_expr(arg, env, None);
+                }
+                if args.len() == 1
+                    && let Expr::Str(spec) = &self.hir.exprs[args[0].0 as usize]
+                    && let Some(exported) = self.cjs_requires.get(spec.as_ref()).cloned()
+                {
+                    return crate::ty::import_ty(&mut self.store, &exported);
+                }
+                return TypeStore::DYNAMIC_UNRESOLVED;
+            }
             if &*name == "Symbol" {
                 let id = self.next_symbol_id;
                 self.next_symbol_id = self.next_symbol_id.wrapping_add(1);

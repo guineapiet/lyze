@@ -22,7 +22,7 @@ use crate::ty::{
 };
 use crate::type_expr::eval_type_expr;
 use exports::{
-    collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
+    CjsExports, collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
     contains_unsupported_dts,
 };
 use flow::{FlowEnv, StoredPredicate};
@@ -107,6 +107,7 @@ pub struct InferOptions {
     pub env: EnvKind,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
     pub imported_types: Vec<(BindingId, ExportedTy)>,
+    pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
 }
 
@@ -117,6 +118,7 @@ impl Default for InferOptions {
             env: EnvKind::Browser,
             external_globals: Vec::new(),
             imported_types: Vec::new(),
+            cjs_requires: Vec::new(),
             html_dom: None,
         }
     }
@@ -162,6 +164,11 @@ pub(super) struct InferCtx<'a> {
     pub(super) seeded_imports: HashSet<BindingId>,
     pub(super) reassigned_bindings: HashSet<BindingId>,
     pub(super) default_export_ty: Option<TypeId>,
+    pub(super) cjs_default_export: Option<TypeId>,
+    pub(super) cjs_default_export_binding: Option<BindingId>,
+    pub(super) cjs_named_exports: HashMap<Box<str>, TypeId>,
+    pub(super) cjs_named_export_bindings: HashMap<Box<str>, BindingId>,
+    pub(super) cjs_requires: HashMap<Box<str>, ExportedTy>,
     pub(super) typedefs: HashMap<Box<str>, TypeExpr>,
     pub(super) jsdoc_map: HashMap<BindingId, &'a JsDocInfo>,
     pub(super) expr_jsdoc: HashMap<ExprId, &'a JsDocInfo>,
@@ -266,6 +273,11 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         seeded_imports: HashSet::new(),
         reassigned_bindings,
         default_export_ty: None,
+        cjs_default_export: None,
+        cjs_default_export_binding: None,
+        cjs_named_exports: HashMap::new(),
+        cjs_named_export_bindings: HashMap::new(),
+        cjs_requires: options.cjs_requires.iter().cloned().collect(),
         typedefs,
         jsdoc_map,
         expr_jsdoc,
@@ -340,12 +352,19 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         top_level_types.push((decl.name.clone(), exp));
     }
 
+    let cjs_exports = CjsExports {
+        default_ty: ctx.cjs_default_export,
+        default_binding: ctx.cjs_default_export_binding,
+        named_tys: ctx.cjs_named_exports,
+        named_bindings: ctx.cjs_named_export_bindings,
+    };
     let exports = collect_unit_exports(
         hir,
         &env,
         &ctx.expr_types,
         &ctx.store,
         ctx.default_export_ty,
+        &cjs_exports,
     );
 
     let mut total_expr_count = 0u32;

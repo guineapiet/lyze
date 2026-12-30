@@ -29,6 +29,13 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+pub fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    normalize_path(path)
+}
+
 #[salsa::db]
 pub trait Db: salsa::Database {
     fn file_for_path(&self, path: &Path) -> Option<SourceFile>;
@@ -65,7 +72,7 @@ impl salsa::Database for RootDatabase {}
 #[salsa::db]
 impl Db for RootDatabase {
     fn file_for_path(&self, path: &Path) -> Option<SourceFile> {
-        let normalized = normalize_path(path);
+        let normalized = canonicalize_or_normalize(path);
         self.files
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -81,7 +88,7 @@ impl Db for RootDatabase {
     }
 
     fn read_virtual_file(&self, path: &Path) -> Option<Arc<str>> {
-        let normalized = normalize_path(path);
+        let normalized = canonicalize_or_normalize(path);
         if let Some(file) = self
             .files
             .read()
@@ -123,7 +130,7 @@ impl RootDatabase {
     }
 
     pub fn set_workspace_root(&mut self, root: impl Into<PathBuf>) {
-        let normalized = normalize_path(&root.into());
+        let normalized = canonicalize_or_normalize(&root.into());
         *self
             .workspace_root
             .write()
@@ -145,7 +152,7 @@ impl RootDatabase {
         text: impl Into<Arc<str>>,
         durability: Durability,
     ) -> SourceFile {
-        let path = normalize_path(&path.into());
+        let path = canonicalize_or_normalize(&path.into());
         let text = text.into();
 
         if let Some(file) = Db::file_for_path(self, &path) {
@@ -186,7 +193,7 @@ impl RootDatabase {
     }
 
     pub fn remove_file(&mut self, path: &Path) -> bool {
-        let normalized = normalize_path(path);
+        let normalized = canonicalize_or_normalize(path);
         let removed = self
             .files
             .write()

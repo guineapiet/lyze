@@ -21,7 +21,7 @@ use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
 use crate::builtins::{is_builtin_global, is_node_cjs_global};
 use crate::html::{check_html_file, infer_html_units};
 use crate::invariants::verify_file_invariants;
-use crate::modules::resolve_unit_imports;
+use crate::modules::{resolve_unit_imports, resolve_unit_requires};
 pub use crate::modules::{
     ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
     host_context_for_file, module_summary,
@@ -133,11 +133,13 @@ pub fn check_file_with_options(
                     host_ctx,
                     Some(&mut diagnostics),
                 );
+                let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
                 let infer_opts = InferOptions {
                     strict: options.strict,
                     env: env_kind,
                     external_globals: Vec::new(),
                     imported_types,
+                    cjs_requires,
                     html_dom: None,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
@@ -193,6 +195,7 @@ pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) ->
             let host_ctx = host_context_for_file(db, file);
             let imported_types =
                 resolve_unit_imports(db, file, &hir, Some(&source_map), 0, host_ctx, None);
+            let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx);
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
@@ -200,6 +203,7 @@ pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) ->
                     env: env_kind,
                     external_globals: Vec::new(),
                     imported_types,
+                    cjs_requires,
                     html_dom: None,
                 },
             );
