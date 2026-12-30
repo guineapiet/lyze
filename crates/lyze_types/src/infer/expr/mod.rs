@@ -429,7 +429,14 @@ impl<'a> InferCtx<'a> {
                     self.this_stack.push(partial_obj);
                 }
                 let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
-                    let ft = self.infer_method(&func, env, None);
+                    let ft = if !self.options.strict
+                        && !self.suppress_diagnostics
+                        && self.fn_captures_uninit_placeholder(&func)
+                    {
+                        self.infer_deferred_callback(value, &func, env, None, false)
+                    } else {
+                        self.infer_method(&func, env, None)
+                    };
                     self.record_expr(value, ft)
                 } else {
                     self.infer_expr(value, env, None)

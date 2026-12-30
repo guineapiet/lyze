@@ -1,4 +1,5 @@
 mod harvest;
+mod statics;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -489,6 +490,39 @@ impl<'a> InferCtx<'a> {
             } else {
                 build_object_from_entries(&mut self.store, &instance_props, Some(nom), true)
             };
+            if self.in_fn_depth == 0
+                && self.branch_depth == 0
+                && !self.options.strict
+                && !self.suppress_diagnostics
+                && method.kind == ClassMethodKind::Method
+                && self.fn_reads_uninit_placeholder(&method.func)
+            {
+                let (m_fn_ty, sig) = self.build_callback_header(&method.func, None, m_jsdoc);
+                let expected_ret = m_jsdoc
+                    .and_then(|j| j.returns.as_ref())
+                    .map(|e| self.eval_type(e));
+                self.queue_deferred_class_method(
+                    &method.func,
+                    &method_env,
+                    &sig,
+                    this_ty,
+                    nom,
+                    parent_nom,
+                    expected_ret,
+                );
+                let m_fn_ty =
+                    self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty);
+                instance_props.insert(
+                    method.name.clone(),
+                    PropEntry {
+                        ty: m_fn_ty,
+                        optional: false,
+                        readonly: m_jsdoc.is_some_and(|j| j.readonly),
+                        visibility: prop_visibility(&method.name, m_jsdoc),
+                    },
+                );
+                continue;
+            }
             self.this_stack.push(this_ty);
             self.current_class_nominal.push(nom);
             self.super_parent_stack.push(parent_nom);
@@ -559,39 +593,12 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if !self.options.interface_only && !placeholder_null_fields.is_empty() {
-            let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
-            for method in class.methods.iter().filter(|m| !m.is_static) {
-                self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
-            }
-            for prop_name in &placeholder_null_fields {
-                if annotated_fields.contains(prop_name) {
-                    continue;
-                }
-                let Some(written_tys) = method_writes.get(prop_name) else {
-                    continue;
-                };
-                let non_null_tys: Vec<TypeId> = written_tys
-                    .iter()
-                    .copied()
-                    .filter(|&t| t != TypeStore::UNKNOWN && !self.store.is_nullable(t))
-                    .collect();
-                if non_null_tys.is_empty() {
-                    continue;
-                }
-                let merged_non_null = self.store.union(non_null_tys);
-                if let Some(entry) = instance_props.get_mut(prop_name) {
-                    if self.options.strict {
-                        entry.ty = self.store.union([entry.ty, merged_non_null]);
-                    } else if matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined) {
-                        entry.ty = merged_non_null;
-                    } else {
-                        let stripped = self.store.remove_nullish(entry.ty);
-                        entry.ty = self.store.union([stripped, merged_non_null]);
-                    }
-                }
-            }
-        }
+        self.finalize_placeholder_null_fields(
+            class,
+            &placeholder_null_fields,
+            &annotated_fields,
+            &mut instance_props,
+        );
 
         let final_inst_base =
             build_object_from_entries(&mut self.store, &instance_props, Some(nom), true);
@@ -616,59 +623,14 @@ impl<'a> InferCtx<'a> {
             method_env.set_binding(b, updated_ctor_ty);
         }
 
-        for method in class.methods.iter().filter(|m| m.is_static) {
-            let m_jsdoc = method.jsdoc.as_ref();
-            if self.options.interface_only
-                && method.kind == ClassMethodKind::Method
-                && m_jsdoc.is_some_and(|j| j.returns.is_some())
-            {
-                let stub_sig = self.make_placeholder_fn_sig(&method.func, m_jsdoc);
-                let stub_ty = self.store.function(stub_sig);
-                static_props.insert(
-                    method.name.clone(),
-                    PropEntry {
-                        ty: stub_ty,
-                        optional: false,
-                        readonly: m_jsdoc.is_some_and(|j| j.readonly),
-                        visibility: prop_visibility(&method.name, m_jsdoc),
-                    },
-                );
-                continue;
-            }
-            self.current_class_nominal.push(nom);
-            let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
-            let m_fn_ty = if method.kind == ClassMethodKind::Method {
-                self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty)
-            } else {
-                m_fn_ty
-            };
-            self.current_class_nominal.pop();
-            let prop_ty = match method.kind {
-                ClassMethodKind::Get => match self.store.get(m_fn_ty) {
-                    Ty::Callable(c) => c
-                        .call_sigs
-                        .first()
-                        .map(|s| s.ret)
-                        .unwrap_or_else(|| self.placeholder_ty()),
-                    _ => self.placeholder_ty(),
-                },
-                ClassMethodKind::Set => {
-                    continue;
-                }
-                ClassMethodKind::Method => m_fn_ty,
-            };
-            static_props.insert(
-                method.name.clone(),
-                PropEntry {
-                    ty: prop_ty,
-                    optional: false,
-                    readonly: m_jsdoc.is_some_and(|j| j.readonly)
-                        || (method.kind == ClassMethodKind::Get
-                            && !static_setter_names.contains(&method.name)),
-                    visibility: prop_visibility(&method.name, m_jsdoc),
-                },
-            );
-        }
+        self.infer_class_static_methods(
+            class,
+            nom,
+            parent_nom,
+            &method_env,
+            &static_setter_names,
+            &mut static_props,
+        );
 
         let mut ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
         ctor_sig.arity = ArityMode::PlainJs;

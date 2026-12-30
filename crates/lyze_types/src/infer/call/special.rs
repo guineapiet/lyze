@@ -544,7 +544,7 @@ impl<'a> InferCtx<'a> {
                 } else {
                     TypeStore::UNKNOWN
                 };
-                let ctx_cb = self.store.function(FnSig::simple(
+                let ctx_sig = FnSig::simple(
                     vec![ParamTy {
                         name: "value".into(),
                         ty: cb_param_ty,
@@ -552,8 +552,20 @@ impl<'a> InferCtx<'a> {
                     }],
                     None,
                     TypeStore::ANY,
-                ));
-                let cb_ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+                );
+                let ctx_cb = self.store.function(ctx_sig.clone());
+                let cb_ty = if prop == "then"
+                    && !self.options.strict
+                    && !self.suppress_diagnostics
+                    && let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone()
+                    && self.fn_affects_uninit_placeholder(&func)
+                {
+                    let ty =
+                        self.infer_deferred_callback(cb_expr, &func, env, Some(&ctx_sig), false);
+                    self.record_expr(cb_expr, ty)
+                } else {
+                    self.infer_expr(cb_expr, env, Some(ctx_cb))
+                };
                 if let Ty::Callable(c) = self.store.get(cb_ty)
                     && let Some(sig) = c.call_sigs.first()
                     && sig.this_ty.is_some()

@@ -1,3 +1,4 @@
+mod bindings;
 mod call;
 mod class;
 mod dom;
@@ -13,7 +14,7 @@ mod stmt;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lyze_hir::{BindingId, Expr, ExprId, HirUnit, JsDocInfo, Stmt, TypeExpr};
+use lyze_hir::{BindingId, ExprId, HirUnit, JsDocInfo, TypeExpr};
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
@@ -223,6 +224,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) setup_call_depth: u8,
     pub(super) binding_states: HashMap<BindingId, BindingState>,
     pub(super) promoted_bindings: HashSet<BindingId>,
+    pub(super) explicit_nullish_writes: HashSet<BindingId>,
     pub(super) flow_events: Vec<FlowEvent>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
     pub(super) prefer_open_dom_collision: bool,
@@ -358,6 +360,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         setup_call_depth: 0,
         binding_states: HashMap::new(),
         promoted_bindings: HashSet::new(),
+        explicit_nullish_writes: HashSet::new(),
         flow_events: Vec::new(),
         current_narrow_cond: None,
         prefer_open_dom_collision,
@@ -503,56 +506,6 @@ impl<'a> InferCtx<'a> {
         ty
     }
 
-    pub(self) fn define_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
-        env.set_binding(id, ty);
-        self.record_write(id, ty, false);
-        let idx = id.0 as usize;
-        if let Some(slot) = self.base_binding_types.get_mut(idx) {
-            *slot = ty;
-        }
-        if let Some(slot) = self.init_binding_types.get_mut(idx) {
-            *slot = ty;
-        }
-        self.record_lexical_type_for_binding(id, ty);
-    }
-
-    pub(super) fn record_lexical_type_for_binding(&mut self, id: BindingId, ty: TypeId) {
-        let Some(info) = self.hir.bindings.get(id.0 as usize) else {
-            return;
-        };
-        let inst = if let Some(&ci) = self.class_instances.get(&id) {
-            Some(ci)
-        } else if let Ty::Callable(c) = self.store.get(ty) {
-            if let Some(proto) = c.prototype_ty {
-                Some(proto)
-            } else {
-                c.ctor_sigs.first().and_then(|sig| {
-                    matches!(self.store.get(sig.ret), Ty::Object(o) if o.nominal.is_some())
-                        .then_some(sig.ret)
-                })
-            }
-        } else {
-            None
-        };
-        if let Some(inst_ty) = inst {
-            self.lexical_types.insert(info.name.clone(), inst_ty);
-        }
-    }
-
-    pub(self) fn assign_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
-        env.set_binding(id, ty);
-        self.record_write(id, ty, self.in_for_let_update);
-        let idx = id.0 as usize;
-        if let Some(slot) = self.base_binding_types.get_mut(idx) {
-            if *slot == TypeStore::UNKNOWN {
-                *slot = ty;
-            } else if *slot != ty {
-                let joined = self.store.union([*slot, ty]);
-                *slot = self.store.coalesce_literals(joined, MAX_LIFECYCLE_LITERALS);
-            }
-        }
-    }
-
     pub(super) fn unannotated_param_ty(&self) -> TypeId {
         if self.options.strict {
             TypeStore::UNKNOWN
@@ -599,76 +552,5 @@ impl<'a> InferCtx<'a> {
             0,
             &mut self.unsupported_dts_count,
         )
-    }
-
-    pub(self) fn predeclare_hoisted(&mut self, env: &mut FlowEnv) {
-        for &stmt_id in &self.hir.root_stmts {
-            self.predeclare_stmt(stmt_id, env);
-        }
-    }
-
-    fn predeclare_stmt(&mut self, stmt_id: lyze_hir::StmtId, env: &mut FlowEnv) {
-        match &self.hir.stmts[stmt_id.0 as usize] {
-            Stmt::FunctionDecl(func) => {
-                if let Some(b) = func.name {
-                    let jsdoc = self.jsdoc_map.get(&b).copied();
-                    let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                    let ty = self.store.function(sig);
-                    self.define_binding_both(env, b, ty);
-                }
-            }
-            Stmt::ClassDecl(class) => {
-                self.predeclare_class_skeleton(class, env);
-            }
-            Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
-                self.predeclare_stmt(*d, env);
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn lookup_expr_rejects(&self, expr_id: ExprId) -> Vec<TypeId> {
-        if let Some(rejs) = self.expr_rejects.get(&expr_id)
-            && !rejs.is_empty()
-        {
-            return rejs.clone();
-        }
-        if let Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize]
-            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-            && let Some(rejs) = self.binding_rejects.get(&b)
-        {
-            return rejs.clone();
-        }
-        Vec::new()
-    }
-
-    pub(super) fn type_display_names(&self, tys: &[TypeId]) -> Vec<String> {
-        let mut names: Vec<String> = tys
-            .iter()
-            .map(|&t| {
-                if let Ty::Object(obj) = self.store.get(t)
-                    && let Some(nom) = obj.nominal
-                {
-                    return self.store.nominal_name(nom).to_string();
-                }
-                self.store.display(t)
-            })
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
-    pub(super) fn dedup_types_by_name(&self, mut tys: Vec<TypeId>) -> Vec<TypeId> {
-        tys.sort_by_key(|&t| {
-            if let Ty::Object(obj) = self.store.get(t)
-                && let Some(nom) = obj.nominal
-            {
-                return self.store.nominal_name(nom).to_string();
-            }
-            self.store.display(t)
-        });
-        tys.dedup();
-        tys
     }
 }

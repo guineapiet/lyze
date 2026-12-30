@@ -368,7 +368,16 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::ExportDefault { expr, decl } => {
                 if let Some(e) = expr {
-                    let ty = self.infer_expr(e, env, None);
+                    let ty = if let Expr::Function(func) = self.hir.exprs[e.0 as usize].clone()
+                        && !self.options.strict
+                        && !self.suppress_diagnostics
+                        && self.fn_captures_uninit_placeholder(&func)
+                    {
+                        let ft = self.infer_deferred_callback(e, &func, env, None, false);
+                        self.record_expr(e, ft)
+                    } else {
+                        self.infer_expr(e, env, None)
+                    };
                     self.default_export_ty = Some(ty);
                 }
                 if let Some(d) = decl {
@@ -408,13 +417,33 @@ impl<'a> InferCtx<'a> {
                 .map(|expr| self.eval_type(expr));
 
             let init_ty = if let Some(init_expr) = decl.init {
-                if let Some(j) = jsdoc
-                    && (!j.params.is_empty() || j.returns.is_some())
-                    && let Expr::Function(func) = self.hir.exprs[init_expr.0 as usize].clone()
-                {
-                    let fn_ty = self.infer_function(&func, env, None, Some(j));
-                    self.expr_types[init_expr.0 as usize] = fn_ty;
-                    fn_ty
+                if let Expr::Function(func) = self.hir.exprs[init_expr.0 as usize].clone() {
+                    let has_sig_doc =
+                        jsdoc.is_some_and(|j| !j.params.is_empty() || j.returns.is_some());
+                    if !has_sig_doc
+                        && !self.options.strict
+                        && !self.suppress_diagnostics
+                        && let Pattern::Ident(b) = decl.pattern
+                        && self.fn_captures_uninit_placeholder(&func)
+                    {
+                        let (fn_ty, sig) = self.build_callback_header(&func, None, jsdoc);
+                        self.queue_deferred_var_fn(b, init_expr, &func, env, &sig);
+                        self.expr_types[init_expr.0 as usize] = fn_ty;
+                        fn_ty
+                    } else if let Some(j) = jsdoc
+                        && has_sig_doc
+                    {
+                        let fn_ty = self.infer_function(&func, env, None, Some(j));
+                        self.expr_types[init_expr.0 as usize] = fn_ty;
+                        fn_ty
+                    } else {
+                        let fn_ty = self.infer_expr(init_expr, env, None);
+                        if matches!(decl.pattern, Pattern::Ident(_)) {
+                            fn_ty
+                        } else {
+                            self.store.widen_union_literals(fn_ty)
+                        }
+                    }
                 } else {
                     let raw = self.infer_expr(init_expr, env, None);
                     if matches!(decl.pattern, Pattern::Ident(_)) {

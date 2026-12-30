@@ -103,9 +103,9 @@ impl<'a> InferCtx<'a> {
                 analysis.terminated = true;
             }
             Stmt::If {
+                test,
                 consequent,
                 alternate,
-                ..
             } => {
                 let mut then_a = PathAnalysis::from_writes(analysis.current.clone());
                 self.analyze_stmt_writes(consequent, target_scope, depth, visited, &mut then_a);
@@ -126,12 +126,67 @@ impl<'a> InferCtx<'a> {
                         analysis.current = then_a.current;
                     }
                     (false, false) => {
-                        analysis.current =
+                        let mut joined =
                             intersect_write_maps(&mut self.store, &then_a.current, &else_a.current);
+                        if alternate.is_none()
+                            && let Some(guarded_b) = self.extract_nullish_init_guard(test)
+                            && let Some(&written_ty) = then_a.current.get(&guarded_b)
+                            && written_ty != TypeStore::UNKNOWN
+                            && !self.store.is_nullable(written_ty)
+                        {
+                            joined.insert(guarded_b, written_ty);
+                        }
+                        analysis.current = joined;
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    fn extract_nullish_init_guard(&self, expr_id: ExprId) -> Option<BindingId> {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Logical {
+                op: lyze_hir::LogicalOp::Or,
+                left,
+                right,
+            } => self
+                .extract_nullish_init_guard(*left)
+                .or_else(|| self.extract_nullish_init_guard(*right)),
+            Expr::Unary {
+                op: lyze_hir::UnaryOp::Not,
+                arg,
+            } => {
+                if let Expr::Ident { ref_id } = self.hir.exprs[arg.0 as usize] {
+                    self.hir.references[ref_id.0 as usize].resolved
+                } else {
+                    None
+                }
+            }
+            Expr::Binary {
+                op: lyze_hir::BinaryOp::StrictEq | lyze_hir::BinaryOp::Eq,
+                left,
+                right,
+            } => {
+                let l_is_nullish = matches!(
+                    self.hir.exprs[left.0 as usize],
+                    Expr::Null | Expr::Undefined
+                );
+                let r_is_nullish = matches!(
+                    self.hir.exprs[right.0 as usize],
+                    Expr::Null | Expr::Undefined
+                );
+                if r_is_nullish && let Expr::Ident { ref_id } = self.hir.exprs[left.0 as usize] {
+                    self.hir.references[ref_id.0 as usize].resolved
+                } else if l_is_nullish
+                    && let Expr::Ident { ref_id } = self.hir.exprs[right.0 as usize]
+                {
+                    self.hir.references[ref_id.0 as usize].resolved
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
