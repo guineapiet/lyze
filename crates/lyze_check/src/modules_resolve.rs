@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
-use lyze_hir::{BindingId, Expr, HirSourceMap, HirUnit, Stmt, unit_hir};
+use lyze_hir::{
+    BindingId, ClassData, Expr, HirSourceMap, HirUnit, JsDocInfo, Stmt, TypeExpr, unit_hir,
+};
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{DynamicReason, ExportedNominalDef, ExportedTy};
 
@@ -11,6 +13,192 @@ use super::{
     HostContext, build_namespace_export, html_host_of, lookup_export, merge_nominals,
     module_summary, resolve_module_target, stmt_span, target_file_preferring_dts,
 };
+
+pub(crate) fn collect_jsdoc_import_refs(hir: &HirUnit) -> Vec<(Box<str>, Option<Box<str>>)> {
+    let mut out = Vec::new();
+    for (_, info) in &hir.binding_jsdoc {
+        collect_jsdoc_info_imports(info, &mut out);
+    }
+    for (_, info) in &hir.expr_jsdoc {
+        collect_jsdoc_info_imports(info, &mut out);
+    }
+    for td in &hir.typedefs {
+        collect_type_expr_imports(&td.ty, &mut out);
+    }
+    for stmt in &hir.stmts {
+        if let Stmt::ClassDecl(class) = stmt {
+            collect_class_jsdoc_imports(class, &mut out);
+        }
+    }
+    for expr in &hir.exprs {
+        if let Expr::Class(class) = expr {
+            collect_class_jsdoc_imports(class, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_class_jsdoc_imports(class: &ClassData, out: &mut Vec<(Box<str>, Option<Box<str>>)>) {
+    if let Some(info) = &class.constructor_jsdoc {
+        collect_jsdoc_info_imports(info, out);
+    }
+    for field in &class.fields {
+        if let Some(info) = &field.jsdoc {
+            collect_jsdoc_info_imports(info, out);
+        }
+    }
+    for method in &class.methods {
+        if let Some(info) = &method.jsdoc {
+            collect_jsdoc_info_imports(info, out);
+        }
+    }
+}
+
+fn collect_jsdoc_info_imports(info: &JsDocInfo, out: &mut Vec<(Box<str>, Option<Box<str>>)>) {
+    if let Some(ty) = &info.type_ann {
+        collect_type_expr_imports(ty, out);
+    }
+    for param in &info.params {
+        if let Some(ty) = &param.ty {
+            collect_type_expr_imports(ty, out);
+        }
+    }
+    if let Some(ret) = &info.returns {
+        collect_type_expr_imports(ret, out);
+    }
+    for t in &info.throws {
+        collect_type_expr_imports(t, out);
+    }
+    if let Some(this_ty) = &info.this_ty {
+        collect_type_expr_imports(this_ty, out);
+    }
+}
+
+fn collect_type_expr_imports(expr: &TypeExpr, out: &mut Vec<(Box<str>, Option<Box<str>>)>) {
+    match expr {
+        TypeExpr::Import {
+            specifier,
+            qualifier,
+            args,
+        } => {
+            out.push((specifier.clone(), qualifier.clone()));
+            for arg in args {
+                collect_type_expr_imports(arg, out);
+            }
+        }
+        TypeExpr::Named { args, .. } => {
+            for arg in args {
+                collect_type_expr_imports(arg, out);
+            }
+        }
+        TypeExpr::Array(inner)
+        | TypeExpr::Promise(inner)
+        | TypeExpr::Set(inner)
+        | TypeExpr::Partial(inner)
+        | TypeExpr::Required(inner)
+        | TypeExpr::Readonly(inner)
+        | TypeExpr::KeyOf(inner) => collect_type_expr_imports(inner, out),
+        TypeExpr::Map(a, b)
+        | TypeExpr::Record(a, b)
+        | TypeExpr::Pick(a, b)
+        | TypeExpr::Omit(a, b)
+        | TypeExpr::IndexedAccess(a, b) => {
+            collect_type_expr_imports(a, out);
+            collect_type_expr_imports(b, out);
+        }
+        TypeExpr::Tuple(items) | TypeExpr::Union(items) | TypeExpr::Intersection(items) => {
+            for item in items {
+                collect_type_expr_imports(item, out);
+            }
+        }
+        TypeExpr::Object {
+            props,
+            index_sig,
+            ctor_sig,
+        } => {
+            for p in props {
+                collect_type_expr_imports(&p.ty, out);
+            }
+            if let Some(idx) = index_sig {
+                collect_type_expr_imports(idx, out);
+            }
+            if let Some(ctor) = ctor_sig {
+                for p in &ctor.params {
+                    collect_type_expr_imports(&p.ty, out);
+                }
+                collect_type_expr_imports(&ctor.ret, out);
+            }
+        }
+        TypeExpr::Function(sig) => {
+            for p in &sig.params {
+                collect_type_expr_imports(&p.ty, out);
+            }
+            collect_type_expr_imports(&sig.ret, out);
+        }
+        TypeExpr::Overloaded(sigs) => {
+            for sig in sigs {
+                for p in &sig.params {
+                    collect_type_expr_imports(&p.ty, out);
+                }
+                collect_type_expr_imports(&sig.ret, out);
+            }
+        }
+        TypeExpr::TypePredicate {
+            ty: Some(inner), ..
+        } => collect_type_expr_imports(inner, out),
+        _ => {}
+    }
+}
+
+pub(crate) fn resolve_unit_jsdoc_imports<'db>(
+    db: &'db dyn Db,
+    from_file: SourceFile,
+    hir: &HirUnit,
+    host_ctx: HostContext<'db>,
+    imported_nominals: &mut Vec<std::sync::Arc<ExportedNominalDef>>,
+) -> Vec<(Box<str>, Option<Box<str>>, ExportedTy)> {
+    let refs = collect_jsdoc_import_refs(hir);
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let html_host = html_host_of(db, host_ctx);
+    let mut seen: HashSet<(Box<str>, Option<Box<str>>)> = HashSet::new();
+    let mut out = Vec::new();
+    for (spec, qual) in refs {
+        if !seen.insert((spec.clone(), qual.clone())) {
+            continue;
+        }
+        if let ResolutionResult::LocalFile(path) =
+            resolve_module_target(db, from_file, &spec, html_host)
+            && let Some(target) = target_file_preferring_dts(db, &path)
+        {
+            let target_summary = module_summary(db, target, host_ctx);
+            merge_nominals(imported_nominals, &target_summary.nominals);
+            let ty = if let Some(q) = &qual {
+                let first = q.split('.').next().unwrap_or(q);
+                lookup_export(&target_summary.exports, first)
+                    .map(|t| (**t).clone())
+                    .map(|base| match base {
+                        ExportedTy::Callable(c) => {
+                            if let Some(proto) = c.prototype_ty {
+                                *proto
+                            } else if let Some(sig) = c.ctor_sigs.first() {
+                                (*sig.ret).clone()
+                            } else {
+                                ExportedTy::Callable(c)
+                            }
+                        }
+                        other => other,
+                    })
+                    .unwrap_or(ExportedTy::Dynamic(DynamicReason::UnsupportedDts))
+            } else {
+                build_namespace_export(&target_summary.exports)
+            };
+            out.push((spec, qual, ty));
+        }
+    }
+    out
+}
 
 pub(crate) fn resolve_unit_requires<'db>(
     db: &'db dyn Db,

@@ -26,7 +26,7 @@ use crate::ty::{
     ExportArena, ExportedNominalDef, ExportedTy, NominalId, Ty, TypeId, TypeStore, export_ty,
     import_nominal_arena, import_ty,
 };
-use crate::type_expr::eval_type_expr_with_mode;
+use crate::type_expr::eval_type_expr_full;
 use exports::{
     CjsExports, collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
     contains_unsupported_dts,
@@ -117,6 +117,7 @@ pub struct InferOptions {
     pub imported_types: Vec<(BindingId, ExportedTy)>,
     pub imported_regexes: Vec<(BindingId, Box<str>, Box<str>)>,
     pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
+    pub jsdoc_imports: Vec<(Box<str>, Option<Box<str>>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
     pub trace_flow: bool,
     pub interface_only: bool,
@@ -135,6 +136,7 @@ impl Default for InferOptions {
             imported_types: Vec::new(),
             imported_regexes: Vec::new(),
             cjs_requires: Vec::new(),
+            jsdoc_imports: Vec::new(),
             html_dom: None,
             trace_flow: false,
             interface_only: false,
@@ -215,6 +217,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) binding_rejects: FxHashMap<BindingId, Vec<TypeId>>,
     pub(super) throw_messages: HashMap<Box<str>, Box<str>>,
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
+    pub(super) declared_throws_stack: Vec<Vec<TypeId>>,
+    pub(super) local_type_stack: Vec<FxHashMap<Box<str>, TypeId>>,
     pub(super) in_expected_throw: bool,
     pub(super) in_try_catch_depth: u32,
     pub(super) in_entrypoint_callback: bool,
@@ -353,6 +357,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         binding_rejects: FxHashMap::default(),
         throw_messages: HashMap::new(),
         throws_stack: Vec::new(),
+        declared_throws_stack: Vec::new(),
+        local_type_stack: Vec::new(),
         in_expected_throw: false,
         in_try_catch_depth: 0,
         in_entrypoint_callback: false,
@@ -565,16 +571,70 @@ impl<'a> InferCtx<'a> {
             .new_module_nominal(self.options.file_hash, idx, name, parent)
     }
 
+    pub(super) fn push_template_scope(&mut self, templates: &[Box<str>]) {
+        if templates.is_empty() {
+            return;
+        }
+        let mut map = FxHashMap::default();
+        for (idx, name) in templates.iter().enumerate() {
+            let tp = self.store.intern(Ty::TypeParam(idx as u8));
+            map.insert(name.clone(), tp);
+        }
+        self.local_type_stack.push(map);
+    }
+
+    pub(super) fn pop_template_scope(&mut self, templates: &[Box<str>]) {
+        if !templates.is_empty() {
+            self.local_type_stack.pop();
+        }
+    }
+
     pub(super) fn eval_type(&mut self, expr: &TypeExpr) -> TypeId {
-        eval_type_expr_with_mode(
+        if self.local_type_stack.is_empty() {
+            return eval_type_expr_full(
+                &mut self.store,
+                expr,
+                &self.typedefs,
+                &self.builtins,
+                Some(&self.lexical_types),
+                Some(&self.options.jsdoc_imports),
+                self.prefer_open_dom_collision,
+                0,
+                &mut self.unsupported_dts_count,
+            );
+        }
+        let mut merged = self.lexical_types.clone();
+        for frame in &self.local_type_stack {
+            for (k, &v) in frame {
+                merged.insert(k.clone(), v);
+            }
+        }
+        eval_type_expr_full(
             &mut self.store,
             expr,
             &self.typedefs,
             &self.builtins,
-            Some(&self.lexical_types),
+            Some(&merged),
+            Some(&self.options.jsdoc_imports),
             self.prefer_open_dom_collision,
             0,
             &mut self.unsupported_dts_count,
         )
+    }
+
+    pub(super) fn is_declared_thrown(&self, err_ty: TypeId) -> bool {
+        self.declared_throws_stack.iter().any(|frame| {
+            frame
+                .iter()
+                .any(|&decl| self.store.is_assignable(err_ty, decl))
+        })
+    }
+
+    pub(super) fn filter_undeclared_throws(&self, throws: &[TypeId]) -> Vec<TypeId> {
+        throws
+            .iter()
+            .copied()
+            .filter(|&t| !self.is_declared_thrown(t))
+            .collect()
     }
 }

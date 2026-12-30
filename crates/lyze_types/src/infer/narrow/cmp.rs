@@ -498,14 +498,23 @@ impl<'a> InferCtx<'a> {
         cur
     }
 
-    pub(super) fn get_target_type(&mut self, target: &NarrowTarget, env: &FlowEnv) -> TypeId {
+    pub(in crate::infer) fn get_target_type(
+        &mut self,
+        target: &NarrowTarget,
+        env: &FlowEnv,
+    ) -> TypeId {
         match target {
             NarrowTarget::Binding(b) => env.get_binding(*b),
             NarrowTarget::Path(path) => self.resolve_path_type(path, env),
         }
     }
 
-    pub(super) fn set_target_type(&mut self, target: &NarrowTarget, ty: TypeId, env: &mut FlowEnv) {
+    pub(in crate::infer) fn set_target_type(
+        &mut self,
+        target: &NarrowTarget,
+        ty: TypeId,
+        env: &mut FlowEnv,
+    ) {
         match target {
             NarrowTarget::Binding(b) => {
                 env.narrow_binding(*b, ty);

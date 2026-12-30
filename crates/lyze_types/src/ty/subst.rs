@@ -54,6 +54,45 @@ impl TypeStore {
                 self.unify_type_param_inner(*pk, *ak, subst, depth + 1);
                 self.unify_type_param_inner(*pv, *av, subst, depth + 1);
             }
+            (Ty::Tuple(ps), Ty::Tuple(acs)) => {
+                for (&p, &a) in ps.iter().zip(acs.iter()) {
+                    self.unify_type_param_inner(p, a, subst, depth + 1);
+                }
+            }
+            (Ty::Object(po), Ty::Object(ao)) => {
+                for pp in &po.properties {
+                    if let Some(ap) = ao.properties.iter().find(|p| p.name == pp.name) {
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                    }
+                }
+            }
+            (Ty::Callable(pc), Ty::Callable(ac)) => {
+                if let (Some(psig), Some(asig)) = (pc.call_sigs.first(), ac.call_sigs.first()) {
+                    for (pp, ap) in psig.params.iter().zip(asig.params.iter()) {
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                    }
+                    self.unify_type_param_inner(psig.ret, asig.ret, subst, depth + 1);
+                }
+                for pp in &pc.static_props {
+                    if let Some(ap) = ac.static_props.iter().find(|p| p.name == pp.name) {
+                        self.unify_type_param_inner(pp.ty, ap.ty, subst, depth + 1);
+                    }
+                }
+            }
+            (Ty::Union(pms), Ty::Union(ams)) => {
+                for &pm in pms {
+                    for &am in ams {
+                        self.unify_type_param_inner(pm, am, subst, depth + 1);
+                    }
+                }
+            }
+            (Ty::Union(pms), _) => {
+                for &pm in pms {
+                    if self.contains_type_param(pm) {
+                        self.unify_type_param_inner(pm, actual, subst, depth + 1);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -211,6 +250,13 @@ impl TypeStore {
             call_kind: sig.call_kind,
             this_ty: sig.this_ty,
             returns_this: sig.returns_this,
+            type_predicate: sig.type_predicate.map(|(idx, ty, asserts)| {
+                (
+                    idx,
+                    ty.map(|t| self.substitute_type_params_inner(t, subst, depth)),
+                    asserts,
+                )
+            }),
         }
     }
 }

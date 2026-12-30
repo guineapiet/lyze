@@ -44,6 +44,16 @@ impl<'a> InferCtx<'a> {
                 let init_fields = self.class_init_fields.get(&b).cloned().unwrap_or_default();
                 let ctor_ty = self.infer_expr(callee, env, None);
                 self.check_ctor_call_kind(expr_id, ctor_ty);
+                let arg_tys: Vec<TypeId> = args
+                    .iter()
+                    .map(|&a| self.expr_types[a.0 as usize])
+                    .collect();
+                if let Ty::Callable(c) = self.store.get(ctor_ty).clone()
+                    && let Some(ctor_sig) = c.ctor_sigs.first()
+                {
+                    let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
+                    self.check_call_sig(expr_id, ctor_sig, &call_args, &arg_tys, env);
+                }
                 self.pending_expr_fact = Some((
                     expr_id,
                     HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
@@ -53,10 +63,6 @@ impl<'a> InferCtx<'a> {
                     && let Some(param_fields) =
                         self.class_param_truthy_non_null_fields.get(&b).cloned()
                 {
-                    let arg_tys: Vec<TypeId> = args
-                        .iter()
-                        .map(|&a| self.expr_types[a.0 as usize])
-                        .collect();
                     ret_inst =
                         self.apply_param_truthy_non_null_fields(ret_inst, &param_fields, &arg_tys);
                 }
@@ -329,15 +335,19 @@ impl<'a> InferCtx<'a> {
                 self.call_throws.insert(expr_id, CallThrowInfo::Never);
             }
             RangeCheckResult::MayThrow(err_name) => {
+                let err_inst = self
+                    .store
+                    .stdlib_nominal_by_name(err_name)
+                    .and_then(|nom| self.store.nominal_instance_ty(nom));
                 if let Some((frame, _)) = self.throws_stack.last_mut()
-                    && let Some(nom) = self.store.stdlib_nominal_by_name(err_name)
-                    && let Some(inst) = self.store.nominal_instance_ty(nom)
+                    && let Some(inst) = err_inst
                 {
                     frame.push(inst);
                 }
                 self.call_throws
                     .insert(expr_id, CallThrowInfo::May(vec![Box::from(err_name)]));
-                if self.should_emit_may_throw() {
+                let suppressed = err_inst.is_some_and(|inst| self.is_declared_thrown(inst));
+                if !suppressed && self.should_emit_may_throw() {
                     self.emit(
                         TypeDiagCode::MayThrow,
                         expr_id,
@@ -379,9 +389,23 @@ impl<'a> InferCtx<'a> {
         if !self.should_emit_may_throw() || errs.is_empty() {
             return;
         }
-        let mut names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+        let mut names: Vec<&str> = errs
+            .iter()
+            .filter(|e| {
+                let name = e.display_name();
+                let inst = self
+                    .store
+                    .stdlib_nominal_by_name(name)
+                    .and_then(|nom| self.store.nominal_instance_ty(nom));
+                !inst.is_some_and(|i| self.is_declared_thrown(i))
+            })
+            .map(|e| e.display_name())
+            .collect();
         names.sort();
         names.dedup();
+        if names.is_empty() {
+            return;
+        }
         self.emit(
             TypeDiagCode::MayThrow,
             expr_id,

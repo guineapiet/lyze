@@ -7,7 +7,12 @@ use crate::infer::{FlowEnv, InferCtx};
 use crate::ty::{Ty, TypeId, TypeStore};
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn bind_pattern(&mut self, pattern: &Pattern, ty: TypeId, env: &mut FlowEnv) {
+    pub(in crate::infer) fn bind_pattern(
+        &mut self,
+        pattern: &Pattern,
+        ty: TypeId,
+        env: &mut FlowEnv,
+    ) {
         match pattern {
             Pattern::Ident(b) => {
                 self.define_binding_both(env, *b, ty);

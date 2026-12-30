@@ -5,7 +5,7 @@ use lyze_hir::{TypeExpr, TypeExprFnSig, TypeExprProp};
 use crate::builtins::Builtins;
 use crate::ty::{FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
-use super::eval_type_expr_with_mode;
+use super::{JsDocImportTable, eval_type_expr_full};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_named_type(
@@ -14,6 +14,7 @@ pub(super) fn resolve_named_type(
     typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    jsdoc_imports: Option<&JsDocImportTable>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -21,24 +22,25 @@ pub(super) fn resolve_named_type(
     if name == "Function" {
         return crate::stdlib_bridge::ensure_stdlib_nominal(store, "Function");
     }
+    if let Some(locals) = local_types
+        && let Some(&local_ty) = locals.get(name)
+    {
+        return local_ty;
+    }
     if let Some(def) = typedefs.get(name) {
-        let id = eval_type_expr_with_mode(
+        let id = eval_type_expr_full(
             store,
             def,
             typedefs,
             builtins,
             local_types,
+            jsdoc_imports,
             prefer_open_dom_collision,
             depth + 1,
             unsupported_count,
         );
         store.set_type_alias(id, name.into());
         return id;
-    }
-    if let Some(locals) = local_types
-        && let Some(&local_ty) = locals.get(name)
-    {
-        return local_ty;
     }
     if let Some(inst) = store.module_nominal_instance_by_name(name) {
         return inst;
@@ -62,16 +64,18 @@ pub(super) fn eval_prop(
     typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    jsdoc_imports: Option<&JsDocImportTable>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
 ) -> PropTy {
-    let raw_ty = eval_type_expr_with_mode(
+    let raw_ty = eval_type_expr_full(
         store,
         &prop.ty,
         typedefs,
         builtins,
         local_types,
+        jsdoc_imports,
         prefer_open_dom_collision,
         depth,
         unsupported_count,
@@ -97,6 +101,7 @@ pub(super) fn eval_fn_sig(
     typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    jsdoc_imports: Option<&JsDocImportTable>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -104,12 +109,13 @@ pub(super) fn eval_fn_sig(
     let mut params = Vec::new();
     let mut rest_param = None;
     for p in &sig.params {
-        let ty = eval_type_expr_with_mode(
+        let ty = eval_type_expr_full(
             store,
             &p.ty,
             typedefs,
             builtins,
             local_types,
+            jsdoc_imports,
             prefer_open_dom_collision,
             depth,
             unsupported_count,
@@ -128,12 +134,13 @@ pub(super) fn eval_fn_sig(
             });
         }
     }
-    let ret = eval_type_expr_with_mode(
+    let ret = eval_type_expr_full(
         store,
         &sig.ret,
         typedefs,
         builtins,
         local_types,
+        jsdoc_imports,
         prefer_open_dom_collision,
         depth,
         unsupported_count,

@@ -202,6 +202,7 @@ pub enum AssignTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ParamData {
     pub binding: Option<BindingId>,
+    pub pattern: Option<Pattern>,
     pub default: Option<ExprId>,
     pub is_rest: bool,
 }
@@ -246,6 +247,7 @@ pub struct ClassData {
     pub name: Option<BindingId>,
     pub super_class: Option<ExprId>,
     pub constructor: Option<FunctionData>,
+    pub constructor_jsdoc: Option<Box<JsDocInfo>>,
     pub methods: Vec<ClassMethod>,
     pub fields: Vec<ClassField>,
 }

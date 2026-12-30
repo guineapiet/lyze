@@ -71,6 +71,16 @@ pub enum TypeExpr {
         name: Box<str>,
         args: Vec<TypeExpr>,
     },
+    TypePredicate {
+        param: Box<str>,
+        ty: Option<Box<TypeExpr>>,
+        asserts: bool,
+    },
+    Import {
+        specifier: Box<str>,
+        qualifier: Option<Box<str>>,
+        args: Vec<TypeExpr>,
+    },
     UnsupportedDts,
 }
 
@@ -89,6 +99,8 @@ pub struct JsDocInfo {
     pub params: Vec<JsDocParam>,
     pub returns: Option<TypeExpr>,
     pub throws: Vec<TypeExpr>,
+    pub templates: Vec<Box<str>>,
+    pub this_ty: Option<TypeExpr>,
     pub deprecated: Option<Box<str>>,
     pub readonly: bool,
     pub is_private: bool,
@@ -100,6 +112,7 @@ pub struct JsDocInfo {
 pub struct TypeDefDecl {
     pub name: Box<str>,
     pub ty: TypeExpr,
+    pub templates: Vec<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

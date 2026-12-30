@@ -244,7 +244,7 @@ impl<'src> Lowerer<'src> {
                     let catch_scope = self.push_scope(ScopeKind::Catch, false);
                     let param_binding = if let Some(param) = &handler.param {
                         let mut dummy = Vec::new();
-                        let (b, _) = self.declare_pattern_immediate(
+                        let (b, _, _) = self.declare_pattern_immediate(
                             &param.pattern,
                             catch_scope,
                             BindingKind::CatchParam,

@@ -69,7 +69,7 @@ impl<'src> Lowerer<'src> {
         let mut param_data =
             Vec::with_capacity(params.items.len() + usize::from(params.rest.is_some()));
         for param in &params.items {
-            let (binding, pattern_default) = self.declare_pattern_immediate(
+            let (binding, pattern_default, lowered_pat) = self.declare_pattern_immediate(
                 &param.pattern,
                 fn_scope,
                 BindingKind::Param,
@@ -82,12 +82,13 @@ impl<'src> Lowerer<'src> {
                 .or(pattern_default);
             param_data.push(ParamData {
                 binding,
+                pattern: binding.is_none().then_some(lowered_pat),
                 default,
                 is_rest: false,
             });
         }
         if let Some(rest) = &params.rest {
-            let (binding, default) = self.declare_pattern_immediate(
+            let (binding, default, lowered_pat) = self.declare_pattern_immediate(
                 &rest.rest.argument,
                 fn_scope,
                 BindingKind::Param,
@@ -95,6 +96,7 @@ impl<'src> Lowerer<'src> {
             );
             param_data.push(ParamData {
                 binding,
+                pattern: binding.is_none().then_some(lowered_pat),
                 default,
                 is_rest: true,
             });
@@ -128,6 +130,7 @@ impl<'src> Lowerer<'src> {
         };
 
         let mut constructor = None;
+        let mut constructor_jsdoc = None;
         let mut methods = Vec::new();
         let mut fields = Vec::new();
 
@@ -145,6 +148,9 @@ impl<'src> Lowerer<'src> {
                     let func = self.visit_function(&method.value, false, true);
                     if method.kind == MethodDefinitionKind::Constructor {
                         constructor = Some(func);
+                        constructor_jsdoc =
+                            extract_leading_jsdoc(self.source, self.comments, method.span.start)
+                                .map(|p| Box::new(p.info));
                     } else {
                         let method_name = property_key_static_name(&method.key).unwrap_or_default();
                         let kind = match method.kind {
@@ -208,6 +214,7 @@ impl<'src> Lowerer<'src> {
             name,
             super_class,
             constructor,
+            constructor_jsdoc,
             methods,
             fields,
         }

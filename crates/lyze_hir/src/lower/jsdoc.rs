@@ -12,6 +12,9 @@ impl<'src> Lowerer<'src> {
                 || info.type_ann.is_some()
                 || !info.params.is_empty()
                 || info.returns.is_some()
+                || !info.throws.is_empty()
+                || !info.templates.is_empty()
+                || info.this_ty.is_some()
                 || info.deprecated.is_some()
                 || info.readonly
                 || info.is_private
@@ -29,6 +32,9 @@ impl<'src> Lowerer<'src> {
             if info.type_ann.is_some()
                 || !info.params.is_empty()
                 || info.returns.is_some()
+                || !info.throws.is_empty()
+                || !info.templates.is_empty()
+                || info.this_ty.is_some()
                 || info.readonly
                 || info.is_private
                 || info.enum_ty.is_some()
@@ -49,10 +55,36 @@ impl<'src> Lowerer<'src> {
         for td in &self.hir.typedefs {
             collect_type_expr_names(&td.ty, &mut names);
         }
+        for stmt in &self.hir.stmts {
+            if let crate::hir::Stmt::ClassDecl(class) = stmt {
+                collect_class_jsdoc_type_names(class, &mut names);
+            }
+        }
+        for expr in &self.hir.exprs {
+            if let crate::hir::Expr::Class(class) = expr {
+                collect_class_jsdoc_type_names(class, &mut names);
+            }
+        }
         for name in names {
             if let Some(id) = self.resolve_name(&name, self.root_scope) {
                 self.hir.bindings[id.0 as usize].is_read = true;
             }
+        }
+    }
+}
+
+fn collect_class_jsdoc_type_names(class: &crate::hir::ClassData, out: &mut Vec<Box<str>>) {
+    if let Some(info) = &class.constructor_jsdoc {
+        collect_jsdoc_type_names(info, out);
+    }
+    for field in &class.fields {
+        if let Some(info) = &field.jsdoc {
+            collect_jsdoc_type_names(info, out);
+        }
+    }
+    for method in &class.methods {
+        if let Some(info) = &method.jsdoc {
+            collect_jsdoc_type_names(info, out);
         }
     }
 }
@@ -68,6 +100,12 @@ fn collect_jsdoc_type_names(info: &JsDocInfo, out: &mut Vec<Box<str>>) {
     }
     if let Some(ret) = &info.returns {
         collect_type_expr_names(ret, out);
+    }
+    for t in &info.throws {
+        collect_type_expr_names(t, out);
+    }
+    if let Some(this_ty) = &info.this_ty {
+        collect_type_expr_names(this_ty, out);
     }
 }
 
@@ -132,6 +170,16 @@ fn collect_type_expr_names(expr: &TypeExpr, out: &mut Vec<Box<str>>) {
                     collect_type_expr_names(&p.ty, out);
                 }
                 collect_type_expr_names(&sig.ret, out);
+            }
+        }
+        TypeExpr::TypePredicate {
+            ty: Some(inner), ..
+        } => {
+            collect_type_expr_names(inner, out);
+        }
+        TypeExpr::Import { args, .. } => {
+            for arg in args {
+                collect_type_expr_names(arg, out);
             }
         }
         _ => {}

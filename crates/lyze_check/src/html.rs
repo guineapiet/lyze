@@ -271,6 +271,7 @@ fn process_embedded_script(
             imported_types,
             imported_regexes,
             cjs_requires: Vec::new(),
+            jsdoc_imports: Vec::new(),
             html_dom,
             trace_flow,
             interface_only: false,

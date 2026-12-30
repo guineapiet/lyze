@@ -19,7 +19,10 @@ mod modules_resolve;
 pub(crate) use modules_host::canonical_importmap_host;
 use modules_host::collect_module_specifiers;
 pub use modules_host::host_context_for_file;
-pub(crate) use modules_resolve::{resolve_unit_imports, resolve_unit_requires};
+pub(crate) use modules_resolve::{
+    collect_jsdoc_import_refs, resolve_unit_imports, resolve_unit_jsdoc_imports,
+    resolve_unit_requires,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HostContextKind {
@@ -241,6 +244,8 @@ pub fn module_summary<'db>(
         &mut imported_regexes,
     );
     let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
+    let jsdoc_imports =
+        resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
 
     let env = match html_host {
         Some(_) => EnvKind::Browser,
@@ -259,6 +264,7 @@ pub fn module_summary<'db>(
             imported_types,
             imported_regexes,
             cjs_requires,
+            jsdoc_imports,
             html_dom: None,
             trace_flow: false,
             interface_only,
@@ -394,6 +400,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             imported_types: Vec::new(),
             imported_regexes: Vec::new(),
             cjs_requires: Vec::new(),
+            jsdoc_imports: Vec::new(),
             html_dom: None,
             trace_flow: false,
             interface_only: false,

@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use lyze_hir::{ClassData, ClassMethodKind, JsDocInfo};
 
-use crate::ty::{
-    ArityMode, FnCallKind, FnSig, NominalId, PropTy, PropVisibility, Ty, TypeId, TypeStore,
-};
+use crate::ty::{FnCallKind, FnSig, NominalId, PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx};
 
@@ -94,6 +92,12 @@ impl<'a> InferCtx<'a> {
             .name
             .and_then(|b| self.jsdoc_map.get(&b))
             .is_some_and(|j| j.is_abstract);
+        let class_templates: Vec<Box<str>> = class
+            .name
+            .and_then(|b| self.jsdoc_map.get(&b))
+            .map(|j| j.templates.clone())
+            .unwrap_or_default();
+        self.push_template_scope(&class_templates);
 
         let (parent_nom, super_ctor_ty) = self.resolve_superclass(class.super_class, env);
 
@@ -274,7 +278,7 @@ impl<'a> InferCtx<'a> {
         }
 
         let mut bound_own_methods: HashSet<Box<str>> = HashSet::new();
-        let (ctor_params, ctor_rest) = self.infer_class_constructor(
+        let (ctor_params, ctor_rest, ctor_arity, ctor_throws) = self.infer_class_constructor(
             class,
             env,
             nom,
@@ -301,7 +305,8 @@ impl<'a> InferCtx<'a> {
         if let Some(b) = class.name {
             self.class_instances.insert(b, current_inst);
             let mut prelim_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
-            prelim_ctor_sig.arity = ArityMode::PlainJs;
+            prelim_ctor_sig.arity = ctor_arity;
+            prelim_ctor_sig.throws = ctor_throws.clone();
             prelim_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let prelim_ctor_ty = self.build_ctor_ty(&static_props, prelim_ctor_sig);
             self.class_ctors.insert(b, prelim_ctor_ty);
@@ -349,7 +354,8 @@ impl<'a> InferCtx<'a> {
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);
             let mut updated_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, final_inst);
-            updated_ctor_sig.arity = ArityMode::PlainJs;
+            updated_ctor_sig.arity = ctor_arity;
+            updated_ctor_sig.throws = ctor_throws.clone();
             updated_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let updated_ctor_ty = self.build_ctor_ty(&static_props, updated_ctor_sig);
             self.class_ctors.insert(b, updated_ctor_ty);
@@ -366,10 +372,12 @@ impl<'a> InferCtx<'a> {
         );
 
         let mut ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
-        ctor_sig.arity = ArityMode::PlainJs;
+        ctor_sig.arity = ctor_arity;
+        ctor_sig.throws = ctor_throws;
         ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
         let ctor_ty = self.build_ctor_ty(&static_props, ctor_sig);
 
+        self.pop_template_scope(&class_templates);
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);
             self.class_ctors.insert(b, ctor_ty);

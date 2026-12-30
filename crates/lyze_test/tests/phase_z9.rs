@@ -289,6 +289,7 @@ fn z9_cross_module_param_truthy_non_null_fields() {
             call_kind: lyze_types::FnCallKind::ClassCtor { is_abstract: false },
             this_ty: None,
             returns_this: false,
+            type_predicate: None,
         }],
         is_abstract_ctor: false,
         static_props: Vec::new(),

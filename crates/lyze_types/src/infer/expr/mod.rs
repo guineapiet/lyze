@@ -12,7 +12,116 @@ use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn has_literal_type(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::StringLiteral(_) | Ty::NumberLiteral(_) | Ty::BoolLiteral(_) => true,
+            Ty::Union(members) => members.iter().any(|&m| self.has_literal_type(m)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn prop_expects_literal(&self, ctx_ty: TypeId, key: &str) -> bool {
+        match self.store.get(ctx_ty) {
+            Ty::Object(obj) => obj
+                .properties
+                .iter()
+                .find(|p| p.name.as_ref() == key)
+                .is_some_and(|p| self.has_literal_type(p.ty)),
+            Ty::Callable(c) => c
+                .static_props
+                .iter()
+                .find(|p| p.name.as_ref() == key)
+                .is_some_and(|p| self.has_literal_type(p.ty)),
+            Ty::Union(members) => members.iter().any(|&m| self.prop_expects_literal(m, key)),
+            _ => false,
+        }
+    }
+
+    pub(super) fn expected_prop_ty(&mut self, ctx_ty: TypeId, key: &str) -> Option<TypeId> {
+        match self.store.get(ctx_ty).clone() {
+            Ty::Object(obj) => obj
+                .properties
+                .iter()
+                .find(|p| p.name.as_ref() == key)
+                .map(|p| p.ty)
+                .or(obj.string_index),
+            Ty::Callable(c) => c
+                .static_props
+                .iter()
+                .find(|p| p.name.as_ref() == key)
+                .map(|p| p.ty),
+            Ty::Union(members) => {
+                let mut found = Vec::new();
+                for m in members {
+                    if let Some(pt) = self.expected_prop_ty(m, key) {
+                        found.push(pt);
+                    }
+                }
+                if found.is_empty() {
+                    None
+                } else {
+                    Some(self.store.union(found))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn infer_return_expr_with_tuple(
+        &mut self,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+    ) -> TypeId {
+        if contextual.is_none()
+            && let Expr::Array(items) = self.hir.exprs[expr_id.0 as usize].clone()
+            && (2..=4).contains(&items.len())
+            && !items.iter().any(|i| matches!(i, ArrayItem::Spread(_)))
+        {
+            let mut elem_tys = Vec::with_capacity(items.len());
+            for item in items {
+                if let ArrayItem::Expr(e) = item {
+                    let t = self.infer_expr(e, env, None);
+                    elem_tys.push(self.store.widen_union_literals(t));
+                }
+            }
+            let has_callable = elem_tys
+                .iter()
+                .any(|&t| matches!(self.store.get(t), Ty::Callable(_)));
+            let all_same = elem_tys.windows(2).all(|w| w[0] == w[1]);
+            if has_callable || !all_same {
+                let tuple_ty = self.store.intern(Ty::Tuple(elem_tys));
+                return self.record_expr(expr_id, tuple_ty);
+            }
+            let elem = self.store.union(elem_tys);
+            let arr_ty = self.store.array(elem);
+            return self.record_expr(expr_id, arr_ty);
+        }
+        self.infer_expr(expr_id, env, contextual)
+    }
+
     pub(super) fn infer_expr(
+        &mut self,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+    ) -> TypeId {
+        let cast_ty = if !matches!(self.hir.exprs[expr_id.0 as usize], Expr::Assign { .. }) {
+            self.expr_jsdoc
+                .get(&expr_id)
+                .and_then(|j| j.type_ann.as_ref())
+                .map(|ann| self.eval_type(ann))
+        } else {
+            None
+        };
+        if let Some(cast) = cast_ty {
+            let _ = self.infer_expr_inner(expr_id, env, Some(cast));
+            return self.record_expr(expr_id, cast);
+        }
+        self.infer_expr_inner(expr_id, env, contextual)
+    }
+
+    fn infer_expr_inner(
         &mut self,
         expr_id: ExprId,
         env: &mut FlowEnv,
@@ -113,6 +222,10 @@ impl<'a> InferCtx<'a> {
             Expr::Array(items) => {
                 let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
                 let count = items.len();
+                let array_elem_ctx = contextual.and_then(|ctx_ty| match self.store.get(ctx_ty) {
+                    Ty::Array(elem) => Some(*elem),
+                    _ => None,
+                });
                 let tuple_candidates: Vec<Vec<TypeId>> =
                     if !has_spread && let Some(ctx_ty) = contextual {
                         match self.store.get(ctx_ty).clone() {
@@ -134,9 +247,17 @@ impl<'a> InferCtx<'a> {
                 for (idx, item) in items.iter().enumerate() {
                     match *item {
                         ArrayItem::Expr(e) => {
-                            let item_ctx = unique_tuple.and_then(|ts| ts.get(idx).copied());
+                            let item_ctx = unique_tuple
+                                .and_then(|ts| ts.get(idx).copied())
+                                .or(array_elem_ctx);
                             let t = self.infer_expr(e, env, item_ctx);
-                            elem_tys.push(self.store.widen_union_literals(t));
+                            let should_keep_lit =
+                                item_ctx.is_some_and(|c| self.has_literal_type(c));
+                            if should_keep_lit {
+                                elem_tys.push(t);
+                            } else {
+                                elem_tys.push(self.store.widen_union_literals(t));
+                            }
                         }
                         ArrayItem::Spread(e) => {
                             let t = self.infer_expr(e, env, None);
@@ -178,7 +299,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Expr::Object(props) => {
-                let ty = self.infer_object_literal_with_self(props, None, env);
+                let ty = self.infer_object_literal_with_opts(props, None, env, contextual, false);
                 self.pending_expr_fact = Some((
                     expr_id,
                     crate::heap::HeapFact::Shape(crate::heap::ShapeFact::default()),
@@ -235,7 +356,7 @@ impl<'a> InferCtx<'a> {
                 callee,
                 args,
                 optional,
-            } => self.infer_call(expr_id, *callee, args, *optional, env),
+            } => self.infer_call(expr_id, *callee, args, *optional, env, contextual),
             Expr::New { callee, args } => self.infer_new(expr_id, *callee, args, env, contextual),
             Expr::Sequence(exprs) => {
                 let mut last = TypeStore::UNDEFINED;
@@ -338,11 +459,13 @@ impl<'a> InferCtx<'a> {
                         names.iter().map(|s| Box::from(s.as_str())).collect();
                     self.call_throws
                         .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
-                    if self.should_emit_may_throw() {
+                    let filtered = self.filter_undeclared_throws(&rejects);
+                    if !filtered.is_empty() && self.should_emit_may_throw() {
+                        let fnames = self.type_display_names(&filtered);
                         self.emit(
                             TypeDiagCode::MayThrow,
                             expr_id,
-                            format!("Await may throw `{}`", names.join(" | ")),
+                            format!("Await may throw `{}`", fnames.join(" | ")),
                             Some("Wrap in `try { ... } catch` or attach `.catch(...)`".to_string()),
                         );
                     }
@@ -364,11 +487,13 @@ impl<'a> InferCtx<'a> {
         self.record_expr(expr_id, ty)
     }
 
-    pub(super) fn infer_object_literal_with_self(
+    pub(super) fn infer_object_literal_with_opts(
         &mut self,
         props: &[ObjectProp],
         self_binding: Option<lyze_hir::BindingId>,
         env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+        preserve_literals: bool,
     ) -> TypeId {
         if props.is_empty() {
             return self.store.open_object(Vec::new(), None, None);
@@ -384,8 +509,14 @@ impl<'a> InferCtx<'a> {
                     if matches!(self.hir.exprs[value.0 as usize], Expr::Function(_)) {
                         deferred_methods.push((key.clone(), *value));
                     } else {
-                        let t = self.infer_expr(*value, env, None);
-                        let widened = if !self.options.strict
+                        let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, key));
+                        let t = self.infer_expr(*value, env, prop_ctx);
+                        let keep_lit = preserve_literals
+                            || contextual.is_some_and(|c| self.prop_expects_literal(c, key))
+                            || prop_ctx.is_some_and(|c| self.has_literal_type(c));
+                        let widened = if keep_lit {
+                            t
+                        } else if !self.options.strict
                             && matches!(self.store.get(t), Ty::Array(e) if *e == TypeStore::NEVER)
                         {
                             self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
@@ -482,7 +613,14 @@ impl<'a> InferCtx<'a> {
                     self.this_stack.push(partial_obj);
                 }
                 let t = if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone() {
-                    let ft = if !self.options.strict
+                    let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, &key));
+                    let ctx_sig = prop_ctx.and_then(|cid| match self.store.get(cid) {
+                        Ty::Callable(c) => c.call_sigs.first().cloned(),
+                        _ => None,
+                    });
+                    let ft = if let Some(csig) = ctx_sig {
+                        self.infer_function(&func, env, Some(&csig), None)
+                    } else if !self.options.strict
                         && !self.suppress_diagnostics
                         && self.fn_captures_uninit_placeholder(&func)
                     {

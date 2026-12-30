@@ -1,7 +1,10 @@
 use oxc_ast::ast::{Comment, CommentKind};
 
 use super::type_parser::parse_type_expr;
-use super::{JsDocInfo, JsDocParam, ParsedJsDoc, TypeDefDecl, TypeExpr, TypeExprProp};
+use super::{
+    JsDocInfo, JsDocParam, ParsedJsDoc, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam,
+    TypeExprProp,
+};
 
 pub fn extract_leading_jsdoc(
     source: &str,
@@ -36,6 +39,20 @@ pub fn extract_all_typedefs(source: &str, comments: &[Comment]) -> Vec<TypeDefDe
     typedefs
 }
 
+struct ActiveTypedef {
+    name: Box<str>,
+    base_ty: TypeExpr,
+    props: Vec<TypeExprProp>,
+    templates: Vec<Box<str>>,
+}
+
+struct ActiveCallback {
+    name: Box<str>,
+    params: Vec<TypeExprParam>,
+    ret: Option<TypeExpr>,
+    templates: Vec<Box<str>>,
+}
+
 pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     let inner = raw.strip_prefix("/**")?.strip_suffix("*/")?;
     if raw.len() <= 4 {
@@ -56,7 +73,8 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     let mut typedefs: Vec<TypeDefDecl> = Vec::new();
     let mut summary_lines: Vec<&str> = Vec::new();
     let mut seen_tag = false;
-    let mut active_typedef: Option<(Box<str>, TypeExpr, Vec<TypeExprProp>)> = None;
+    let mut active_typedef: Option<ActiveTypedef> = None;
+    let mut active_callback: Option<ActiveCallback> = None;
 
     let mut logical_lines: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -98,17 +116,59 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                         (None, false, after_tag)
                     };
                     if let Some((name, optional)) = parse_jsdoc_name(rest) {
-                        info.params.push(JsDocParam {
-                            name,
-                            ty,
-                            optional,
-                            is_rest,
-                        });
+                        if let Some(ref mut cb) = active_callback {
+                            cb.params.push(TypeExprParam {
+                                name,
+                                ty: ty.unwrap_or(TypeExpr::Any),
+                                optional,
+                                is_rest,
+                            });
+                        } else {
+                            info.params.push(JsDocParam {
+                                name,
+                                ty,
+                                optional,
+                                is_rest,
+                            });
+                        }
                     }
                 }
                 "returns" | "return" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
-                        info.returns = Some(parse_type_expr(type_str));
+                        let parsed = parse_type_expr(type_str);
+                        if let Some(ref mut cb) = active_callback {
+                            cb.ret = Some(parsed);
+                        } else {
+                            info.returns = Some(parsed);
+                        }
+                    }
+                }
+                "this" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.this_ty = Some(parse_type_expr(type_str));
+                    }
+                }
+                "template" => {
+                    let names = parse_template_names(after_tag);
+                    if let Some(ref mut td) = active_typedef {
+                        td.templates.extend(names);
+                    } else if let Some(ref mut cb) = active_callback {
+                        cb.templates.extend(names);
+                    } else {
+                        info.templates.extend(names);
+                    }
+                }
+                "callback" => {
+                    flush_typedef(&mut active_typedef, &mut typedefs);
+                    flush_callback(&mut active_callback, &mut typedefs);
+                    if let Some((name, _)) = parse_jsdoc_name(after_tag) {
+                        let templates = std::mem::take(&mut info.templates);
+                        active_callback = Some(ActiveCallback {
+                            name,
+                            params: Vec::new(),
+                            ret: None,
+                            templates,
+                        });
                     }
                 }
                 "throws" | "exception" => {
@@ -118,21 +178,28 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                 }
                 "typedef" => {
                     flush_typedef(&mut active_typedef, &mut typedefs);
-                    let (ty, rest) = if let Some((type_str, r)) = extract_braced(after_tag) {
+                    flush_callback(&mut active_callback, &mut typedefs);
+                    let (base_ty, rest) = if let Some((type_str, r)) = extract_braced(after_tag) {
                         (parse_type_expr(type_str), r)
                     } else {
                         (TypeExpr::ObjectKind, after_tag)
                     };
                     if let Some((name, _)) = parse_jsdoc_name(rest) {
-                        active_typedef = Some((name, ty, Vec::new()));
+                        let templates = std::mem::take(&mut info.templates);
+                        active_typedef = Some(ActiveTypedef {
+                            name,
+                            base_ty,
+                            props: Vec::new(),
+                            templates,
+                        });
                     }
                 }
                 "property" | "prop" => {
-                    if let Some((_, _, ref mut props)) = active_typedef
+                    if let Some(ref mut td) = active_typedef
                         && let Some((type_str, rest)) = extract_braced(after_tag)
                         && let Some((name, optional)) = parse_jsdoc_name(rest)
                     {
-                        props.push(TypeExprProp {
+                        td.props.push(TypeExprProp {
                             name,
                             ty: parse_type_expr(type_str),
                             optional,
@@ -172,6 +239,7 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     }
 
     flush_typedef(&mut active_typedef, &mut typedefs);
+    flush_callback(&mut active_callback, &mut typedefs);
 
     if !summary_lines.is_empty() {
         info.summary = Some(summary_lines.join("\n").into_boxed_str());
@@ -182,6 +250,8 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
         && info.params.is_empty()
         && info.returns.is_none()
         && info.throws.is_empty()
+        && info.templates.is_empty()
+        && info.this_ty.is_none()
         && info.deprecated.is_none()
         && !info.readonly
         && !info.is_private
@@ -195,22 +265,64 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
     Some(ParsedJsDoc { info, typedefs })
 }
 
-fn flush_typedef(
-    active: &mut Option<(Box<str>, TypeExpr, Vec<TypeExprProp>)>,
-    out: &mut Vec<TypeDefDecl>,
-) {
-    if let Some((name, base_ty, props)) = active.take() {
-        let ty = if !props.is_empty() {
+fn flush_typedef(active: &mut Option<ActiveTypedef>, out: &mut Vec<TypeDefDecl>) {
+    if let Some(td) = active.take() {
+        let ty = if !td.props.is_empty() {
             TypeExpr::Object {
-                props,
+                props: td.props,
                 index_sig: None,
                 ctor_sig: None,
             }
         } else {
-            base_ty
+            td.base_ty
         };
-        out.push(TypeDefDecl { name, ty });
+        out.push(TypeDefDecl {
+            name: td.name,
+            ty,
+            templates: td.templates,
+        });
     }
+}
+
+fn flush_callback(active: &mut Option<ActiveCallback>, out: &mut Vec<TypeDefDecl>) {
+    if let Some(cb) = active.take() {
+        let ty = TypeExpr::Function(TypeExprFnSig {
+            params: cb.params,
+            ret: Box::new(cb.ret.unwrap_or(TypeExpr::Void)),
+        });
+        out.push(TypeDefDecl {
+            name: cb.name,
+            ty,
+            templates: cb.templates,
+        });
+    }
+}
+
+fn parse_template_names(s: &str) -> Vec<Box<str>> {
+    let rest = if let Some((_, after)) = extract_braced(s) {
+        after
+    } else {
+        s.trim_start()
+    };
+    let mut out = Vec::new();
+    for tok in rest.split([',', ' ', '\t']) {
+        let t = tok.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let mut chars = t.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        if (first.is_ascii_alphabetic() || first == '_' || first == '$')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        {
+            out.push(t.into());
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn brace_depth_delta(s: &str) -> isize {

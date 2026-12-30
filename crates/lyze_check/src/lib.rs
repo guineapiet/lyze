@@ -34,7 +34,7 @@ pub use crate::modules::{
     ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
     host_context_for_file, module_summary,
 };
-use crate::modules::{resolve_unit_imports, resolve_unit_requires};
+use crate::modules::{resolve_unit_imports, resolve_unit_jsdoc_imports, resolve_unit_requires};
 pub(crate) use crate::rules::{check_unit_hir, push_type_diagnostics};
 pub use lyze_types::EpistemicStats;
 
@@ -174,6 +174,8 @@ fn check_file_impl(
                 );
                 let cjs_requires =
                     resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
+                let jsdoc_imports =
+                    resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
                 let infer_opts = InferOptions {
                     strict: options.strict,
                     env: env_kind,
@@ -183,6 +185,7 @@ fn check_file_impl(
                     imported_types,
                     imported_regexes,
                     cjs_requires,
+                    jsdoc_imports,
                     html_dom: None,
                     trace_flow: false,
                     interface_only: false,
@@ -288,6 +291,8 @@ fn infer_file_units_impl(
             );
             let cjs_requires =
                 resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
+            let jsdoc_imports =
+                resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
@@ -299,6 +304,7 @@ fn infer_file_units_impl(
                     imported_types,
                     imported_regexes,
                     cjs_requires,
+                    jsdoc_imports,
                     html_dom: None,
                     trace_flow,
                     interface_only: false,

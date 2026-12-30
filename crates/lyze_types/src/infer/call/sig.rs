@@ -69,6 +69,7 @@ impl<'a> InferCtx<'a> {
         sig: &FnSig,
         args: &[CallArg],
         arg_tys: &[TypeId],
+        env: &mut super::FlowEnv,
     ) {
         let mut expanded: Vec<(ExprId, TypeId)> = Vec::with_capacity(args.len());
         let mut dynamic_spread: Option<(ExprId, TypeId)> = None;
@@ -140,6 +141,28 @@ impl<'a> InferCtx<'a> {
                         "Passing method requiring `this` to callback that drops `this`".to_string(),
                         Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
                     );
+                }
+                if let Expr::Ident { ref_id } = self.hir.exprs[arg_expr.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                    && self.empty_arr_bindings.contains_key(&b)
+                    && matches!(
+                        self.store.get(at),
+                        Ty::Array(e)
+                            if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED
+                    )
+                    && let Ty::Array(expected_elem) = self.store.get(exp).clone()
+                    && !matches!(
+                        self.store.get(expected_elem),
+                        Ty::Never | Ty::Unknown | Ty::Dynamic(_)
+                    )
+                {
+                    if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
+                        elems.push(expected_elem);
+                    }
+                    let new_arr = self.store.array(expected_elem);
+                    self.define_binding_both(env, b, new_arr);
+                    self.record_expr(arg_expr, new_arr);
+                    continue;
                 }
                 let ok = if is_optional {
                     self.store.is_assignable_to_optional(at, exp)
@@ -250,11 +273,13 @@ impl<'a> InferCtx<'a> {
         let err_boxes: Vec<Box<str>> = names.iter().map(|s| Box::from(s.as_str())).collect();
         self.call_throws
             .insert(expr_id, crate::summary::CallThrowInfo::May(err_boxes));
-        if self.should_emit_may_throw() {
+        let filtered = self.filter_undeclared_throws(throws);
+        if !filtered.is_empty() && self.should_emit_may_throw() {
+            let fnames = self.type_display_names(&filtered);
             self.emit(
                 TypeDiagCode::MayThrow,
                 expr_id,
-                format!("Call may throw `{}`", names.join(" | ")),
+                format!("Call may throw `{}`", fnames.join(" | ")),
                 Some(
                     "Guard the arguments before calling or wrap in `try { ... } catch`".to_string(),
                 ),

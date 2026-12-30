@@ -31,6 +31,7 @@ pub struct ExportedFnSig {
     pub call_kind: FnCallKind,
     pub this_ty: Option<Box<ExportedTy>>,
     pub returns_this: bool,
+    pub type_predicate: Option<(u8, Option<Box<ExportedTy>>, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -622,9 +623,22 @@ fn export_fn_sig(
         summary: sig.summary.clone(),
         arity: sig.arity,
         call_kind: sig.call_kind,
-        this_ty: sig
-            .this_ty
-            .map(|t| Box::new(export_ty_inline(store, t, depth, seen_nominals, arena))),
+        this_ty: sig.this_ty.map(|t| {
+            Box::new(export_ty_inline(
+                store,
+                t,
+                depth,
+                seen_nominals,
+                arena.as_deref_mut(),
+            ))
+        }),
         returns_this: sig.returns_this,
+        type_predicate: sig.type_predicate.map(|(idx, ty, asserts)| {
+            (
+                idx,
+                ty.map(|t| Box::new(export_ty_inline(store, t, depth, seen_nominals, arena))),
+                asserts,
+            )
+        }),
     }
 }

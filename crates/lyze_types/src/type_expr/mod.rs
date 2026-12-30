@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap;
 use lyze_hir::{HirUnit, TypeExpr};
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
-use crate::ty::{ExportedTy, PropTy, Ty, TypeId, TypeStore, export_ty};
+use crate::ty::{ExportedTy, PropTy, Ty, TypeId, TypeStore, export_ty, import_ty};
 
 mod nominal;
 
@@ -36,6 +36,8 @@ pub(crate) fn eval_type_expr(
     )
 }
 
+pub(crate) type JsDocImportTable = Vec<(Box<str>, Option<Box<str>>, ExportedTy)>;
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_type_expr_with_mode(
     store: &mut TypeStore,
@@ -43,6 +45,31 @@ pub(crate) fn eval_type_expr_with_mode(
     typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
     local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    prefer_open_dom_collision: bool,
+    depth: u8,
+    unsupported_count: &mut u32,
+) -> TypeId {
+    eval_type_expr_full(
+        store,
+        expr,
+        typedefs,
+        builtins,
+        local_types,
+        None,
+        prefer_open_dom_collision,
+        depth,
+        unsupported_count,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_type_expr_full(
+    store: &mut TypeStore,
+    expr: &TypeExpr,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
+    builtins: &Builtins,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    jsdoc_imports: Option<&JsDocImportTable>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -70,12 +97,13 @@ pub(crate) fn eval_type_expr_with_mode(
         TypeExpr::NumberLit(bits) => store.number_lit(*bits),
         TypeExpr::BoolLit(b) => store.bool_lit(*b),
         TypeExpr::Array(elem) => {
-            let e = eval_type_expr_with_mode(
+            let e = eval_type_expr_full(
                 store,
                 elem,
                 typedefs,
                 builtins,
                 local_types,
+                jsdoc_imports,
                 mode,
                 depth + 1,
                 unsupported_count,
@@ -86,12 +114,13 @@ pub(crate) fn eval_type_expr_with_mode(
             let ids = items
                 .iter()
                 .map(|i| {
-                    eval_type_expr_with_mode(
+                    eval_type_expr_full(
                         store,
                         i,
                         typedefs,
                         builtins,
                         local_types,
+                        jsdoc_imports,
                         mode,
                         depth + 1,
                         unsupported_count,
@@ -101,12 +130,13 @@ pub(crate) fn eval_type_expr_with_mode(
             store.intern(Ty::Tuple(ids))
         }
         TypeExpr::Promise(inner) => {
-            let i = eval_type_expr_with_mode(
+            let i = eval_type_expr_full(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                jsdoc_imports,
                 mode,
                 depth + 1,
                 unsupported_count,
@@ -286,12 +316,13 @@ pub(crate) fn eval_type_expr_with_mode(
             let ids: Vec<TypeId> = items
                 .iter()
                 .map(|i| {
-                    eval_type_expr_with_mode(
+                    eval_type_expr_full(
                         store,
                         i,
                         typedefs,
                         builtins,
                         local_types,
+                        jsdoc_imports,
                         mode,
                         depth + 1,
                         unsupported_count,
@@ -303,51 +334,101 @@ pub(crate) fn eval_type_expr_with_mode(
         TypeExpr::Intersection(items) => {
             let mut props: Vec<PropTy> = Vec::new();
             let mut index_sig: Option<TypeId> = None;
-            let mut all_objects = true;
+            let mut call_sigs = Vec::new();
+            let mut ctor_sigs = Vec::new();
+            let mut has_callable = false;
+            let mut is_abstract_ctor = false;
+            let mut prototype_ty: Option<TypeId> = None;
+            let mut nominal = None;
+            let mut all_obj_or_callable = true;
             let mut primitive: Option<TypeId> = None;
             let mut last = TypeStore::ANY;
             for item in items {
-                let id = eval_type_expr_with_mode(
+                let id = eval_type_expr_full(
                     store,
                     item,
                     typedefs,
                     builtins,
                     local_types,
+                    jsdoc_imports,
                     mode,
                     depth + 1,
                     unsupported_count,
                 );
                 last = id;
-                if let Ty::Object(obj) = store.get(id).clone() {
-                    for p in obj.properties {
-                        if let Some(existing) = props.iter_mut().find(|ep| ep.name == p.name) {
-                            *existing = p;
-                        } else {
-                            props.push(p);
+                match store.get(id).clone() {
+                    Ty::Object(obj) => {
+                        for p in obj.properties {
+                            if let Some(existing) = props.iter_mut().find(|ep| ep.name == p.name) {
+                                *existing = p;
+                            } else {
+                                props.push(p);
+                            }
+                        }
+                        if obj.string_index.is_some() {
+                            index_sig = obj.string_index;
+                        }
+                        if nominal.is_none() {
+                            nominal = obj.nominal;
                         }
                     }
-                    if obj.string_index.is_some() {
-                        index_sig = obj.string_index;
+                    Ty::Callable(c) => {
+                        has_callable = true;
+                        for s in c.call_sigs {
+                            if !call_sigs.contains(&s) {
+                                call_sigs.push(s);
+                            }
+                        }
+                        for s in c.ctor_sigs {
+                            if !ctor_sigs.contains(&s) {
+                                ctor_sigs.push(s);
+                            }
+                        }
+                        is_abstract_ctor = is_abstract_ctor || c.is_abstract_ctor;
+                        for p in c.static_props {
+                            if let Some(existing) = props.iter_mut().find(|ep| ep.name == p.name) {
+                                *existing = p;
+                            } else {
+                                props.push(p);
+                            }
+                        }
+                        if prototype_ty.is_none() {
+                            prototype_ty = c.prototype_ty;
+                        }
+                        if nominal.is_none() {
+                            nominal = c.nominal;
+                        }
                     }
-                } else {
-                    all_objects = false;
-                    if matches!(
-                        store.get(id),
-                        Ty::String
-                            | Ty::Number
-                            | Ty::Boolean
-                            | Ty::BigInt
-                            | Ty::Symbol
-                            | Ty::StringLiteral(_)
-                            | Ty::NumberLiteral(_)
-                            | Ty::BoolLiteral(_)
-                    ) && primitive.is_none()
-                    {
-                        primitive = Some(id);
+                    _ => {
+                        all_obj_or_callable = false;
+                        if matches!(
+                            store.get(id),
+                            Ty::String
+                                | Ty::Number
+                                | Ty::Boolean
+                                | Ty::BigInt
+                                | Ty::Symbol
+                                | Ty::StringLiteral(_)
+                                | Ty::NumberLiteral(_)
+                                | Ty::BoolLiteral(_)
+                        ) && primitive.is_none()
+                        {
+                            primitive = Some(id);
+                        }
                     }
                 }
             }
-            if all_objects {
+            if has_callable && all_obj_or_callable {
+                store.callable(crate::ty::CallableTy {
+                    call_sigs,
+                    ctor_sigs,
+                    is_abstract_ctor,
+                    static_props: props,
+                    prototype_ty,
+                    nominal,
+                    open: false,
+                })
+            } else if all_obj_or_callable {
                 store.object_full(props, index_sig, None)
             } else if let Some(prim) = primitive {
                 prim
@@ -369,6 +450,7 @@ pub(crate) fn eval_type_expr_with_mode(
                         typedefs,
                         builtins,
                         local_types,
+                        jsdoc_imports,
                         mode,
                         depth + 1,
                         unsupported_count,
@@ -376,12 +458,13 @@ pub(crate) fn eval_type_expr_with_mode(
                 })
                 .collect();
             let idx = index_sig.as_deref().map(|i| {
-                eval_type_expr_with_mode(
+                eval_type_expr_full(
                     store,
                     i,
                     typedefs,
                     builtins,
                     local_types,
+                    jsdoc_imports,
                     mode,
                     depth + 1,
                     unsupported_count,
@@ -394,6 +477,7 @@ pub(crate) fn eval_type_expr_with_mode(
                     typedefs,
                     builtins,
                     local_types,
+                    jsdoc_imports,
                     mode,
                     depth + 1,
                     unsupported_count,
@@ -419,6 +503,7 @@ pub(crate) fn eval_type_expr_with_mode(
                 typedefs,
                 builtins,
                 local_types,
+                jsdoc_imports,
                 mode,
                 depth + 1,
                 unsupported_count,
@@ -435,6 +520,7 @@ pub(crate) fn eval_type_expr_with_mode(
                         typedefs,
                         builtins,
                         local_types,
+                        jsdoc_imports,
                         mode,
                         depth + 1,
                         unsupported_count,
@@ -485,10 +571,33 @@ pub(crate) fn eval_type_expr_with_mode(
             typedefs,
             builtins,
             local_types,
+            jsdoc_imports,
             mode,
             depth,
             unsupported_count,
         ),
+        TypeExpr::TypePredicate { asserts, .. } => {
+            if *asserts {
+                TypeStore::VOID
+            } else {
+                TypeStore::BOOLEAN
+            }
+        }
+        TypeExpr::Import {
+            specifier,
+            qualifier,
+            ..
+        } => {
+            if let Some(imports) = jsdoc_imports
+                && let Some((_, _, exp)) = imports
+                    .iter()
+                    .find(|(s, q, _)| s == specifier && q == qualifier)
+            {
+                return import_ty(store, exp);
+            }
+            *unsupported_count = unsupported_count.saturating_add(1);
+            TypeStore::DYNAMIC_DTS
+        }
         TypeExpr::UnsupportedDts => {
             *unsupported_count = unsupported_count.saturating_add(1);
             TypeStore::DYNAMIC_DTS

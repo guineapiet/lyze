@@ -391,25 +391,51 @@ impl TypeStore {
             }
             (Ty::Set(se), Ty::Set(de)) => self.is_assignable_inner(*se, *de, depth + 1),
             (Ty::Callable(sc), Ty::Callable(dc)) => {
-                if !dc.call_sigs.is_empty() && !sc.call_sigs.is_empty() {
-                    return dc.call_sigs.iter().all(|df| {
+                if !dc.call_sigs.is_empty() {
+                    if sc.call_sigs.is_empty() {
+                        return false;
+                    }
+                    let calls_ok = dc.call_sigs.iter().all(|df| {
                         sc.call_sigs
                             .iter()
                             .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
                     });
-                }
-                if !dc.ctor_sigs.is_empty() && !sc.ctor_sigs.is_empty() {
-                    return dc.ctor_sigs.iter().all(|df| {
+                    if !calls_ok {
+                        return false;
+                    }
+                } else if !dc.ctor_sigs.is_empty() {
+                    if sc.ctor_sigs.is_empty() {
+                        return false;
+                    }
+                    let ctors_ok = dc.ctor_sigs.iter().all(|df| {
                         sc.ctor_sigs
                             .iter()
                             .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
                     });
+                    if !ctors_ok {
+                        return false;
+                    }
                 }
-                if !dc.call_sigs.is_empty() && sc.call_sigs.is_empty() {
-                    return false;
+                for dprop in &dc.static_props {
+                    if let Some(sprop) = sc.static_props.iter().find(|p| p.name == dprop.name) {
+                        if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                            return false;
+                        }
+                    } else if !dprop.optional {
+                        return false;
+                    }
                 }
-                if !dc.ctor_sigs.is_empty() && sc.ctor_sigs.is_empty() {
-                    return false;
+                true
+            }
+            (Ty::Callable(sc), Ty::Object(do_)) if do_.nominal.is_none() => {
+                for dprop in &do_.properties {
+                    if let Some(sprop) = sc.static_props.iter().find(|p| p.name == dprop.name) {
+                        if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                            return false;
+                        }
+                    } else if !dprop.optional {
+                        return false;
+                    }
                 }
                 true
             }

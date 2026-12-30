@@ -376,7 +376,11 @@ impl<'src> Lowerer<'src> {
                 Expr::Other
             }
             Expression::ParenthesizedExpression(paren) => {
-                return self.visit_expr(&paren.expression);
+                let inner_id = self.visit_expr(&paren.expression);
+                if !self.hir.expr_jsdoc.iter().any(|(id, _)| *id == inner_id) {
+                    self.attach_expr_jsdoc(inner_id, paren.span.start);
+                }
+                return inner_id;
             }
             Expression::ImportExpression(imp) => {
                 self.visit_expr(&imp.source);

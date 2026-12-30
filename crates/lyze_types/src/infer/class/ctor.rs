@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use lyze_hir::{AssignTarget, ClassData, Expr, Stmt};
 
-use crate::ty::{NominalId, ParamTy, Ty, TypeId, TypeStore};
+use crate::ty::{ArityMode, NominalId, ParamTy, Ty, TypeId, TypeStore};
 
 use super::super::{FlowEnv, InferCtx, TypeDiagCode};
 use super::{PropEntry, build_object_from_entries, prop_visibility};
@@ -23,12 +23,18 @@ impl<'a> InferCtx<'a> {
         placeholder_null_fields: &mut HashSet<Box<str>>,
         uninit_declared_fields: &mut HashSet<Box<str>>,
         bound_own_methods: &mut HashSet<Box<str>>,
-    ) -> (Vec<ParamTy>, Option<TypeId>) {
+    ) -> (Vec<ParamTy>, Option<TypeId>, ArityMode, Vec<TypeId>) {
         let mut ctor_params = Vec::new();
         let mut ctor_rest = None;
         let Some(ctor) = &class.constructor else {
-            return (ctor_params, ctor_rest);
+            return (ctor_params, ctor_rest, ArityMode::PlainJs, Vec::new());
         };
+        let ctor_jsdoc = class.constructor_jsdoc.as_deref();
+        let empty_templates: &[Box<str>] = &[];
+        let ctor_templates = ctor_jsdoc
+            .map(|j| j.templates.as_slice())
+            .unwrap_or(empty_templates);
+        self.push_template_scope(ctor_templates);
 
         let mut ctor_env = self.closure_env(env);
         ctor_env.super_initialized = if class.super_class.is_some() {
@@ -36,25 +42,112 @@ impl<'a> InferCtx<'a> {
         } else {
             None
         };
-        for p in &ctor.params {
-            let pt = self.unannotated_param_ty();
-            if let Some(b) = p.binding {
-                let bt = if p.is_rest { self.store.array(pt) } else { pt };
-                self.define_binding_both(&mut ctor_env, b, bt);
-            }
-            if p.is_rest {
-                ctor_rest = Some(pt);
+        let param_count = ctor
+            .params
+            .len()
+            .max(ctor_jsdoc.map_or(0, |j| j.params.len()));
+        for i in 0..param_count {
+            let (param_name, doc_param, binding, pattern, ast_rest, ast_default) =
+                if let Some(p) = ctor.params.get(i) {
+                    let pname = p
+                        .binding
+                        .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                        .unwrap_or_else(|| "_".into());
+                    let dp = ctor_jsdoc.and_then(|j| {
+                        j.params
+                            .iter()
+                            .find(|dp| dp.name == pname)
+                            .or_else(|| j.params.get(i))
+                    });
+                    (
+                        pname,
+                        dp,
+                        p.binding,
+                        p.pattern.as_ref(),
+                        p.is_rest,
+                        p.default,
+                    )
+                } else {
+                    let Some(dp) = ctor_jsdoc.and_then(|j| j.params.get(i)) else {
+                        continue;
+                    };
+                    if dp.name.contains('.') {
+                        continue;
+                    }
+                    (dp.name.clone(), Some(dp), None, None, false, None)
+                };
+            let doc_ty = doc_param
+                .and_then(|dp| dp.ty.as_ref())
+                .map(|expr| self.eval_type(expr));
+            let base_ty = doc_ty.unwrap_or_else(|| self.unannotated_param_ty());
+            let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
+            let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
+            let param_ty = if let Some(def_expr) = ast_default {
+                let def_ty = self.infer_expr(def_expr, &mut ctor_env, None);
+                let base_eff = if !self.store.is_nullable(def_ty) {
+                    let stripped = self.store.remove_undefined(base_ty);
+                    if matches!(self.store.get(stripped), Ty::Never) {
+                        base_ty
+                    } else {
+                        stripped
+                    }
+                } else {
+                    base_ty
+                };
+                if matches!(self.store.get(base_eff), Ty::Unknown | Ty::Dynamic(_)) {
+                    if matches!(self.store.get(def_ty), Ty::Null | Ty::Undefined) {
+                        base_eff
+                    } else if matches!(self.store.get(def_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                    {
+                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                    } else {
+                        self.store.widen_union_literals(def_ty)
+                    }
+                } else {
+                    let widened = self.store.widen_union_literals(def_ty);
+                    self.store.union([base_eff, widened])
+                }
+            } else if is_optional && !is_rest {
+                self.store.union([base_ty, TypeStore::UNDEFINED])
             } else {
-                let pname = p
-                    .binding
-                    .map(|b| self.hir.bindings[b.0 as usize].name.clone())
-                    .unwrap_or_else(|| "_".into());
+                base_ty
+            };
+            if let Some(b) = binding {
+                let bt = if is_rest {
+                    self.store.array(param_ty)
+                } else {
+                    param_ty
+                };
+                self.define_binding_both(&mut ctor_env, b, bt);
+            } else if let Some(pat) = pattern {
+                let bt = if is_rest {
+                    self.store.array(param_ty)
+                } else {
+                    param_ty
+                };
+                self.bind_pattern(pat, bt, &mut ctor_env);
+            }
+            if is_rest {
+                ctor_rest = Some(param_ty);
+            } else {
                 ctor_params.push(ParamTy {
-                    name: pname,
-                    ty: pt,
-                    optional: p.default.is_some(),
+                    name: param_name,
+                    ty: param_ty,
+                    optional: is_optional,
                 });
             }
+        }
+        let ctor_throws: Vec<TypeId> = ctor_jsdoc
+            .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
+            .unwrap_or_default();
+        let ctor_arity = if super::super::func_params::has_typed_jsdoc_params(ctor_jsdoc) {
+            ArityMode::Declared
+        } else {
+            ArityMode::PlainJs
+        };
+        let pushed_declared_throws = !ctor_throws.is_empty();
+        if pushed_declared_throws {
+            self.declared_throws_stack.push(ctor_throws.clone());
         }
 
         self.this_stack.push(phase1_inst);
@@ -321,13 +414,17 @@ impl<'a> InferCtx<'a> {
         } else {
             let _ = self.lifecycle_frames.pop();
         }
+        if pushed_declared_throws {
+            self.declared_throws_stack.pop();
+        }
+        self.pop_template_scope(ctor_templates);
         self.branch_depth = prev_branch_depth;
         self.super_ctor_stack.pop();
         self.super_parent_stack.pop();
         self.current_class_nominal.pop();
         self.this_stack.pop();
 
-        (ctor_params, ctor_rest)
+        (ctor_params, ctor_rest, ctor_arity, ctor_throws)
     }
 
     fn stmt_definitely_assigns_this_prop(&self, sid: lyze_hir::StmtId, prop: &str) -> bool {

@@ -544,6 +544,11 @@ impl<'a> InferCtx<'a> {
         func: &FunctionData,
         jsdoc: Option<&JsDocInfo>,
     ) -> FnSig {
+        let empty_templates: &[Box<str>] = &[];
+        let fn_templates = jsdoc
+            .map(|j| j.templates.as_slice())
+            .unwrap_or(empty_templates);
+        self.push_template_scope(fn_templates);
         let mut params = Vec::new();
         let mut param_doc_exprs: Vec<(Option<BindingId>, Option<&TypeExpr>)> = Vec::new();
         let mut rest_param = None;
@@ -618,20 +623,35 @@ impl<'a> InferCtx<'a> {
                 }
             }
         }
-        let ret = if let Some(exp) = jsdoc
-            .and_then(|j| j.returns.as_ref())
-            .map(|e| self.eval_type(e))
-        {
-            if func.is_async {
-                let inner = self.store.awaited(exp);
-                self.store.promise(inner)
+        let (ret, type_predicate) = if let Some(ret_expr) = jsdoc.and_then(|j| j.returns.as_ref()) {
+            if let TypeExpr::TypePredicate { param, ty, asserts } = ret_expr {
+                let pidx = params
+                    .iter()
+                    .position(|p| p.name == *param)
+                    .or_else(|| jsdoc.and_then(|j| j.params.iter().position(|p| p.name == *param)));
+                let pred_ty = ty.as_deref().map(|t| self.eval_type(t));
+                let pred = pidx.map(|i| (i as u8, pred_ty, *asserts));
+                let ret_ty = if *asserts {
+                    TypeStore::VOID
+                } else {
+                    TypeStore::BOOLEAN
+                };
+                (ret_ty, pred)
             } else {
-                exp
+                let exp = self.eval_type(ret_expr);
+                let ret_ty = if func.is_async {
+                    let inner = self.store.awaited(exp);
+                    self.store.promise(inner)
+                } else {
+                    exp
+                };
+                (ret_ty, None)
             }
         } else {
-            self.placeholder_ty()
+            (self.placeholder_ty(), None)
         };
         let mut sig = FnSig::simple(params, rest_param, ret);
+        sig.type_predicate = type_predicate;
         sig.arity = if has_typed_jsdoc_params(jsdoc) {
             ArityMode::Declared
         } else {
@@ -642,6 +662,7 @@ impl<'a> InferCtx<'a> {
         } else {
             FnCallKind::Function
         };
+        self.pop_template_scope(fn_templates);
         sig
     }
 }

@@ -78,7 +78,16 @@ impl<'a> InferCtx<'a> {
             if prop == "freeze"
                 && let Some(&arg0) = args.first()
             {
-                let ty = self.infer_expr(arg0, env, None);
+                let ty = if let Expr::Object(props) = self.hir.exprs[arg0.0 as usize].clone() {
+                    let obj_ty = self.infer_object_literal_with_opts(&props, None, env, None, true);
+                    self.record_expr(arg0, obj_ty);
+                    let mut sf = ShapeFact::default();
+                    sf.freeze();
+                    self.pending_expr_fact = Some((expr_id, HeapFact::Shape(sf)));
+                    self.mark_object_readonly(obj_ty)
+                } else {
+                    self.infer_expr(arg0, env, None)
+                };
                 if let Some(alloc) = self.expr_alloc_id(arg0, env) {
                     env.heap_mut().mark_frozen(alloc);
                     self.bump_heap_rev(env, alloc);

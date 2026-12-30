@@ -67,7 +67,11 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
 
     let typedef_list = typedefs
         .into_iter()
-        .map(|(name, ty)| TypeDefDecl { name, ty })
+        .map(|(name, ty)| TypeDefDecl {
+            name,
+            ty,
+            templates: Vec::new(),
+        })
         .collect();
     let export_list = exports
         .into_iter()

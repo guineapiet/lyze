@@ -169,39 +169,66 @@ impl<'src> Lowerer<'src> {
         target_scope: ScopeId,
         kind: BindingKind,
         out: &mut Vec<BindingId>,
-    ) -> (Option<BindingId>, Option<ExprId>) {
+    ) -> (Option<BindingId>, Option<ExprId>, Pattern) {
         match pattern {
             BindingPattern::BindingIdentifier(ident) => {
                 let id = self.declare_binding(target_scope, ident, kind, 0);
                 out.push(id);
-                (Some(id), None)
+                (Some(id), None, Pattern::Ident(id))
             }
             BindingPattern::ObjectPattern(obj) => {
+                let mut entries = Vec::with_capacity(obj.properties.len());
                 for prop in &obj.properties {
                     self.visit_property_key(&prop.key);
-                    self.declare_pattern_immediate(&prop.value, target_scope, kind, out);
+                    let key_name = property_key_static_name(&prop.key).unwrap_or_default();
+                    let (_, def_expr, sub_pat) =
+                        self.declare_pattern_immediate(&prop.value, target_scope, kind, out);
+                    entries.push((key_name, sub_pat, def_expr));
                 }
-                if let Some(rest) = &obj.rest {
-                    self.declare_pattern_immediate(&rest.argument, target_scope, kind, out);
-                }
-                (None, None)
+                let rest = obj.rest.as_ref().map(|r| {
+                    let (_, _, sub_pat) =
+                        self.declare_pattern_immediate(&r.argument, target_scope, kind, out);
+                    Box::new(sub_pat)
+                });
+                (
+                    None,
+                    None,
+                    Pattern::Object {
+                        props: entries,
+                        rest,
+                    },
+                )
             }
             BindingPattern::ArrayPattern(arr) => {
+                let mut entries = Vec::with_capacity(arr.elements.len());
                 for elem in &arr.elements {
                     if let Some(p) = elem.as_binding_pattern() {
-                        self.declare_pattern_immediate(p, target_scope, kind, out);
+                        let (_, def_expr, sub_pat) =
+                            self.declare_pattern_immediate(p, target_scope, kind, out);
+                        entries.push((Some(sub_pat), def_expr));
+                    } else {
+                        entries.push((None, None));
                     }
                 }
-                if let Some(rest) = &arr.rest {
-                    self.declare_pattern_immediate(&rest.argument, target_scope, kind, out);
-                }
-                (None, None)
+                let rest = arr.rest.as_ref().map(|r| {
+                    let (_, _, sub_pat) =
+                        self.declare_pattern_immediate(&r.argument, target_scope, kind, out);
+                    Box::new(sub_pat)
+                });
+                (
+                    None,
+                    None,
+                    Pattern::Array {
+                        elements: entries,
+                        rest,
+                    },
+                )
             }
             BindingPattern::AssignmentPattern(assign) => {
-                let (binding, _) =
+                let (binding, _, sub_pat) =
                     self.declare_pattern_immediate(&assign.left, target_scope, kind, out);
                 let default = self.visit_expr(&assign.right);
-                (binding, Some(default))
+                (binding, Some(default), sub_pat)
             }
         }
     }

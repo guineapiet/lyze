@@ -2,6 +2,13 @@ use super::{TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp, resolve_builti
 
 pub fn parse_type_expr(input: &str) -> TypeExpr {
     let mut parser = TypeParser::new(input);
+    if let Some(pred) = parser.try_parse_type_predicate() {
+        parser.skip_ws();
+        if parser.pos < parser.src.len() {
+            return TypeExpr::UnsupportedDts;
+        }
+        return pred;
+    }
     let ty = parser.parse_union();
     parser.skip_ws();
     if parser.pos < parser.src.len() {
@@ -508,7 +515,96 @@ impl<'a> TypeParser<'a> {
         args
     }
 
+    fn try_parse_type_predicate(&mut self) -> Option<TypeExpr> {
+        let saved = self.pos;
+        let asserts = self.eat_word("asserts");
+        let param = self.parse_ident()?;
+        if self.eat_word("is") {
+            let ty = self.parse_union();
+            return Some(TypeExpr::TypePredicate {
+                param,
+                ty: Some(Box::new(ty)),
+                asserts,
+            });
+        }
+        if asserts {
+            return Some(TypeExpr::TypePredicate {
+                param,
+                ty: None,
+                asserts: true,
+            });
+        }
+        self.pos = saved;
+        None
+    }
+
+    fn parse_import_type(&mut self) -> Option<TypeExpr> {
+        if !self.eat_char('(') {
+            return None;
+        }
+        let quote = match self.peek_char() {
+            Some(q @ ('"' | '\'')) => q,
+            _ => return None,
+        };
+        let specifier = match self.parse_string_lit(quote) {
+            TypeExpr::StringLit(s) => s,
+            _ => return None,
+        };
+        if !self.eat_char(')') {
+            return None;
+        }
+        let mut qualifier: Option<String> = None;
+        while self.rest().starts_with('.') && !self.rest().starts_with(".<") {
+            let saved = self.pos;
+            self.pos += 1;
+            if let Some(part) = self.parse_ident() {
+                if let Some(ref mut q) = qualifier {
+                    q.push('.');
+                    q.push_str(&part);
+                } else {
+                    qualifier = Some(part.into_string());
+                }
+            } else {
+                self.pos = saved;
+                break;
+            }
+        }
+        self.skip_ws();
+        let args = if self.rest().starts_with('<') || self.rest().starts_with(".<") {
+            if self.eat_str(".<") {
+                let mut a = Vec::new();
+                if !self.eat_char('>') {
+                    loop {
+                        a.push(self.parse_union());
+                        if !self.eat_char(',') {
+                            let _ = self.eat_char('>');
+                            break;
+                        }
+                    }
+                }
+                a
+            } else {
+                self.parse_type_args()
+            }
+        } else {
+            Vec::new()
+        };
+        Some(TypeExpr::Import {
+            specifier,
+            qualifier: qualifier.map(String::into_boxed_str),
+            args,
+        })
+    }
+
     fn parse_named_or_keyword(&mut self) -> TypeExpr {
+        let saved = self.pos;
+        if self.eat_word("import")
+            && self.peek_char() == Some('(')
+            && let Some(imp) = self.parse_import_type()
+        {
+            return imp;
+        }
+        self.pos = saved;
         let Some(name) = self.parse_qualified_name() else {
             return TypeExpr::Any;
         };

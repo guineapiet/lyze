@@ -191,17 +191,33 @@ impl<'a> InferCtx<'a> {
                 let callee_ty = self.expr_types[callee.0 as usize];
                 if let Ty::Callable(c) = self.store.get(callee_ty).clone()
                     && let Some(sig) = c.call_sigs.first()
-                    && let Some(summary) = sig.summary.clone()
-                    && let Some((wt, wf)) = summary.pred_corr
                 {
-                    let guard = if truthy { wt } else { wf };
-                    for atom in summary.bdd.extract_conjuncts(guard) {
-                        if let Some(SymNode::Param(pidx)) =
-                            summary.nodes.get(atom.primary_sym().0 as usize)
-                            && let Some(&arg_expr) = args.get(*pidx as usize)
-                            && let Some(target) = self.extract_binding_or_member(arg_expr.expr_id())
-                        {
-                            self.apply_guard_atom_narrowing(&target, &atom, env);
+                    if let Some((pidx, Some(pred_ty), false)) = sig.type_predicate
+                        && let Some(&arg_expr) = args.get(pidx as usize)
+                        && let Some(target) = self.extract_binding_or_member(arg_expr.expr_id())
+                    {
+                        let cur = self.get_target_type(&target, env);
+                        let next = if truthy {
+                            pred_ty
+                        } else {
+                            self.exclude_assignable(cur, pred_ty)
+                        };
+                        self.set_target_type(&target, next, env);
+                        return;
+                    }
+                    if let Some(summary) = sig.summary.clone()
+                        && let Some((wt, wf)) = summary.pred_corr
+                    {
+                        let guard = if truthy { wt } else { wf };
+                        for atom in summary.bdd.extract_conjuncts(guard) {
+                            if let Some(SymNode::Param(pidx)) =
+                                summary.nodes.get(atom.primary_sym().0 as usize)
+                                && let Some(&arg_expr) = args.get(*pidx as usize)
+                                && let Some(target) =
+                                    self.extract_binding_or_member(arg_expr.expr_id())
+                            {
+                                self.apply_guard_atom_narrowing(&target, &atom, env);
+                            }
                         }
                     }
                 }

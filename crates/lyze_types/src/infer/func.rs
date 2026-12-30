@@ -136,11 +136,27 @@ impl<'a> InferCtx<'a> {
         let mut params = Vec::new();
         let mut rest_param = None;
 
+        let empty_templates: &[Box<str>] = &[];
+        let fn_templates = jsdoc
+            .map(|j| j.templates.as_slice())
+            .unwrap_or(empty_templates);
+        self.push_template_scope(fn_templates);
+        let pushed_jsdoc_this = if let Some(this_expr) = jsdoc.and_then(|j| j.this_ty.as_ref()) {
+            let this_ty = self.eval_type(this_expr);
+            self.this_stack.push(this_ty);
+            true
+        } else {
+            false
+        };
+        let jsdoc_throws: Vec<TypeId> = jsdoc
+            .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
+            .unwrap_or_default();
+
         let param_count = func.params.len().max(jsdoc.map_or(0, |j| j.params.len()));
         let mut param_doc_exprs: Vec<(Option<lyze_hir::BindingId>, Option<&lyze_hir::TypeExpr>)> =
             Vec::new();
         for i in 0..param_count {
-            let (param_name, doc_param, binding, ast_rest, ast_default) =
+            let (param_name, doc_param, binding, pattern, ast_rest, ast_default) =
                 if let Some(p) = func.params.get(i) {
                     let pname = p
                         .binding
@@ -152,7 +168,14 @@ impl<'a> InferCtx<'a> {
                             .find(|dp| dp.name == pname)
                             .or_else(|| j.params.get(i))
                     });
-                    (pname, dp, p.binding, p.is_rest, p.default)
+                    (
+                        pname,
+                        dp,
+                        p.binding,
+                        p.pattern.as_ref(),
+                        p.is_rest,
+                        p.default,
+                    )
                 } else {
                     let Some(dp) = jsdoc.and_then(|j| j.params.get(i)) else {
                         continue;
@@ -160,7 +183,7 @@ impl<'a> InferCtx<'a> {
                     if dp.name.contains('.') {
                         continue;
                     }
-                    (dp.name.clone(), Some(dp), None, false, None)
+                    (dp.name.clone(), Some(dp), None, None, false, None)
                 };
             let doc_ty = doc_param
                 .and_then(|dp| dp.ty.as_ref())
@@ -210,6 +233,13 @@ impl<'a> InferCtx<'a> {
                     param_ty
                 };
                 self.define_binding_both(&mut fn_env, b, bound_ty);
+            } else if let Some(pat) = pattern {
+                let bound_ty = if is_rest {
+                    self.store.array(param_ty)
+                } else {
+                    param_ty
+                };
+                self.bind_pattern(pat, bound_ty, &mut fn_env);
             }
 
             if is_rest {
@@ -252,9 +282,26 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        let outer_expected_ret = jsdoc
-            .and_then(|j| j.returns.as_ref())
-            .map(|expr| self.eval_type(expr));
+        let (outer_expected_ret, type_predicate) =
+            if let Some(ret_expr) = jsdoc.and_then(|j| j.returns.as_ref()) {
+                if let lyze_hir::TypeExpr::TypePredicate { param, ty, asserts } = ret_expr {
+                    let pidx = params.iter().position(|p| p.name == *param).or_else(|| {
+                        jsdoc.and_then(|j| j.params.iter().position(|p| p.name == *param))
+                    });
+                    let pred_ty = ty.as_deref().map(|t| self.eval_type(t));
+                    let pred = pidx.map(|i| (i as u8, pred_ty, *asserts));
+                    let ret_ty = if *asserts {
+                        TypeStore::VOID
+                    } else {
+                        TypeStore::BOOLEAN
+                    };
+                    (Some(ret_ty), pred)
+                } else {
+                    (Some(self.eval_type(ret_expr)), None)
+                }
+            } else {
+                (None, None)
+            };
         let body_expected_ret = if func.is_async {
             outer_expected_ret.map(|exp| self.store.awaited(exp))
         } else {
@@ -262,9 +309,6 @@ impl<'a> InferCtx<'a> {
         };
 
         if self.options.interface_only {
-            let jsdoc_throws: Vec<TypeId> = jsdoc
-                .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
-                .unwrap_or_default();
             let (throws, rejects) = if func.is_async {
                 (Vec::new(), self.dedup_types_by_name(jsdoc_throws))
             } else {
@@ -321,6 +365,10 @@ impl<'a> InferCtx<'a> {
                     &self.store,
                     self.current_class_nominal.last().copied(),
                 );
+            if pushed_jsdoc_this {
+                self.this_stack.pop();
+            }
+            self.pop_template_scope(fn_templates);
             return self.store.function(FnSig {
                 params,
                 rest_param,
@@ -332,6 +380,7 @@ impl<'a> InferCtx<'a> {
                 call_kind,
                 this_ty: None,
                 returns_this,
+                type_predicate,
             });
         }
 
@@ -342,6 +391,10 @@ impl<'a> InferCtx<'a> {
         let prev_try_depth = self.in_try_catch_depth;
         if !is_sync {
             self.in_try_catch_depth = 0;
+        }
+        let pushed_declared_throws = !jsdoc_throws.is_empty();
+        if pushed_declared_throws {
+            self.declared_throws_stack.push(jsdoc_throws.clone());
         }
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
@@ -368,12 +421,17 @@ impl<'a> InferCtx<'a> {
                 call_kind: FnCallKind::Function,
                 this_ty: None,
                 returns_this: false,
+                type_predicate: None,
             };
             let seed_fn_ty = self.store.function(seed_sig);
             self.define_binding_both(&mut fn_env, fn_b, seed_fn_ty);
         }
         if let Some(expr_body) = func.expr_body {
-            let raw_ty = self.infer_expr(expr_body, &mut fn_env, None);
+            let raw_ty = if body_expected_ret.is_none() {
+                self.infer_return_expr_with_tuple(expr_body, &mut fn_env, None)
+            } else {
+                self.infer_expr(expr_body, &mut fn_env, body_expected_ret)
+            };
             let ty = if func.is_async {
                 self.store.awaited(raw_ty)
             } else {
@@ -415,15 +473,15 @@ impl<'a> InferCtx<'a> {
         self.branch_depth = prev_branch_depth;
         self.in_fn_depth -= 1;
         let (collected_throws, _) = self.throws_stack.pop().unwrap_or_default();
+        if pushed_declared_throws {
+            self.declared_throws_stack.pop();
+        }
         self.return_expected_stack.pop();
         let returns = self.return_stack.pop().unwrap_or_default();
         self.in_try_catch_depth = prev_try_depth;
         self.in_async_fn = prev_async;
         self.in_entrypoint_callback = prev_entrypoint;
 
-        let jsdoc_throws: Vec<TypeId> = jsdoc
-            .map(|j| j.throws.iter().map(|e| self.eval_type(e)).collect())
-            .unwrap_or_default();
         let compiled = compile_fn_summary(
             self.hir,
             &self.store,
@@ -600,6 +658,10 @@ impl<'a> InferCtx<'a> {
                 self.current_class_nominal.last().copied(),
             );
 
+        if pushed_jsdoc_this {
+            self.this_stack.pop();
+        }
+        self.pop_template_scope(fn_templates);
         self.store.function(FnSig {
             params,
             rest_param,
@@ -611,6 +673,7 @@ impl<'a> InferCtx<'a> {
             call_kind,
             this_ty,
             returns_this,
+            type_predicate,
         })
     }
 

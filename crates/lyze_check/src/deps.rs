@@ -60,6 +60,9 @@ fn collect_unit_specifiers(hir: &HirUnit) -> (Vec<Box<str>>, Vec<Box<str>>) {
     }
     let mut cjs = Vec::new();
     collect_static_requires(hir, &mut cjs);
+    for (spec, _) in crate::modules::collect_jsdoc_import_refs(hir) {
+        esm.push(spec);
+    }
     (esm, cjs)
 }
 

@@ -83,6 +83,7 @@ pub struct FnSig {
     pub call_kind: FnCallKind,
     pub this_ty: Option<TypeId>,
     pub returns_this: bool,
+    pub type_predicate: Option<(u8, Option<TypeId>, bool)>,
 }
 
 impl FnSig {
@@ -98,6 +99,7 @@ impl FnSig {
             call_kind: FnCallKind::Function,
             this_ty: None,
             returns_this: false,
+            type_predicate: None,
         }
     }
 }
