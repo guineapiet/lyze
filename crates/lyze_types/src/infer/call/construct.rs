@@ -234,7 +234,7 @@ impl<'a> InferCtx<'a> {
                     "This function is not a constructor".to_string(),
                     Some("Call it without `new`".to_string()),
                 );
-            } else if c.is_abstract_ctor {
+            } else if c.is_abstract_ctor && !self.in_expected_throw {
                 self.emit(
                     TypeDiagCode::AbstractInstantiation,
                     expr_id,

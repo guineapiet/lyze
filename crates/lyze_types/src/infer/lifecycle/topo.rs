@@ -300,6 +300,10 @@ impl<'a> InferCtx<'a> {
         }
         let prev_entrypoint = self.in_entrypoint_callback;
         self.in_entrypoint_callback = dc.is_entrypoint;
+        let prev_expected_throw = self.in_expected_throw;
+        if dc.expected_throw {
+            self.in_expected_throw = true;
+        }
         let prev_try_depth = self.in_try_catch_depth;
         self.in_try_catch_depth = 0;
         let write_mark = self.write_log.len();
@@ -333,6 +337,7 @@ impl<'a> InferCtx<'a> {
         self.return_expected_stack.pop();
         let _ = self.return_stack.pop();
         self.in_try_catch_depth = prev_try_depth;
+        self.in_expected_throw = prev_expected_throw;
         self.in_entrypoint_callback = prev_entrypoint;
         if dc.class_nominal.is_some() {
             self.super_parent_stack.pop();

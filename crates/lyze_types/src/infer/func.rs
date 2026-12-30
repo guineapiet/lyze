@@ -345,7 +345,12 @@ impl<'a> InferCtx<'a> {
         let prev_branch_depth = self.branch_depth;
         self.branch_depth = 0;
         if let Some(expr_body) = func.expr_body {
-            let ty = self.infer_expr(expr_body, &mut fn_env, None);
+            let raw_ty = self.infer_expr(expr_body, &mut fn_env, None);
+            let ty = if func.is_async {
+                self.store.awaited(raw_ty)
+            } else {
+                raw_ty
+            };
             if let Some(exp) = body_expected_ret
                 && !self.store.is_assignable(ty, exp)
             {

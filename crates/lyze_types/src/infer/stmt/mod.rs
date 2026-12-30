@@ -73,6 +73,27 @@ impl<'a> InferCtx<'a> {
                         Some("Add `await` or attach `.catch(...)`".to_string()),
                     );
                 }
+                if let Expr::Call { callee, args, .. } = self.hir.exprs[expr_id.0 as usize].clone()
+                    && let Some(arg0) = args.first()
+                {
+                    let is_assert_call = match &self.hir.exprs[callee.0 as usize] {
+                        Expr::Ident { ref_id } => {
+                            let r = &self.hir.references[ref_id.0 as usize];
+                            &*r.name == "assert"
+                        }
+                        Expr::Member { object, prop, .. } => {
+                            &**prop == "ok"
+                                && matches!(
+                                    &self.hir.exprs[object.0 as usize],
+                                    Expr::Ident { ref_id } if &*self.hir.references[ref_id.0 as usize].name == "assert"
+                                )
+                        }
+                        _ => false,
+                    };
+                    if is_assert_call {
+                        self.apply_condition_narrowing(arg0.expr_id(), true, env);
+                    }
+                }
             }
             Stmt::VarDecl { declarators, .. } => self.infer_var_decl(declarators, env),
             Stmt::Block(stmts) => self.infer_stmt_list(&stmts, env),
@@ -215,10 +236,15 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::Return(expr_opt) => {
                 let expected_opt = self.return_expected_stack.last().copied().flatten();
-                let ty = if let Some(expr_id) = expr_opt {
+                let raw_ty = if let Some(expr_id) = expr_opt {
                     self.infer_expr(expr_id, env, expected_opt)
                 } else {
                     TypeStore::VOID
+                };
+                let ty = if self.in_async_fn {
+                    self.store.awaited(raw_ty)
+                } else {
+                    raw_ty
                 };
                 if let Some(expected) = expected_opt
                     && !self.store.is_assignable(ty, expected)

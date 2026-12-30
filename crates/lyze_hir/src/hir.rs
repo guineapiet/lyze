@@ -351,6 +351,7 @@ pub enum Expr {
     },
     Update {
         target: Option<BindingId>,
+        member: Option<(ExprId, Box<str>)>,
         is_inc: bool,
     },
     Await(ExprId),

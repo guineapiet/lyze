@@ -438,6 +438,15 @@ impl FlowEnv {
 
 impl<'a> InferCtx<'a> {
     pub(super) fn join_loop_backedge(&mut self, entry: &FlowEnv, back: &FlowEnv) -> FlowEnv {
+        self.join_loop_backedge_mode(entry, back, true)
+    }
+
+    pub(super) fn join_loop_backedge_mode(
+        &mut self,
+        entry: &FlowEnv,
+        back: &FlowEnv,
+        use_thresholds: bool,
+    ) -> FlowEnv {
         if back.terminated {
             return entry.clone();
         }
@@ -452,7 +461,12 @@ impl<'a> InferCtx<'a> {
             } else if let (Some(na), Some(nb)) =
                 (self.store.as_num_domain(a), self.store.as_num_domain(b))
             {
-                let widened_nd = na.widen_with_thresholds(&nb, &self.loop_thresholds);
+                let thresholds = if use_thresholds {
+                    self.loop_thresholds.as_slice()
+                } else {
+                    &[]
+                };
+                let widened_nd = na.widen_with_thresholds(&nb, thresholds);
                 let widened = self.store.refined_number(widened_nd);
                 if self.reassigned_bindings.contains(&BindingId(i as u32))
                     && let Some(slot) = self.base_binding_types.get_mut(i)
@@ -549,7 +563,11 @@ impl<'a> InferCtx<'a> {
             Arc::new(entry.heap.join_loop_backedge(
                 &back.heap,
                 &mut self.store,
-                &self.loop_thresholds,
+                if use_thresholds {
+                    self.loop_thresholds.as_slice()
+                } else {
+                    &[]
+                },
             ))
         };
         FlowEnv {

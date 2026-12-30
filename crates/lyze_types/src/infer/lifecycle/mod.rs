@@ -54,6 +54,7 @@ pub(super) struct DeferredClosure {
     pub(super) super_parent: Option<crate::ty::NominalId>,
     pub(super) is_method: bool,
     pub(super) is_entrypoint: bool,
+    pub(super) expected_throw: bool,
     pub(super) var_fn_binding: Option<BindingId>,
 }
 

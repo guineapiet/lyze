@@ -66,6 +66,13 @@ impl<'a> InferCtx<'a> {
                 if truthy {
                     self.apply_condition_narrowing_depth(left, true, env, depth + 1);
                     self.apply_condition_narrowing_depth(right, true, env, depth + 1);
+                } else {
+                    let mut left_env = env.clone();
+                    self.apply_condition_narrowing_depth(left, false, &mut left_env, depth + 1);
+                    let mut right_env = env.clone();
+                    self.apply_condition_narrowing_depth(left, true, &mut right_env, depth + 1);
+                    self.apply_condition_narrowing_depth(right, false, &mut right_env, depth + 1);
+                    *env = left_env.join(&right_env, &mut self.store);
                 }
             }
             Expr::Logical {
@@ -76,6 +83,13 @@ impl<'a> InferCtx<'a> {
                 if !truthy {
                     self.apply_condition_narrowing_depth(left, false, env, depth + 1);
                     self.apply_condition_narrowing_depth(right, false, env, depth + 1);
+                } else {
+                    let mut left_env = env.clone();
+                    self.apply_condition_narrowing_depth(left, true, &mut left_env, depth + 1);
+                    let mut right_env = env.clone();
+                    self.apply_condition_narrowing_depth(left, false, &mut right_env, depth + 1);
+                    self.apply_condition_narrowing_depth(right, true, &mut right_env, depth + 1);
+                    *env = left_env.join(&right_env, &mut self.store);
                 }
             }
             Expr::Binary { op, left, right } => {
@@ -234,7 +248,27 @@ impl<'a> InferCtx<'a> {
                 }
             }
             _ => {
-                if let Some(target) = self.extract_binding_or_member(expr_id) {
+                let mut opt_bases = Vec::new();
+                self.collect_optional_bases(expr_id, &mut opt_bases);
+                let has_opt = !opt_bases.is_empty();
+                if truthy {
+                    for base in opt_bases.into_iter().rev() {
+                        let cur = self.get_target_type(&base, env);
+                        if !matches!(self.store.get(cur), Ty::Error) && self.store.is_nullable(cur)
+                        {
+                            let next = self.store.remove_nullish(cur);
+                            let base_path = match &base {
+                                NarrowTarget::Binding(b) => AccessPath::binding(*b),
+                                NarrowTarget::Path(p) => p.clone(),
+                            };
+                            env.invalidate_path_children(&base_path);
+                            self.set_target_type(&base, next, env);
+                        }
+                    }
+                }
+                if (truthy || !has_opt)
+                    && let Some(target) = self.extract_binding_or_member(expr_id)
+                {
                     let cur = self.get_target_type(&target, env);
                     let mut next = if truthy {
                         self.store.keep_truthy(cur)
@@ -283,6 +317,16 @@ impl<'a> InferCtx<'a> {
                 }
                 let l_ty = self.expr_types[left.0 as usize];
                 let r_ty = self.expr_types[right.0 as usize];
+                if (eq && self.store.is_disjoint(TypeStore::UNDEFINED, r_ty))
+                    || (!eq && matches!(self.store.get(r_ty), Ty::Undefined))
+                {
+                    self.narrow_optional_bases_non_nullish(left, env);
+                }
+                if (eq && self.store.is_disjoint(TypeStore::UNDEFINED, l_ty))
+                    || (!eq && matches!(self.store.get(l_ty), Ty::Undefined))
+                {
+                    self.narrow_optional_bases_non_nullish(right, env);
+                }
                 if let Some(target) = self.extract_binding_or_member(left) {
                     self.apply_equality_narrowing(&target, r_ty, eq, env);
                 } else if let Some(target) = self.extract_binding_or_member(right) {
@@ -360,12 +404,14 @@ impl<'a> InferCtx<'a> {
                     && let Some(inst_ty) = self.resolve_ctor_instance(right)
                 {
                     let cur = self.get_target_type(&target, env);
-                    let next = if truthy {
-                        inst_ty
-                    } else {
-                        self.exclude_assignable(cur, inst_ty)
-                    };
-                    self.set_target_type(&target, next, env);
+                    if !matches!(self.store.get(cur), Ty::Error) {
+                        let next = if truthy {
+                            inst_ty
+                        } else {
+                            self.exclude_assignable(cur, inst_ty)
+                        };
+                        self.set_target_type(&target, next, env);
+                    }
                 }
             }
             BinaryOp::In => {

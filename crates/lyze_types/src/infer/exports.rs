@@ -53,6 +53,26 @@ pub(super) fn collect_loop_thresholds(hir: &HirUnit) -> Vec<f64> {
             }
         }
     }
+    for stmt in &hir.stmts {
+        if let Stmt::VarDecl {
+            declarators,
+            kind: lyze_hir::BindingKind::Const,
+        } = stmt
+        {
+            for d in declarators {
+                if let Some(init) = d.init
+                    && let Expr::Number(bits) = hir.exprs[init.0 as usize]
+                {
+                    let v = f64::from_bits(bits);
+                    if v.is_finite() {
+                        ts.push(v - 1.0);
+                        ts.push(v);
+                        ts.push(v + 1.0);
+                    }
+                }
+            }
+        }
+    }
     ts.sort_by(|a, b| a.total_cmp(b));
     ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
     ts

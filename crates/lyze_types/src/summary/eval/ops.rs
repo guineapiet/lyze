@@ -21,6 +21,16 @@ pub fn eval_inline_bigint_op_throw(
     lhs: TypeId,
     rhs: TypeId,
 ) -> Option<ThrowState> {
+    if matches!(
+        op,
+        SymBinOp::Sub | SymBinOp::Mul | SymBinOp::Div | SymBinOp::Mod | SymBinOp::Pow
+    ) && ((is_bigint_like(store, lhs) && is_concrete_non_bigint(store, rhs))
+        || (is_concrete_non_bigint(store, lhs) && is_bigint_like(store, rhs)))
+    {
+        return Some(ThrowState::Always(vec![ErrShape::Nominal(
+            "TypeError".into(),
+        )]));
+    }
     if !is_bigint_like(store, lhs) || !is_bigint_like(store, rhs) {
         return None;
     }
@@ -189,7 +199,35 @@ fn is_number_like(store: &TypeStore, id: TypeId) -> bool {
 }
 
 fn is_bigint_like(store: &TypeStore, id: TypeId) -> bool {
-    matches!(store.get(id), Ty::BigInt | Ty::RefinedBigInt(_))
+    match store.get(id) {
+        Ty::BigInt | Ty::RefinedBigInt(_) => true,
+        Ty::Union(members) => {
+            !members.is_empty() && members.iter().all(|&m| is_bigint_like(store, m))
+        }
+        _ => false,
+    }
+}
+
+fn is_concrete_non_bigint(store: &TypeStore, id: TypeId) -> bool {
+    match store.get(id) {
+        Ty::Number
+        | Ty::NumberLiteral(_)
+        | Ty::RefinedNumber(_)
+        | Ty::Boolean
+        | Ty::BoolLiteral(_)
+        | Ty::String
+        | Ty::StringLiteral(_)
+        | Ty::RefinedString(_)
+        | Ty::Null
+        | Ty::Undefined
+        | Ty::Void
+        | Ty::Symbol
+        | Ty::RefinedSymbol(_) => true,
+        Ty::Union(members) => {
+            !members.is_empty() && members.iter().all(|&m| is_concrete_non_bigint(store, m))
+        }
+        _ => false,
+    }
 }
 
 fn is_str_like(store: &TypeStore, id: TypeId) -> bool {

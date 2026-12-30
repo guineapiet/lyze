@@ -200,16 +200,24 @@ impl<'a> InferCtx<'a> {
     pub(super) fn is_expected_throw_call(&self, call_expr: ExprId) -> bool {
         if let Expr::Call { callee, .. } = &self.hir.exprs[call_expr.0 as usize] {
             if let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
-                && &**prop == "throws"
+                && matches!(&**prop, "throws" | "rejects")
                 && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
                 && &*self.hir.references[ref_id.0 as usize].name == "assert"
             {
                 return true;
             }
-            if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize]
-                && &*self.hir.references[ref_id.0 as usize].name == "expect"
-            {
-                return true;
+            if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize] {
+                let r = &self.hir.references[ref_id.0 as usize];
+                if &*r.name == "expect" {
+                    return true;
+                }
+                if matches!(&*r.name, "throws" | "rejects")
+                    && r.resolved.is_none_or(|b| {
+                        self.hir.bindings[b.0 as usize].kind == lyze_hir::BindingKind::Import
+                    })
+                {
+                    return true;
+                }
             }
         }
         false

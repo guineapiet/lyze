@@ -403,6 +403,74 @@ impl BigIntDomain {
         Self::from_intervals(out)
     }
 
+    pub fn bit_not(&self) -> Self {
+        if let Some(v) = self.singleton_value() {
+            Self::singleton(!v)
+        } else if self.is_bottom() {
+            Self::bottom()
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn bit_and(&self, other: &Self) -> Self {
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value()) {
+            Self::singleton(a & b)
+        } else if self.is_bottom() || other.is_bottom() {
+            Self::bottom()
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn bit_or(&self, other: &Self) -> Self {
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value()) {
+            Self::singleton(a | b)
+        } else if self.is_bottom() || other.is_bottom() {
+            Self::bottom()
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn bit_xor(&self, other: &Self) -> Self {
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value()) {
+            Self::singleton(a ^ b)
+        } else if self.is_bottom() || other.is_bottom() {
+            Self::bottom()
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn shl(&self, other: &Self) -> Self {
+        if self.is_bottom() || other.is_bottom() {
+            return Self::bottom();
+        }
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value())
+            && (0..=256).contains(&b)
+            && let Some(res) = a.checked_shl(b as u32)
+        {
+            Self::singleton(res)
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn shr(&self, other: &Self) -> Self {
+        if self.is_bottom() || other.is_bottom() {
+            return Self::bottom();
+        }
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value())
+            && (0..=256).contains(&b)
+            && let Some(res) = a.checked_shr(b as u32)
+        {
+            Self::singleton(res)
+        } else {
+            Self::top()
+        }
+    }
+
     pub fn display(&self) -> String {
         if self.is_bottom() {
             return "never".to_string();

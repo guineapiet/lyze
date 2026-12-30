@@ -248,7 +248,12 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
     ) -> TypeId {
         let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
-        if self.store.is_gradual(callee_ty) {
+        let is_expected_throw = self.is_expected_throw_call(expr_id);
+        let prev_exp = self.in_expected_throw;
+        if is_expected_throw {
+            self.in_expected_throw = true;
+        }
+        let ret = if self.store.is_gradual(callee_ty) {
             for &a in &arg_ids {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
@@ -260,9 +265,8 @@ impl<'a> InferCtx<'a> {
                 }
             }
             self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
-            return callee_ty;
-        }
-        if matches!(self.store.get(callee_ty), Ty::Unknown) {
+            Some(callee_ty)
+        } else if matches!(self.store.get(callee_ty), Ty::Unknown) {
             for &a in &arg_ids {
                 if is_deferred_call
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
@@ -274,8 +278,15 @@ impl<'a> InferCtx<'a> {
                 }
             }
             self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
-            return TypeStore::UNKNOWN;
+            Some(TypeStore::UNKNOWN)
+        } else {
+            None
+        };
+        if let Some(ret_ty) = ret {
+            self.in_expected_throw = prev_exp;
+            return ret_ty;
         }
+        self.in_expected_throw = prev_exp;
 
         match self.store.get(callee_ty).clone() {
             Ty::Callable(c) => {

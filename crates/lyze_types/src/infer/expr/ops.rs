@@ -130,7 +130,18 @@ impl<'a> InferCtx<'a> {
                     TypeStore::NUMBER
                 }
             }
-            UnaryOp::Plus | UnaryOp::BitNot => TypeStore::NUMBER,
+            UnaryOp::Plus => TypeStore::NUMBER,
+            UnaryOp::BitNot => {
+                if self.is_bigint_like(arg_ty) {
+                    if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
+                        self.store.refined_bigint(bd.bit_not())
+                    } else {
+                        TypeStore::BIGINT
+                    }
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
             UnaryOp::Void => TypeStore::UNDEFINED,
         }
     }
@@ -250,6 +261,19 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn emit_bigint_type_error(&mut self, expr_id: ExprId, msg: String) -> TypeId {
+        self.record_thrown_error_names(&["TypeError"]);
+        if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+            self.emit(TypeDiagCode::AlwaysThrows, expr_id, msg, None);
+        }
+        TypeStore::NEVER
+    }
+
+    fn is_mixed_bigint_non_bigint(&self, l_ty: TypeId, r_ty: TypeId) -> bool {
+        (self.is_bigint_like(l_ty) && self.is_concrete_non_bigint(r_ty))
+            || (self.is_concrete_non_bigint(l_ty) && self.is_bigint_like(r_ty))
+    }
+
     pub(super) fn infer_binary(
         &mut self,
         expr_id: ExprId,
@@ -282,6 +306,19 @@ impl<'a> InferCtx<'a> {
                 self.infer_add_type(l_ty, r_ty)
             }
             BinaryOp::Sub => {
+                if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
+                    return self.emit_bigint_type_error(
+                        expr_id,
+                        format!(
+                            "Cannot mix BigInt and `{}` with `-`",
+                            self.store.display(if self.is_bigint_like(l_ty) {
+                                r_ty
+                            } else {
+                                l_ty
+                            })
+                        ),
+                    );
+                }
                 if let (Some(lb), Some(rb)) = (
                     self.store.as_bigint_domain(l_ty),
                     self.store.as_bigint_domain(r_ty),
@@ -299,6 +336,19 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Mul => {
+                if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
+                    return self.emit_bigint_type_error(
+                        expr_id,
+                        format!(
+                            "Cannot mix BigInt and `{}` with `*`",
+                            self.store.display(if self.is_bigint_like(l_ty) {
+                                r_ty
+                            } else {
+                                l_ty
+                            })
+                        ),
+                    );
+                }
                 if let (Some(lb), Some(rb)) = (
                     self.store.as_bigint_domain(l_ty),
                     self.store.as_bigint_domain(r_ty),
@@ -322,12 +372,14 @@ impl<'a> InferCtx<'a> {
                     let err_name = errs[0].display_name();
                     self.record_thrown_error_names(&[err_name]);
                     if self.in_try_catch_depth == 0 && !self.in_expected_throw {
-                        self.emit(
-                            TypeDiagCode::AlwaysThrows,
-                            expr_id,
-                            format!("BigInt division by zero always throws {err_name}"),
-                            None,
-                        );
+                        let msg = if err_name == "TypeError" {
+                            format!(
+                                "Cannot mix BigInt and other types with `/`; always throws {err_name}"
+                            )
+                        } else {
+                            format!("BigInt division by zero always throws {err_name}")
+                        };
+                        self.emit(TypeDiagCode::AlwaysThrows, expr_id, msg, None);
                     }
                     return TypeStore::NEVER;
                 }
@@ -354,16 +406,20 @@ impl<'a> InferCtx<'a> {
                     let err_name = errs[0].display_name();
                     self.record_thrown_error_names(&[err_name]);
                     if self.in_try_catch_depth == 0 && !self.in_expected_throw {
-                        self.emit(
-                            TypeDiagCode::AlwaysThrows,
-                            expr_id,
-                            format!("BigInt remainder by zero always throws {err_name}"),
-                            None,
-                        );
+                        let msg = if err_name == "TypeError" {
+                            format!(
+                                "Cannot mix BigInt and other types with `%`; always throws {err_name}"
+                            )
+                        } else {
+                            format!("BigInt remainder by zero always throws {err_name}")
+                        };
+                        self.emit(TypeDiagCode::AlwaysThrows, expr_id, msg, None);
                     }
                     return TypeStore::NEVER;
                 }
-                if let (Some(ln), Some(rn)) = (
+                if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+                    TypeStore::BIGINT
+                } else if let (Some(ln), Some(rn)) = (
                     self.to_arith_num_domain(l_ty),
                     self.to_arith_num_domain(r_ty),
                 ) {
@@ -381,16 +437,20 @@ impl<'a> InferCtx<'a> {
                     let err_name = errs[0].display_name();
                     self.record_thrown_error_names(&[err_name]);
                     if self.in_try_catch_depth == 0 && !self.in_expected_throw {
-                        self.emit(
-                            TypeDiagCode::AlwaysThrows,
-                            expr_id,
-                            format!("BigInt negative exponent always throws {err_name}"),
-                            None,
-                        );
+                        let msg = if err_name == "TypeError" {
+                            format!(
+                                "Cannot mix BigInt and other types with `**`; always throws {err_name}"
+                            )
+                        } else {
+                            format!("BigInt negative exponent always throws {err_name}")
+                        };
+                        self.emit(TypeDiagCode::AlwaysThrows, expr_id, msg, None);
                     }
                     return TypeStore::NEVER;
                 }
-                if let (Some(ln), Some(rn)) = (
+                if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+                    TypeStore::BIGINT
+                } else if let (Some(ln), Some(rn)) = (
                     self.to_arith_num_domain(l_ty),
                     self.to_arith_num_domain(r_ty),
                 ) {
@@ -402,7 +462,22 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::BitOr => {
-                if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
+                if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
+                    return self.emit_bigint_type_error(
+                        expr_id,
+                        "Cannot mix BigInt and other types with `|`".to_string(),
+                    );
+                }
+                if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+                    if let (Some(lb), Some(rb)) = (
+                        self.store.as_bigint_domain(l_ty),
+                        self.store.as_bigint_domain(r_ty),
+                    ) {
+                        self.store.refined_bigint(lb.bit_or(&rb))
+                    } else {
+                        TypeStore::BIGINT
+                    }
+                } else if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
                     || matches!(self.store.get(l_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
                 {
                     self.store.refined_number(NumDomain::int32())
@@ -411,6 +486,12 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::Ushr => {
+                if self.is_bigint_like(l_ty) || self.is_bigint_like(r_ty) {
+                    return self.emit_bigint_type_error(
+                        expr_id,
+                        "BigInts have no unsigned right shift, use `>>` instead".to_string(),
+                    );
+                }
                 if matches!(self.store.get(r_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
                 {
                     self.store.refined_number(NumDomain::uint32())
@@ -419,7 +500,38 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
-                TypeStore::NUMBER
+                if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
+                    let op_str = match op {
+                        BinaryOp::BitAnd => "&",
+                        BinaryOp::BitXor => "^",
+                        BinaryOp::Shl => "<<",
+                        BinaryOp::Shr => ">>",
+                        _ => unreachable!(),
+                    };
+                    return self.emit_bigint_type_error(
+                        expr_id,
+                        format!("Cannot mix BigInt and other types with `{op_str}`"),
+                    );
+                }
+                if self.is_bigint_like(l_ty) && self.is_bigint_like(r_ty) {
+                    if let (Some(lb), Some(rb)) = (
+                        self.store.as_bigint_domain(l_ty),
+                        self.store.as_bigint_domain(r_ty),
+                    ) {
+                        let out = match op {
+                            BinaryOp::BitAnd => lb.bit_and(&rb),
+                            BinaryOp::BitXor => lb.bit_xor(&rb),
+                            BinaryOp::Shl => lb.shl(&rb),
+                            BinaryOp::Shr => lb.shr(&rb),
+                            _ => unreachable!(),
+                        };
+                        self.store.refined_bigint(out)
+                    } else {
+                        TypeStore::BIGINT
+                    }
+                } else {
+                    TypeStore::NUMBER
+                }
             }
             BinaryOp::StrictEq | BinaryOp::StrictNeq => {
                 self.check_typeof_typo(expr_id, left, right);
@@ -501,6 +613,28 @@ impl<'a> InferCtx<'a> {
             Ty::BigInt | Ty::RefinedBigInt(_) => true,
             Ty::Union(members) => {
                 !members.is_empty() && members.iter().all(|&m| self.is_bigint_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_concrete_non_bigint(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Number
+            | Ty::NumberLiteral(_)
+            | Ty::RefinedNumber(_)
+            | Ty::Boolean
+            | Ty::BoolLiteral(_)
+            | Ty::String
+            | Ty::StringLiteral(_)
+            | Ty::RefinedString(_)
+            | Ty::Null
+            | Ty::Undefined
+            | Ty::Void
+            | Ty::Symbol
+            | Ty::RefinedSymbol(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_concrete_non_bigint(m))
             }
             _ => false,
         }

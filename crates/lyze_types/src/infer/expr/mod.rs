@@ -264,8 +264,14 @@ impl<'a> InferCtx<'a> {
             Expr::Assign { target, op, value } => {
                 self.infer_assign(expr_id, target.clone(), *op, *value, env)
             }
-            &Expr::Update { target, is_inc } => {
+            Expr::Update {
+                target,
+                member,
+                is_inc,
+            } => {
+                let (target, member, is_inc) = (*target, member.clone(), *is_inc);
                 let delta = if is_inc { 1.0 } else { -1.0 };
+                let bi_delta = if is_inc { 1 } else { -1 };
                 if let Some(b) = target {
                     let bdata = &hir.bindings[b.0 as usize];
                     if matches!(
@@ -285,14 +291,37 @@ impl<'a> InferCtx<'a> {
                         self.store
                             .refined_number(nd.add(&NumDomain::singleton(delta)))
                     } else if let Some(bd) = self.store.as_bigint_domain(cur) {
-                        let d = if is_inc { 1 } else { -1 };
                         self.store
-                            .refined_bigint(bd.add(&BigIntDomain::singleton(d)))
+                            .refined_bigint(bd.add(&BigIntDomain::singleton(bi_delta)))
                     } else {
                         TypeStore::NUMBER
                     };
                     self.assign_binding_both(env, b, next);
                     next
+                } else if let Some((object, prop)) = member {
+                    let _ = self.infer_expr(object, env, None);
+                    if let Some(obj_path) = self.extract_access_path(object)
+                        && let Some(full_path) = obj_path.extend(prop)
+                    {
+                        let cur = self.resolve_path_type(&full_path, env);
+                        let next = if let Some(nd) = self.store.as_num_domain(cur) {
+                            self.store
+                                .refined_number(nd.add(&NumDomain::singleton(delta)))
+                        } else if let Some(bd) = self.store.as_bigint_domain(cur) {
+                            self.store
+                                .refined_bigint(bd.add(&BigIntDomain::singleton(bi_delta)))
+                        } else {
+                            TypeStore::NUMBER
+                        };
+                        if obj_path.root == crate::infer::flow::AccessRoot::This {
+                            env.bump_this_rev();
+                        }
+                        env.invalidate_path_children(&full_path);
+                        env.narrow_path(full_path, next);
+                        next
+                    } else {
+                        TypeStore::NUMBER
+                    }
                 } else {
                     TypeStore::NUMBER
                 }

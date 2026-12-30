@@ -197,12 +197,15 @@ impl<'src> Lowerer<'src> {
                 }
             }
             Expression::UpdateExpression(upd) => {
-                let target = match self.visit_simple_assignment_target(&upd.argument, true, true) {
-                    AssignTarget::Binding { binding, .. } => binding,
-                    _ => None,
-                };
+                let (target, member) =
+                    match self.visit_simple_assignment_target(&upd.argument, true, true) {
+                        AssignTarget::Binding { binding, .. } => (binding, None),
+                        AssignTarget::Member { object, prop } => (None, Some((object, prop))),
+                        _ => (None, None),
+                    };
                 Expr::Update {
                     target,
+                    member,
                     is_inc: upd.operator == UpdateOperator::Increment,
                 }
             }

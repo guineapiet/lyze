@@ -12,6 +12,7 @@ use crate::infer::{FlowEnv, InferCtx};
 impl<'a> InferCtx<'a> {
     pub(super) fn keep_nullish(&mut self, cur: TypeId) -> TypeId {
         match self.store.get(cur).clone() {
+            Ty::Error => cur,
             Ty::Null => TypeStore::NULL,
             Ty::Undefined | Ty::Void => TypeStore::UNDEFINED,
             Ty::Any | Ty::Unknown | Ty::Dynamic(_) => {
@@ -126,6 +127,9 @@ impl<'a> InferCtx<'a> {
     }
 
     fn narrow_by_typeof(&mut self, cur: TypeId, tag: &str, eq: bool) -> TypeId {
+        if matches!(self.store.get(cur), Ty::Error) {
+            return cur;
+        }
         let target_ty = match tag {
             "string" => TypeStore::STRING,
             "number" => TypeStore::NUMBER,
@@ -218,7 +222,9 @@ impl<'a> InferCtx<'a> {
             if let Some(nd) = nd {
                 let next_nd = nd.narrow_cmp(mask, f64::from_bits(c_bits));
                 let next = self.store.refined_number(next_nd);
-                self.set_target_type(target, next, env);
+                if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+                    self.set_target_type(target, next, env);
+                }
                 return;
             }
         }
@@ -230,7 +236,9 @@ impl<'a> InferCtx<'a> {
         {
             let next_bd = bd.narrow_cmp(mask, c);
             let next = self.store.refined_bigint(next_bd);
-            self.set_target_type(target, next, env);
+            if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+                self.set_target_type(target, next, env);
+            }
         }
     }
 
@@ -296,7 +304,9 @@ impl<'a> InferCtx<'a> {
         }
 
         let cur = self.get_target_type(target, env);
-        let next = if eq {
+        let next = if matches!(self.store.get(cur), Ty::Error) {
+            cur
+        } else if eq {
             if matches!(self.store.get(rhs), Ty::Null) {
                 TypeStore::NULL
             } else if matches!(self.store.get(rhs), Ty::Undefined) {
@@ -306,6 +316,11 @@ impl<'a> InferCtx<'a> {
             } else {
                 cur
             }
+        } else if matches!(
+            self.store.get(rhs),
+            Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error
+        ) {
+            cur
         } else if matches!(self.store.get(rhs), Ty::Null) {
             self.store.remove_null(cur)
         } else if matches!(self.store.get(rhs), Ty::Undefined) {
@@ -336,7 +351,9 @@ impl<'a> InferCtx<'a> {
         } else {
             cur
         };
-        self.set_target_type(target, next, env);
+        if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+            self.set_target_type(target, next, env);
+        }
         if let NarrowTarget::Binding(flag_b) = target {
             match self.store.get(rhs).clone() {
                 Ty::BoolLiteral(b) => {
@@ -363,6 +380,7 @@ impl<'a> InferCtx<'a> {
 
     pub(super) fn exclude_assignable(&mut self, cur: TypeId, excl: TypeId) -> TypeId {
         match self.store.get(cur).clone() {
+            Ty::Error => cur,
             Ty::Union(members) => {
                 let kept: Vec<TypeId> = members
                     .into_iter()
@@ -411,7 +429,11 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn resolve_path_type(&mut self, path: &AccessPath, env: &FlowEnv) -> TypeId {
+    pub(in crate::infer) fn resolve_path_type(
+        &mut self,
+        path: &AccessPath,
+        env: &FlowEnv,
+    ) -> TypeId {
         if !path.props.is_empty()
             && let Some(m) = env.get_path(path)
         {
@@ -583,6 +605,8 @@ impl<'a> InferCtx<'a> {
             }
             GuardAtom::RelCmp { .. } => cur,
         };
-        self.set_target_type(target, next, env);
+        if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+            self.set_target_type(target, next, env);
+        }
     }
 }

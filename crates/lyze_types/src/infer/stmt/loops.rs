@@ -76,7 +76,9 @@ impl<'a> InferCtx<'a> {
         let saved_suppress = self.suppress_diagnostics;
 
         self.suppress_diagnostics = true;
-        for _ in 0..3 {
+        let mut converged = false;
+        let mut last_body_env = loop_env.clone();
+        for _ in 0..4 {
             self.loop_break_envs.push(Vec::new());
             let _ = self.infer_expr(test, &mut loop_env, None);
             let mut body_env = loop_env.clone();
@@ -84,10 +86,22 @@ impl<'a> InferCtx<'a> {
             self.infer_stmt(body, &mut body_env);
             let _ = self.loop_break_envs.pop();
             let next_env = self.join_loop_backedge(&loop_env, &body_env);
+            last_body_env = body_env;
             if next_env.bindings == loop_env.bindings {
+                converged = true;
                 break;
             }
             loop_env = next_env;
+        }
+        if !converged {
+            loop_env = self.join_loop_backedge_mode(&loop_env, &last_body_env, false);
+            self.loop_break_envs.push(Vec::new());
+            let _ = self.infer_expr(test, &mut loop_env, None);
+            let mut body_env = loop_env.clone();
+            self.apply_condition_narrowing(test, true, &mut body_env);
+            self.infer_stmt(body, &mut body_env);
+            let _ = self.loop_break_envs.pop();
+            loop_env = self.join_loop_backedge_mode(&loop_env, &body_env, false);
         }
 
         self.suppress_diagnostics = saved_suppress;
@@ -165,7 +179,9 @@ impl<'a> InferCtx<'a> {
         }
 
         self.suppress_diagnostics = true;
-        for _ in 0..3 {
+        let mut converged = false;
+        let mut last_body_env = loop_env.clone();
+        for _ in 0..4 {
             self.loop_break_envs.push(Vec::new());
             if let Some(t) = test {
                 let _ = self.infer_expr(t, &mut loop_env, None);
@@ -183,10 +199,32 @@ impl<'a> InferCtx<'a> {
             }
             let _ = self.loop_break_envs.pop();
             let next_env = self.join_loop_backedge(&loop_env, &body_env);
+            last_body_env = body_env;
             if next_env.bindings == loop_env.bindings {
+                converged = true;
                 break;
             }
             loop_env = next_env;
+        }
+        if !converged {
+            loop_env = self.join_loop_backedge_mode(&loop_env, &last_body_env, false);
+            self.loop_break_envs.push(Vec::new());
+            if let Some(t) = test {
+                let _ = self.infer_expr(t, &mut loop_env, None);
+            }
+            let mut body_env = loop_env.clone();
+            if let Some(t) = test {
+                self.apply_condition_narrowing(t, true, &mut body_env);
+            }
+            self.infer_stmt(body, &mut body_env);
+            if let Some(u) = update {
+                let prev_flag = self.in_for_let_update;
+                self.in_for_let_update = !for_let_bindings.is_empty();
+                let _ = self.infer_expr(u, &mut body_env, None);
+                self.in_for_let_update = prev_flag;
+            }
+            let _ = self.loop_break_envs.pop();
+            loop_env = self.join_loop_backedge_mode(&loop_env, &body_env, false);
         }
 
         self.suppress_diagnostics = saved_suppress;

@@ -34,6 +34,7 @@ impl<'a> InferCtx<'a> {
                 super_parent: None,
                 is_method: false,
                 is_entrypoint,
+                expected_throw: self.in_expected_throw,
                 var_fn_binding: None,
             });
         }
@@ -68,6 +69,7 @@ impl<'a> InferCtx<'a> {
                 super_parent: None,
                 is_method: false,
                 is_entrypoint: false,
+                expected_throw: false,
                 var_fn_binding: Some(binding),
             });
             frame.pending_var_fns.insert(binding, idx);
@@ -105,6 +107,7 @@ impl<'a> InferCtx<'a> {
                 super_parent,
                 is_method: true,
                 is_entrypoint: false,
+                expected_throw: false,
                 var_fn_binding: None,
             });
         }

@@ -126,11 +126,22 @@ impl<'a> InferCtx<'a> {
 
         if matches!(
             prop,
-            "push" | "unshift" | "pop" | "shift" | "splice" | "sort" | "reverse"
+            "push"
+                | "unshift"
+                | "pop"
+                | "shift"
+                | "splice"
+                | "sort"
+                | "reverse"
+                | "fill"
+                | "copyWithin"
         ) && matches!(self.store.get(recv_ty), Ty::Array(_))
         {
             if self.check_frozen_mutation(expr_id, receiver, prop, env) {
                 return Some(TypeStore::NEVER);
+            }
+            if let Some(recv_path) = self.extract_access_path(receiver) {
+                env.invalidate_path_children(&recv_path);
             }
             if let Some(alloc) = self.expr_alloc_id(receiver, env) {
                 if matches!(prop, "pop" | "shift") {

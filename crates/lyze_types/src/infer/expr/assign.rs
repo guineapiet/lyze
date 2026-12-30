@@ -525,8 +525,25 @@ impl<'a> InferCtx<'a> {
                         prop.clone(),
                     );
                     env.invalidate_path_children(&assigned_path);
-                    if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
-                        env.narrow_path(assigned_path.clone(), val_ty);
+                    let prop_narrow_ty = match op {
+                        AssignOp::Assign => val_ty,
+                        AssignOp::AddAssign => {
+                            let cur_p = self.resolve_path_type(&assigned_path, env);
+                            self.infer_add_type(cur_p, widened)
+                        }
+                        AssignOp::OtherAssign => {
+                            let cur_p = self.resolve_path_type(&assigned_path, env);
+                            if self.store.as_bigint_domain(cur_p).is_some()
+                                && self.store.as_bigint_domain(val_ty).is_some()
+                            {
+                                TypeStore::BIGINT
+                            } else {
+                                TypeStore::NUMBER
+                            }
+                        }
+                    };
+                    if !matches!(self.store.get(prop_narrow_ty), Ty::Unknown | Ty::Error) {
+                        env.narrow_path(assigned_path.clone(), prop_narrow_ty);
                         if self.options.trace_flow {
                             self.trace_event(
                                 Some(b),
@@ -534,7 +551,7 @@ impl<'a> InferCtx<'a> {
                                 crate::trace::FlowEventKind::Narrow {
                                     condition: format!("assign .{}", prop).into_boxed_str(),
                                 },
-                                val_ty,
+                                prop_narrow_ty,
                             );
                         }
                     } else {
@@ -628,9 +645,26 @@ impl<'a> InferCtx<'a> {
                             env.bump_this_rev();
                         }
                         if let Some(full_path) = obj_path.extend(prop.clone()) {
+                            let prop_narrow_ty = match op {
+                                AssignOp::Assign => val_ty,
+                                AssignOp::AddAssign => {
+                                    let cur_p = self.resolve_path_type(&full_path, env);
+                                    self.infer_add_type(cur_p, widened)
+                                }
+                                AssignOp::OtherAssign => {
+                                    let cur_p = self.resolve_path_type(&full_path, env);
+                                    if self.store.as_bigint_domain(cur_p).is_some()
+                                        && self.store.as_bigint_domain(val_ty).is_some()
+                                    {
+                                        TypeStore::BIGINT
+                                    } else {
+                                        TypeStore::NUMBER
+                                    }
+                                }
+                            };
                             env.invalidate_path_children(&full_path);
-                            if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
-                                env.narrow_path(full_path.clone(), val_ty);
+                            if !matches!(self.store.get(prop_narrow_ty), Ty::Unknown | Ty::Error) {
+                                env.narrow_path(full_path.clone(), prop_narrow_ty);
                                 if self.options.trace_flow {
                                     let suffix = full_path.prop_suffix();
                                     self.trace_event(
@@ -640,7 +674,7 @@ impl<'a> InferCtx<'a> {
                                             condition: format!("assign ({suffix})")
                                                 .into_boxed_str(),
                                         },
-                                        val_ty,
+                                        prop_narrow_ty,
                                     );
                                 }
                             } else {

@@ -206,8 +206,37 @@ impl<'a> InferCtx<'a> {
         })
     }
 
+    pub(super) fn collect_optional_bases(&self, expr_id: ExprId, out: &mut Vec<NarrowTarget>) {
+        if let Expr::Member {
+            object, optional, ..
+        } = &self.hir.exprs[expr_id.0 as usize]
+        {
+            if *optional && let Some(target) = self.extract_binding_or_member(*object) {
+                out.push(target);
+            }
+            self.collect_optional_bases(*object, out);
+        }
+    }
+
+    pub(super) fn narrow_optional_bases_non_nullish(&mut self, expr_id: ExprId, env: &mut FlowEnv) {
+        let mut bases = Vec::new();
+        self.collect_optional_bases(expr_id, &mut bases);
+        for base in bases.into_iter().rev() {
+            let cur = self.get_target_type(&base, env);
+            if !matches!(self.store.get(cur), Ty::Error) && self.store.is_nullable(cur) {
+                let next = self.store.remove_nullish(cur);
+                let base_path = match &base {
+                    NarrowTarget::Binding(b) => AccessPath::binding(*b),
+                    NarrowTarget::Path(p) => p.clone(),
+                };
+                env.invalidate_path_children(&base_path);
+                self.set_target_type(&base, next, env);
+            }
+        }
+    }
+
     pub(in crate::infer) fn record_ternary_flag_implication(
-        &self,
+        &mut self,
         target_b: BindingId,
         init_expr: ExprId,
         env: &mut FlowEnv,
@@ -220,13 +249,6 @@ impl<'a> InferCtx<'a> {
         else {
             return;
         };
-        let flag_info = self.extract_flag_predicate(test);
-        let Some((flag_b, is_pos, str_eq)) = flag_info else {
-            return;
-        };
-        if flag_b == target_b {
-            return;
-        }
         let cons_ty = self
             .expr_types
             .get(consequent.0 as usize)
@@ -237,6 +259,50 @@ impl<'a> InferCtx<'a> {
             .get(alternate.0 as usize)
             .copied()
             .unwrap_or(crate::ty::TypeStore::UNKNOWN);
+        let c_falsy = self.store.keep_truthy(cons_ty) == crate::ty::TypeStore::NEVER;
+        let a_falsy = self.store.keep_truthy(alt_ty) == crate::ty::TypeStore::NEVER;
+        if let Expr::Binary {
+            op: BinaryOp::Instanceof,
+            left,
+            right,
+        } = self.hir.exprs[test.0 as usize]
+            && let Expr::Ident { ref_id } = self.hir.exprs[left.0 as usize]
+            && let Some(lhs_b) = self.hir.references[ref_id.0 as usize].resolved
+            && lhs_b != target_b
+            && let Some(inst_ty) = self.resolve_ctor_instance(right)
+        {
+            if a_falsy && !c_falsy {
+                env.record_flag_implication(super::super::flow::FlagImplication {
+                    flag: target_b,
+                    flag_rev: env.get_rev(target_b),
+                    polarity: true,
+                    str_eq: None,
+                    target: lhs_b,
+                    target_rev: env.get_rev(lhs_b),
+                    narrowed_ty: inst_ty,
+                });
+                return;
+            }
+            if c_falsy && !a_falsy {
+                env.record_flag_implication(super::super::flow::FlagImplication {
+                    flag: target_b,
+                    flag_rev: env.get_rev(target_b),
+                    polarity: false,
+                    str_eq: None,
+                    target: lhs_b,
+                    target_rev: env.get_rev(lhs_b),
+                    narrowed_ty: inst_ty,
+                });
+                return;
+            }
+        }
+        let flag_info = self.extract_flag_predicate(test);
+        let Some((flag_b, is_pos, str_eq)) = flag_info else {
+            return;
+        };
+        if flag_b == target_b {
+            return;
+        }
         let c_null = self.store.is_nullable(cons_ty);
         let a_null = self.store.is_nullable(alt_ty);
         let f_rev = env.get_rev(flag_b);
