@@ -188,6 +188,7 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
                     ty: convert_stdlib_type(store, &p.ty, depth + 1),
                     optional: p.optional,
                     readonly: p.readonly,
+                    visibility: crate::ty::PropVisibility::Public,
                 })
                 .collect();
             store.object(converted)
@@ -297,6 +298,7 @@ pub(crate) fn materialize_stdlib_global(
                         ty: convert_stdlib_type(store, &p.ty, 1),
                         optional: p.optional,
                         readonly: p.readonly,
+                        visibility: crate::ty::PropVisibility::Public,
                     }
                 })
                 .collect();

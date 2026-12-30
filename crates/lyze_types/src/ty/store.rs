@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
-use super::{DynamicReason, FnSig, NominalId, ObjectTy, PropTy, Ty, TypeId};
+use super::{DynamicReason, FnSig, NominalId, ObjectTy, PropTy, PropVisibility, Ty, TypeId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeStore {
@@ -115,6 +115,35 @@ impl TypeStore {
         self.nominal_parents[id.0 as usize]
     }
 
+    pub fn set_nominal_parent(&mut self, id: NominalId, parent: Option<NominalId>) {
+        if let Some(p) = parent
+            && p == id
+        {
+            return;
+        }
+        self.nominal_parents[id.0 as usize] = parent;
+    }
+
+    pub fn find_prop_owner(&self, start: NominalId, prop: &str) -> Option<NominalId> {
+        let mut cur = Some(start);
+        let mut owner = None;
+        let mut steps = 0usize;
+        while let Some(id) = cur {
+            if let Some(inst) = self.nominal_instance_tys[id.0 as usize]
+                && let Ty::Object(obj) = self.get(inst)
+                && obj.properties.iter().any(|p| &*p.name == prop)
+            {
+                owner = Some(id);
+            }
+            cur = self.nominal_parents[id.0 as usize];
+            steps += 1;
+            if steps > self.nominal_parents.len() {
+                break;
+            }
+        }
+        owner
+    }
+
     pub fn set_nominal_instance_ty(&mut self, id: NominalId, ty: TypeId) {
         self.nominal_instance_tys[id.0 as usize] = Some(ty);
     }
@@ -176,9 +205,32 @@ impl TypeStore {
             properties,
             index_signature,
             nominal,
+            call_sig: None,
             ctor_sig,
             init_fields,
             open: false,
+        }))
+    }
+
+    pub fn object_with_call_and_ctor(
+        &mut self,
+        mut properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+        call_sig: Option<Box<FnSig>>,
+        ctor_sig: Option<Box<FnSig>>,
+        open: bool,
+    ) -> TypeId {
+        properties.sort_by(|a, b| a.name.cmp(&b.name));
+        properties.dedup_by(|a, b| a.name == b.name);
+        self.intern(Ty::Object(ObjectTy {
+            properties,
+            index_signature,
+            nominal,
+            call_sig,
+            ctor_sig,
+            init_fields: Vec::new(),
+            open,
         }))
     }
 
@@ -194,6 +246,7 @@ impl TypeStore {
             properties,
             index_signature,
             nominal,
+            call_sig: None,
             ctor_sig: None,
             init_fields: Vec::new(),
             open: true,
@@ -496,6 +549,7 @@ impl TypeStore {
                     ty: widened,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 });
                 obj.properties.sort_by(|a, b| a.name.cmp(&b.name));
             }
@@ -517,6 +571,7 @@ impl TypeStore {
                 ty,
                 optional,
                 readonly: false,
+                visibility: PropVisibility::Public,
             })
             .collect();
         self.object_full(properties, None, nominal)
@@ -534,6 +589,7 @@ impl TypeStore {
                 ty,
                 optional,
                 readonly: false,
+                visibility: PropVisibility::Public,
             })
             .collect();
         self.open_object(properties, None, nominal)

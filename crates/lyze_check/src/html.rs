@@ -266,7 +266,13 @@ fn process_embedded_script(
             diags,
         );
 
-        push_type_diagnostics(&inference.diagnostics, &unit_sm, base_offset, diags);
+        push_type_diagnostics(
+            &inference.diagnostics,
+            &unit_sm,
+            base_offset,
+            options.strict,
+            diags,
+        );
     }
 
     InferredUnit {

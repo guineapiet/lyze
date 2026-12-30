@@ -1,4 +1,5 @@
 mod call;
+mod class;
 mod exports;
 mod expr;
 mod flow;
@@ -34,6 +35,11 @@ pub enum TypeDiagCode {
     ImpossibleComparison,
     AlwaysThrows,
     MayThrow,
+    ConstReassign,
+    ReadonlyAssign,
+    SuperBeforeThis,
+    PrivateAccess,
+    JsDocPrivateAccess,
 }
 
 impl TypeDiagCode {
@@ -48,13 +54,20 @@ impl TypeDiagCode {
             Self::ImpossibleComparison => "impossible-comparison",
             Self::AlwaysThrows => "always-throws",
             Self::MayThrow => "may-throw",
+            Self::ConstReassign => "const-reassign",
+            Self::ReadonlyAssign => "readonly-assign",
+            Self::SuperBeforeThis => "super-before-this",
+            Self::PrivateAccess | Self::JsDocPrivateAccess => "private-access",
         }
     }
 
     pub const fn is_warning(self) -> bool {
         matches!(
             self,
-            Self::FloatingPromise | Self::ImpossibleComparison | Self::MayThrow
+            Self::FloatingPromise
+                | Self::ImpossibleComparison
+                | Self::MayThrow
+                | Self::JsDocPrivateAccess
         )
     }
 }
@@ -129,6 +142,12 @@ pub(super) struct InferCtx<'a> {
     pub(super) default_export_ty: Option<TypeId>,
     pub(super) typedefs: HashMap<Box<str>, TypeExpr>,
     pub(super) jsdoc_map: HashMap<BindingId, &'a JsDocInfo>,
+    pub(super) expr_jsdoc: HashMap<ExprId, &'a JsDocInfo>,
+    pub(super) current_class_nominal: Vec<crate::ty::NominalId>,
+    pub(super) super_parent_stack: Vec<Option<crate::ty::NominalId>>,
+    pub(super) super_ctor_stack: Vec<Option<TypeId>>,
+    pub(super) fn_prototypes: HashMap<BindingId, crate::ty::NominalId>,
+    pub(super) fn_ctor_bindings: HashSet<BindingId>,
     pub(super) unsupported_dts_count: u32,
     pub(super) next_symbol_id: u32,
     pub(super) loop_thresholds: Vec<f64>,
@@ -176,6 +195,11 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         .iter()
         .map(|(b, info)| (*b, info))
         .collect();
+    let expr_jsdoc: HashMap<ExprId, &JsDocInfo> = hir
+        .expr_jsdoc
+        .iter()
+        .map(|(e, info)| (*e, info))
+        .collect();
 
     let reassigned_bindings = collect_reassigned_bindings(hir);
     let loop_thresholds = collect_loop_thresholds(hir);
@@ -204,6 +228,12 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         default_export_ty: None,
         typedefs,
         jsdoc_map,
+        expr_jsdoc,
+        current_class_nominal: Vec::new(),
+        super_parent_stack: Vec::new(),
+        super_ctor_stack: Vec::new(),
+        fn_prototypes: HashMap::new(),
+        fn_ctor_bindings: HashSet::new(),
         unsupported_dts_count: 0,
         next_symbol_id: 1,
         loop_thresholds,

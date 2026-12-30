@@ -68,6 +68,7 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ExpressionStatement(expr_stmt) => {
                 let expr = self.visit_expr(&expr_stmt.expression);
+                self.attach_expr_jsdoc(expr, expr_stmt.span.start);
                 Stmt::Expr(expr)
             }
             Statement::ReturnStatement(ret) => {
@@ -187,22 +188,26 @@ impl<'src> Lowerer<'src> {
             }
             Statement::ForInStatement(for_in) => {
                 let prev = self.current_scope;
-                let (binding, right) = self.visit_for_left_and_right(&for_in.left, &for_in.right);
+                let (binding, is_decl, right) =
+                    self.visit_for_left_and_right(&for_in.left, &for_in.right);
                 let body = self.visit_stmt(&for_in.body);
                 self.pop_scope(prev);
                 Stmt::ForIn {
                     binding,
+                    is_decl,
                     right,
                     body,
                 }
             }
             Statement::ForOfStatement(for_of) => {
                 let prev = self.current_scope;
-                let (binding, right) = self.visit_for_left_and_right(&for_of.left, &for_of.right);
+                let (binding, is_decl, right) =
+                    self.visit_for_left_and_right(&for_of.left, &for_of.right);
                 let body = self.visit_stmt(&for_of.body);
                 self.pop_scope(prev);
                 Stmt::ForOf {
                     binding,
+                    is_decl,
                     right,
                     is_await: for_of.r#await,
                     body,
@@ -372,7 +377,7 @@ impl<'src> Lowerer<'src> {
         &mut self,
         left: &ForStatementLeft<'_>,
         right_expr: &Expression<'_>,
-    ) -> (Option<BindingId>, ExprId) {
+    ) -> (Option<BindingId>, bool, ExprId) {
         match left {
             ForStatementLeft::VariableDeclaration(decl) => {
                 if decl.kind != VariableDeclarationKind::Var {
@@ -386,7 +391,7 @@ impl<'src> Lowerer<'src> {
                     .first()
                     .and_then(|d| self.first_binding_in_pattern(&d.id));
                 self.visit_var_decl(decl, None);
-                (first, right)
+                (first, true, right)
             }
             _ => {
                 let binding = if let Some(target) = left.as_assignment_target() {
@@ -398,7 +403,7 @@ impl<'src> Lowerer<'src> {
                     None
                 };
                 let right = self.visit_expr(right_expr);
-                (binding, right)
+                (binding, false, right)
             }
         }
     }

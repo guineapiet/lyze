@@ -162,20 +162,26 @@ impl<'src> Lowerer<'src> {
                     self.visit_property_key(&prop.key);
                     let init = prop.value.as_ref().map(|val| self.visit_expr(val));
                     let field_name = property_key_static_name(&prop.key).unwrap_or_default();
+                    let jsdoc = extract_leading_jsdoc(self.source, self.comments, prop.span.start)
+                        .map(|p| p.info);
                     fields.push(ClassField {
                         name: field_name,
                         init,
                         is_static: prop.r#static,
+                        jsdoc,
                     });
                 }
                 ClassElement::AccessorProperty(acc) => {
                     self.visit_property_key(&acc.key);
                     let init = acc.value.as_ref().map(|val| self.visit_expr(val));
                     let field_name = property_key_static_name(&acc.key).unwrap_or_default();
+                    let jsdoc = extract_leading_jsdoc(self.source, self.comments, acc.span.start)
+                        .map(|p| p.info);
                     fields.push(ClassField {
                         name: field_name,
                         init,
                         is_static: acc.r#static,
+                        jsdoc,
                     });
                 }
                 _ => {}

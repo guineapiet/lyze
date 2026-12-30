@@ -1,10 +1,77 @@
-use lyze_hir::{AssignOp, AssignTarget, Expr, ExprId};
+use lyze_hir::{AssignOp, AssignTarget, BindingKind, Expr, ExprId};
 
-use crate::ty::{Ty, TypeId, TypeStore};
+use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
-use crate::infer::{FlowEnv, InferCtx, temporal};
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode, temporal};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn check_readonly_write(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        prop: &str,
+        obj_ty: TypeId,
+    ) {
+        let is_this = matches!(self.hir.exprs[object.0 as usize], Expr::This);
+        let (is_readonly, owner_nom) = match self.store.get(obj_ty).clone() {
+            Ty::Object(obj) => {
+                if let Some(nom) = obj.nominal {
+                    let mut cur = Some(nom);
+                    let mut found = (false, None);
+                    let mut steps = 0usize;
+                    while let Some(nid) = cur {
+                        if let Some(inst) = self.store.nominal_instance_ty(nid)
+                            && let Ty::Object(o) = self.store.get(inst)
+                            && let Some(p) = o.properties.iter().find(|p| &*p.name == prop)
+                        {
+                            found = (p.readonly, Some(nid));
+                            break;
+                        }
+                        cur = self.store.nominal_parent(nid);
+                        steps += 1;
+                        if steps > 32 {
+                            break;
+                        }
+                    }
+                    if !found.0 && found.1.is_none() {
+                        if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
+                            (p.readonly, Some(nom))
+                        } else {
+                            (false, None)
+                        }
+                    } else {
+                        found
+                    }
+                } else if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
+                    (p.readonly, None)
+                } else {
+                    (false, None)
+                }
+            }
+            _ => (false, None),
+        };
+        if !is_readonly {
+            return;
+        }
+        if is_this
+            && let Some(cur_nom) = self.current_class_nominal.last().copied()
+        {
+            if let Some(def_nom) = owner_nom {
+                if self.store.is_nominal_subtype(cur_nom, def_nom) {
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+        self.emit(
+            TypeDiagCode::ReadonlyAssign,
+            expr_id,
+            format!("Cannot assign to `{prop}` because it is a read-only property"),
+            None,
+        );
+    }
+
     pub(super) fn infer_assign(
         &mut self,
         expr_id: ExprId,
@@ -13,6 +80,31 @@ impl<'a> InferCtx<'a> {
         value: ExprId,
         env: &mut FlowEnv,
     ) -> TypeId {
+        if let AssignTarget::Member { object, ref prop } = target
+            && let Expr::Member {
+                object: fn_obj,
+                prop: ref proto_prop,
+                ..
+            } = self.hir.exprs[object.0 as usize].clone()
+            && proto_prop.as_ref() == "prototype"
+            && let Expr::Ident { ref_id } = self.hir.exprs[fn_obj.0 as usize]
+            && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+            && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
+        {
+            let nom = self.ensure_fn_prototype_nominal(fn_b);
+            let inst_ty = self
+                .store
+                .nominal_instance_ty(nom)
+                .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            self.this_stack.push(inst_ty);
+            let m_ty = self.infer_function(&func, env, None, None);
+            self.this_stack.pop();
+            self.record_expr(value, m_ty);
+            let updated = self.store.merge_object_prop(inst_ty, prop, m_ty);
+            self.store.set_nominal_instance_ty(nom, updated);
+            return m_ty;
+        }
+
         let is_on_handler = matches!(
             &target,
             AssignTarget::Member { prop, .. } if temporal::is_event_handler_prop(prop)
@@ -29,6 +121,16 @@ impl<'a> InferCtx<'a> {
         match target {
             AssignTarget::Binding { binding, .. } => {
                 if let Some(b) = binding {
+                    let bdata = &self.hir.bindings[b.0 as usize];
+                    if matches!(bdata.kind, BindingKind::Const | BindingKind::Import) {
+                        let name = bdata.name.clone();
+                        self.emit(
+                            TypeDiagCode::ConstReassign,
+                            expr_id,
+                            format!("Cannot reassign constant `{name}`"),
+                            None,
+                        );
+                    }
                     let result_ty = match op {
                         AssignOp::Assign => val_ty,
                         AssignOp::AddAssign => {
@@ -61,6 +163,21 @@ impl<'a> InferCtx<'a> {
                 }
                 val_ty
             }
+            AssignTarget::Pattern { bindings } => {
+                for b in bindings {
+                    let bdata = &self.hir.bindings[b.0 as usize];
+                    if matches!(bdata.kind, BindingKind::Const | BindingKind::Import) {
+                        let name = bdata.name.clone();
+                        self.emit(
+                            TypeDiagCode::ConstReassign,
+                            expr_id,
+                            format!("Cannot reassign constant `{name}`"),
+                            None,
+                        );
+                    }
+                }
+                val_ty
+            }
             AssignTarget::Member { object, prop } => {
                 if self.check_frozen_mutation(
                     expr_id,
@@ -69,6 +186,40 @@ impl<'a> InferCtx<'a> {
                     env,
                 ) {
                     return TypeStore::NEVER;
+                }
+                if let Expr::Member {
+                    object: fn_obj,
+                    prop: ref proto_prop,
+                    ..
+                } = self.hir.exprs[object.0 as usize].clone()
+                    && proto_prop.as_ref() == "prototype"
+                    && let Expr::Ident { ref_id } = self.hir.exprs[fn_obj.0 as usize]
+                    && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    let nom = self.ensure_fn_prototype_nominal(fn_b);
+                    let inst_ty = self
+                        .store
+                        .nominal_instance_ty(nom)
+                        .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+                    let updated = self.store.merge_object_prop(inst_ty, &prop, widened);
+                    self.store.set_nominal_instance_ty(nom, updated);
+                    return val_ty;
+                }
+                if prop.as_ref() == "prototype"
+                    && let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                    && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+                    && let Ty::Object(v_obj) = self.store.get(widened).clone()
+                {
+                    let nom = self.ensure_fn_prototype_nominal(fn_b);
+                    let mut inst_ty = self
+                        .store
+                        .nominal_instance_ty(nom)
+                        .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+                    for p in v_obj.properties {
+                        inst_ty = self.store.merge_object_prop(inst_ty, &p.name, p.ty);
+                    }
+                    self.store.set_nominal_instance_ty(nom, inst_ty);
+                    return val_ty;
                 }
                 if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                     && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
@@ -80,19 +231,44 @@ impl<'a> InferCtx<'a> {
                         self.bump_heap_rev(env, alloc);
                     }
                     let obj_ty = env.get_binding(b);
-                    if let Ty::Object(obj) = self.store.get(obj_ty) {
-                        let is_open_local = obj.open && obj.nominal.is_none();
-                        let merged = self.store.merge_object_prop(obj_ty, &prop, widened);
-                        if is_open_local {
-                            self.define_binding_both(env, b, merged);
-                            self.record_expr(object, merged);
-                        } else {
-                            self.assign_binding_both(env, b, merged);
+                    self.check_member_visibility(expr_id, obj_ty, &prop);
+                    self.check_readonly_write(expr_id, object, &prop, obj_ty);
+                    match self.store.get(obj_ty).clone() {
+                        Ty::Object(obj) => {
+                            let is_open_local = obj.open && obj.nominal.is_none();
+                            let merged = self.store.merge_object_prop(obj_ty, &prop, widened);
+                            if is_open_local {
+                                self.define_binding_both(env, b, merged);
+                                self.record_expr(object, merged);
+                            } else {
+                                self.assign_binding_both(env, b, merged);
+                            }
                         }
+                        Ty::Function(sig) => {
+                            let props = vec![PropTy {
+                                name: prop.clone(),
+                                ty: widened,
+                                optional: false,
+                                readonly: false,
+                                visibility: PropVisibility::Public,
+                            }];
+                            let open_obj_fn = self.store.object_with_call_and_ctor(
+                                props,
+                                None,
+                                None,
+                                Some(Box::new(sig.clone())),
+                                Some(Box::new(sig)),
+                                true,
+                            );
+                            self.define_binding_both(env, b, open_obj_fn);
+                        }
+                        _ => {}
                     }
                     env.member_narrowings.remove(&(b, prop));
                 } else {
-                    let _ = self.infer_expr(object, env, None);
+                    let obj_ty = self.infer_expr(object, env, None);
+                    self.check_member_visibility(expr_id, obj_ty, &prop);
+                    self.check_readonly_write(expr_id, object, &prop, obj_ty);
                 }
                 val_ty
             }

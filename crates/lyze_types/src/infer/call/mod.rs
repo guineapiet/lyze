@@ -21,6 +21,21 @@ impl<'a> InferCtx<'a> {
         optional: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
+        if matches!(self.hir.exprs[callee.0 as usize], Expr::Super) {
+            for &arg in args {
+                let _ = self.infer_expr(arg, env, None);
+            }
+            if env.super_initialized.is_some() {
+                env.super_initialized = Some(true);
+            }
+            let this_ty = self
+                .this_stack
+                .last()
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN);
+            self.record_expr(callee, this_ty);
+            return this_ty;
+        }
         let pre_member = if let Expr::Member {
             object: receiver,
             prop,
@@ -257,6 +272,19 @@ impl<'a> InferCtx<'a> {
                 is_entrypoint_call,
                 env,
             ),
+            Ty::Object(obj) if obj.call_sig.is_some() => {
+                let sig = *obj.call_sig.expect("checked is_some");
+                self.call_fn_sig(
+                    expr_id,
+                    callee,
+                    &sig,
+                    args,
+                    allow_fewer_args,
+                    is_deferred_call,
+                    is_entrypoint_call,
+                    env,
+                )
+            }
             Ty::Object(obj)
                 if obj.ctor_sig.is_some()
                     && obj

@@ -122,6 +122,7 @@ pub(crate) fn push_type_diagnostics(
     type_diags: &[TypeDiagnostic],
     source_map: &HirSourceMap,
     base_offset: u32,
+    strict: bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for diag in type_diags {
@@ -131,7 +132,9 @@ pub(crate) fn push_type_diagnostics(
             .copied()
             .unwrap_or_else(|| TextSpan::new(0, 0))
             .offset_by(base_offset);
-        let severity = if diag.code.is_warning() {
+        let severity = if diag.code == lyze_types::TypeDiagCode::JsDocPrivateAccess && strict {
+            Severity::Error
+        } else if diag.code.is_warning() {
             Severity::Warning
         } else {
             Severity::Error

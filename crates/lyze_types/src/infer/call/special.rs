@@ -28,6 +28,63 @@ impl<'a> InferCtx<'a> {
             recv_ty,
             prop,
         } = target;
+        if prop == "assign"
+            && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
+            && let Some(&arg0) = args.first()
+            && let Expr::Member {
+                object: fn_obj,
+                prop: proto_prop,
+                ..
+            } = self.hir.exprs[arg0.0 as usize].clone()
+            && proto_prop.as_ref() == "prototype"
+            && let Expr::Ident { ref_id: fn_ref } = self.hir.exprs[fn_obj.0 as usize]
+            && let Some(fn_b) = self.hir.references[fn_ref.0 as usize].resolved
+        {
+            let nom = self.ensure_fn_prototype_nominal(fn_b);
+            let mut inst_ty = self
+                .store
+                .nominal_instance_ty(nom)
+                .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            for &src in args.iter().skip(1) {
+                let src_ty = if let Expr::Object(props) = self.hir.exprs[src.0 as usize].clone() {
+                    let mut out_props = Vec::new();
+                    for p in props {
+                        if let lyze_hir::ObjectProp::Prop { key, value } = p {
+                            let val_ty = if let Expr::Function(func) =
+                                self.hir.exprs[value.0 as usize].clone()
+                            {
+                                self.this_stack.push(inst_ty);
+                                let ft = self.infer_function(&func, env, None, None);
+                                self.this_stack.pop();
+                                self.record_expr(value, ft)
+                            } else {
+                                self.infer_expr(value, env, None)
+                            };
+                            let widened = self.store.widen_union_literals(val_ty);
+                            out_props.push(crate::ty::PropTy {
+                                name: key,
+                                ty: widened,
+                                optional: false,
+                                readonly: false,
+                                visibility: crate::ty::PropVisibility::Public,
+                            });
+                        }
+                    }
+                    self.store.object(out_props)
+                } else {
+                    self.infer_expr(src, env, None)
+                };
+                if let Ty::Object(src_obj) = self.store.get(src_ty).clone() {
+                    for p in src_obj.properties {
+                        inst_ty = self.store.merge_object_prop(inst_ty, &p.name, p.ty);
+                    }
+                }
+            }
+            self.store.set_nominal_instance_ty(nom, inst_ty);
+            self.record_expr(arg0, inst_ty);
+            return Some(inst_ty);
+        }
         if matches!(prop, "push" | "unshift")
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && let Some(b) = self.hir.references[ref_id.0 as usize].resolved

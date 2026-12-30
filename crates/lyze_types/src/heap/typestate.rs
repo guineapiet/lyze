@@ -45,6 +45,7 @@ impl InstanceTypestate {
                     ty: v,
                     optional: false,
                     readonly: false,
+                    visibility: crate::ty::PropVisibility::Public,
                 });
             }
         }

@@ -115,6 +115,7 @@ impl<'src> Lowerer<'src> {
                 flags: re.regex.flags.to_string().into(),
             },
             Expression::ThisExpression(_) => Expr::This,
+            Expression::Super(_) => Expr::Super,
             Expression::Identifier(ident) => {
                 if ident.name.as_str() == "undefined"
                     && self.resolve_name("undefined", self.current_scope).is_none()

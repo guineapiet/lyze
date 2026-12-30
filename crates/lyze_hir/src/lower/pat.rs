@@ -216,6 +216,7 @@ impl<'src> Lowerer<'src> {
         if let Some(simple) = target.as_simple_assignment_target() {
             return self.visit_simple_assignment_target(simple, is_read, is_written);
         }
+        let mut bindings = Vec::new();
         match target {
             AssignmentTarget::ArrayAssignmentTarget(arr) => {
                 for elem in &arr.elements {
@@ -223,63 +224,103 @@ impl<'src> Lowerer<'src> {
                         ArrayAssignmentTargetElement::Elision(_) => {}
                         other => {
                             if let Some(target) = other.as_assignment_target_maybe_default() {
-                                self.visit_assignment_target_maybe_default(
-                                    target, is_read, is_written,
+                                self.collect_assignment_target_maybe_default(
+                                    target,
+                                    is_read,
+                                    is_written,
+                                    &mut bindings,
                                 );
                             }
                         }
                     }
                 }
                 if let Some(rest) = &arr.rest {
-                    self.visit_assignment_target(&rest.target, is_read, is_written);
+                    self.collect_assignment_target_bindings(
+                        &rest.target,
+                        is_read,
+                        is_written,
+                        &mut bindings,
+                    );
                 }
             }
             AssignmentTarget::ObjectAssignmentTarget(obj) => {
                 for prop in &obj.properties {
                     match prop {
                         AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
-                            self.record_ref(
+                            let (_, b) = self.record_ref(
                                 p.binding.name.as_str(),
                                 TextSpan::from(p.binding.span),
                                 is_read,
                                 is_written,
                                 false,
                             );
+                            if let Some(b) = b {
+                                bindings.push(b);
+                            }
                             if let Some(init) = &p.init {
                                 self.visit_expr(init);
                             }
                         }
                         AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
                             self.visit_property_key(&p.name);
-                            self.visit_assignment_target_maybe_default(
-                                &p.binding, is_read, is_written,
+                            self.collect_assignment_target_maybe_default(
+                                &p.binding,
+                                is_read,
+                                is_written,
+                                &mut bindings,
                             );
                         }
                     }
                 }
                 if let Some(rest) = &obj.rest {
-                    self.visit_assignment_target(&rest.target, is_read, is_written);
+                    self.collect_assignment_target_bindings(
+                        &rest.target,
+                        is_read,
+                        is_written,
+                        &mut bindings,
+                    );
                 }
             }
             _ => {}
         }
-        AssignTarget::Other
+        if bindings.is_empty() {
+            AssignTarget::Other
+        } else {
+            AssignTarget::Pattern { bindings }
+        }
     }
 
-    fn visit_assignment_target_maybe_default(
+    fn collect_assignment_target_bindings(
+        &mut self,
+        target: &AssignmentTarget<'_>,
+        is_read: bool,
+        is_written: bool,
+        out: &mut Vec<BindingId>,
+    ) {
+        match self.visit_assignment_target(target, is_read, is_written) {
+            AssignTarget::Binding {
+                binding: Some(b), ..
+            } => out.push(b),
+            AssignTarget::Pattern { bindings } => out.extend(bindings),
+            _ => {}
+        }
+    }
+
+    fn collect_assignment_target_maybe_default(
         &mut self,
         elem: &AssignmentTargetMaybeDefault<'_>,
         is_read: bool,
         is_written: bool,
+        out: &mut Vec<BindingId>,
     ) {
         match elem {
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
-                self.visit_assignment_target(&d.binding, is_read, is_written);
+                self.collect_assignment_target_bindings(&d.binding, is_read, is_written, out);
                 self.visit_expr(&d.init);
             }
             other => {
                 if let Some(target) = other.as_assignment_target() {
-                    self.visit_assignment_target(target, is_read, is_written);
+                    self.collect_assignment_target_bindings(target, is_read, is_written, out);
                 }
             }
         }

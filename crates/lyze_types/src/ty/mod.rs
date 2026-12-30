@@ -58,12 +58,21 @@ impl FnSig {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PropVisibility {
+    #[default]
+    Public,
+    JsDocPrivate,
+    HardPrivate,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PropTy {
     pub name: Box<str>,
     pub ty: TypeId,
     pub optional: bool,
     pub readonly: bool,
+    pub visibility: PropVisibility,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +80,7 @@ pub struct ObjectTy {
     pub properties: Vec<PropTy>,
     pub index_signature: Option<TypeId>,
     pub nominal: Option<NominalId>,
+    pub call_sig: Option<Box<FnSig>>,
     pub ctor_sig: Option<Box<FnSig>>,
     pub init_fields: Vec<(Box<str>, TypeId)>,
     pub open: bool,

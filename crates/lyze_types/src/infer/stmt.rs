@@ -84,11 +84,26 @@ impl<'a> InferCtx<'a> {
             } => self.infer_for(init, test, update, body, env),
             Stmt::ForIn {
                 binding,
+                is_decl,
                 right,
                 body,
             } => {
                 let _ = self.infer_expr(right, env, None);
                 if let Some(b) = binding {
+                    if !is_decl
+                        && matches!(
+                            self.hir.bindings[b.0 as usize].kind,
+                            lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Import
+                        )
+                    {
+                        let name = self.hir.bindings[b.0 as usize].name.clone();
+                        self.emit(
+                            TypeDiagCode::ConstReassign,
+                            right,
+                            format!("Cannot reassign constant `{name}`"),
+                            None,
+                        );
+                    }
                     self.define_binding_both(env, b, TypeStore::STRING);
                 }
                 self.loop_break_envs.push(Vec::new());
@@ -102,6 +117,7 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::ForOf {
                 binding,
+                is_decl,
                 right,
                 body,
                 ..
@@ -116,6 +132,20 @@ impl<'a> InferCtx<'a> {
                     _ => TypeStore::UNKNOWN,
                 };
                 if let Some(b) = binding {
+                    if !is_decl
+                        && matches!(
+                            self.hir.bindings[b.0 as usize].kind,
+                            lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Import
+                        )
+                    {
+                        let name = self.hir.bindings[b.0 as usize].name.clone();
+                        self.emit(
+                            TypeDiagCode::ConstReassign,
+                            right,
+                            format!("Cannot reassign constant `{name}`"),
+                            None,
+                        );
+                    }
                     self.define_binding_both(env, b, elem_ty);
                 }
                 self.loop_break_envs.push(Vec::new());
@@ -232,6 +262,25 @@ impl<'a> InferCtx<'a> {
             }
             Stmt::FunctionDecl(func) => {
                 let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
+                let harvested = self.harvest_fn_this_props(&func);
+                if let Some(b) = func.name
+                    && !harvested.is_empty()
+                {
+                    let nom = self.ensure_fn_prototype_nominal(b);
+                    let mut inst_ty = self
+                        .store
+                        .nominal_instance_ty(nom)
+                        .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+                    for prop in &harvested {
+                        inst_ty = self.store.merge_object_prop(
+                            inst_ty,
+                            prop,
+                            TypeStore::DYNAMIC_OPEN_PROP,
+                        );
+                    }
+                    self.store.set_nominal_instance_ty(nom, inst_ty);
+                    self.fn_ctor_bindings.insert(b);
+                }
                 let ty = self.infer_function(&func, env, None, jsdoc);
                 if let Some(b) = func.name {
                     self.define_binding_both(env, b, ty);
@@ -339,6 +388,11 @@ impl<'a> InferCtx<'a> {
                 expected_ty
             } else {
                 init_ty
+            };
+            let final_ty = if jsdoc.is_some_and(|j| j.enum_ty.is_some()) {
+                self.mark_object_readonly(final_ty)
+            } else {
+                final_ty
             };
 
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {

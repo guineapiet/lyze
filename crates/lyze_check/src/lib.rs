@@ -140,7 +140,13 @@ pub fn check_file_with_options(
                     imported_types,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
-                push_type_diagnostics(&inference.diagnostics, &source_map, 0, &mut diagnostics);
+                push_type_diagnostics(
+                    &inference.diagnostics,
+                    &source_map,
+                    0,
+                    options.strict,
+                    &mut diagnostics,
+                );
                 if options.verify_invariants {
                     verified_units.push(InferredUnit {
                         base_offset: 0,

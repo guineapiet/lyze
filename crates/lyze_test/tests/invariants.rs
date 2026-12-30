@@ -27,6 +27,7 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         ty: TypeStore::NUMBER,
         optional: false,
         readonly: false,
+        visibility: lyze_types::PropVisibility::Public,
     }]);
     let obj_ab = store.object(vec![
         PropTy {
@@ -34,12 +35,14 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
             ty: TypeStore::NUMBER,
             optional: false,
             readonly: false,
+            visibility: lyze_types::PropVisibility::Public,
         },
         PropTy {
             name: "b".into(),
             ty: TypeStore::STRING,
             optional: false,
             readonly: false,
+            visibility: lyze_types::PropVisibility::Public,
         },
     ]);
     let obj_tag_a = store.object(vec![PropTy {
@@ -47,12 +50,14 @@ fn build_diverse_store() -> (TypeStore, Vec<TypeId>) {
         ty: str_a,
         optional: false,
         readonly: false,
+        visibility: lyze_types::PropVisibility::Public,
     }]);
     let obj_tag_b = store.object(vec![PropTy {
         name: "kind".into(),
         ty: str_b,
         optional: false,
         readonly: false,
+        visibility: lyze_types::PropVisibility::Public,
     }]);
 
     let arr_num = store.array(TypeStore::NUMBER);

@@ -32,7 +32,7 @@ pub(crate) fn eval_type_expr(
         TypeExpr::Never => TypeStore::NEVER,
         TypeExpr::Unknown => TypeStore::UNKNOWN,
         TypeExpr::Any => TypeStore::ANY,
-        TypeExpr::ObjectKind => store.object_full(Vec::new(), None, None),
+        TypeExpr::ObjectKind => store.open_object(Vec::new(), None, None),
         TypeExpr::StringLit(s) => store.string_lit(s.clone()),
         TypeExpr::NumberLit(bits) => store.number_lit(*bits),
         TypeExpr::BoolLit(b) => store.bool_lit(*b),
@@ -370,6 +370,7 @@ fn eval_prop(
         ty,
         optional: prop.optional,
         readonly: prop.readonly,
+        visibility: crate::ty::PropVisibility::Public,
     }
 }
 

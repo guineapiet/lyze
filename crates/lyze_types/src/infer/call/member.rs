@@ -1,7 +1,7 @@
 use lyze_hir::{Expr, ExprId};
 
 use crate::builtins::lookup_member_on_type;
-use crate::ty::{Ty, TypeId, TypeStore};
+use crate::ty::{PropVisibility, Ty, TypeId, TypeStore};
 
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
@@ -22,7 +22,26 @@ impl<'a> InferCtx<'a> {
             return narrowed;
         }
 
-        let obj_ty = self.infer_expr(object, env, None);
+        let obj_ty = if matches!(self.hir.exprs[object.0 as usize], Expr::Super) {
+            if env.super_initialized == Some(false) {
+                self.emit(
+                    TypeDiagCode::SuperBeforeThis,
+                    object,
+                    "Must call `super()` in derived constructor before accessing `super`"
+                        .to_string(),
+                    Some("Call `super(...)` before referencing `super`".to_string()),
+                );
+            }
+            if let Some(Some(p_nom)) = self.super_parent_stack.last().copied()
+                && let Some(p_inst) = self.store.nominal_instance_ty(p_nom)
+            {
+                self.record_expr(object, p_inst)
+            } else {
+                self.record_expr(object, TypeStore::DYNAMIC_UNRESOLVED)
+            }
+        } else {
+            self.infer_expr(object, env, None)
+        };
         self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
     }
 
@@ -72,8 +91,85 @@ impl<'a> InferCtx<'a> {
         }
 
         let _ = env;
+        self.check_member_visibility(expr_id, obj_ty, prop);
         let ty = self.lookup_member_union(expr_id, obj_ty, prop, false);
         self.record_expr(expr_id, ty)
+    }
+
+    pub(in crate::infer) fn check_member_visibility(
+        &mut self,
+        expr_id: ExprId,
+        obj_ty: TypeId,
+        prop: &str,
+    ) {
+        let Ty::Object(obj) = self.store.get(obj_ty).clone() else {
+            return;
+        };
+        let Some(target_nom) = obj.nominal else {
+            return;
+        };
+        let mut cur = Some(target_nom);
+        let mut steps = 0usize;
+        while let Some(nom) = cur {
+            let prop_vis = self
+                .store
+                .nominal_instance_ty(nom)
+                .and_then(|inst| match self.store.get(inst) {
+                    Ty::Object(o) => o
+                        .properties
+                        .iter()
+                        .find(|p| &*p.name == prop)
+                        .map(|p| p.visibility),
+                    _ => None,
+                })
+                .or_else(|| {
+                    if nom == target_nom {
+                        obj.properties
+                            .iter()
+                            .find(|p| &*p.name == prop)
+                            .map(|p| p.visibility)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(vis) = prop_vis
+                && vis != PropVisibility::Public
+            {
+                let in_declaring_class = self.current_class_nominal.contains(&nom);
+                if !in_declaring_class {
+                    let owner_name = self.store.nominal_name(nom).to_string();
+                    match vis {
+                        PropVisibility::HardPrivate => {
+                            self.emit(
+                                TypeDiagCode::PrivateAccess,
+                                expr_id,
+                                format!(
+                                    "Property `{prop}` is not accessible outside class `{owner_name}`"
+                                ),
+                                None,
+                            );
+                        }
+                        PropVisibility::JsDocPrivate => {
+                            self.emit(
+                                TypeDiagCode::JsDocPrivateAccess,
+                                expr_id,
+                                format!(
+                                    "Property `{prop}` is private and only accessible within class `{owner_name}`"
+                                ),
+                                None,
+                            );
+                        }
+                        PropVisibility::Public => {}
+                    }
+                }
+                return;
+            }
+            cur = self.store.nominal_parent(nom);
+            steps += 1;
+            if steps > 32 {
+                break;
+            }
+        }
     }
 
     pub(in crate::infer) fn is_strict_nullish_deref(&self, ty: TypeId) -> bool {

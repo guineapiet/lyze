@@ -43,12 +43,15 @@ fn build_namespace_export(exports: &[(Box<str>, ExportedTy)]) -> ExportedTy {
             ty: ty.clone(),
             optional: false,
             readonly: true,
+            visibility: lyze_types::PropVisibility::Public,
         })
         .collect();
     ExportedTy::Object(ExportedObjectTy {
         properties,
         index_signature: None,
         nominal_name: None,
+        parent_nominal: None,
+        call_sig: None,
         ctor_sig: None,
         init_fields: Vec::new(),
         open: false,

@@ -21,6 +21,7 @@ pub(super) struct FlowEnv {
     pub(super) predicate_aliases: HashMap<BindingId, StoredPredicate>,
     pub(super) heap: HeapOverlay,
     pub(super) terminated: bool,
+    pub(super) super_initialized: Option<bool>,
 }
 
 impl FlowEnv {
@@ -32,6 +33,7 @@ impl FlowEnv {
             predicate_aliases: HashMap::new(),
             heap: HeapOverlay::new(binding_count),
             terminated: false,
+            super_initialized: None,
         }
     }
 
@@ -121,6 +123,12 @@ impl FlowEnv {
             }
         }
         let heap = self.heap.join(&other.heap, store);
+        let super_initialized = match (self.super_initialized, other.super_initialized) {
+            (Some(a), Some(b)) => Some(a && b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         FlowEnv {
             bindings,
             bind_rev,
@@ -128,6 +136,7 @@ impl FlowEnv {
             predicate_aliases,
             heap,
             terminated,
+            super_initialized,
         }
     }
 }
@@ -218,6 +227,7 @@ impl<'a> InferCtx<'a> {
             predicate_aliases,
             heap,
             terminated: false,
+            super_initialized: entry.super_initialized,
         }
     }
 }

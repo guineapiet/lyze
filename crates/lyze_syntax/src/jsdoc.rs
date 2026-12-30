@@ -84,6 +84,10 @@ pub struct JsDocInfo {
     pub returns: Option<TypeExpr>,
     pub throws: Vec<TypeExpr>,
     pub deprecated: Option<Box<str>>,
+    pub readonly: bool,
+    pub is_private: bool,
+    pub is_abstract: bool,
+    pub enum_ty: Option<TypeExpr>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -250,6 +254,22 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                         msg.into()
                     });
                 }
+                "readonly" => {
+                    info.readonly = true;
+                }
+                "private" => {
+                    info.is_private = true;
+                }
+                "abstract" => {
+                    info.is_abstract = true;
+                }
+                "enum" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.enum_ty = Some(parse_type_expr(type_str));
+                    } else {
+                        info.enum_ty = Some(TypeExpr::Unknown);
+                    }
+                }
                 _ => {}
             }
         } else if !seen_tag && !trimmed.is_empty() {
@@ -269,6 +289,10 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
         && info.returns.is_none()
         && info.throws.is_empty()
         && info.deprecated.is_none()
+        && !info.readonly
+        && !info.is_private
+        && !info.is_abstract
+        && info.enum_ty.is_none()
         && typedefs.is_empty()
     {
         return None;

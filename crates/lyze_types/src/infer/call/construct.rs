@@ -34,6 +34,13 @@ impl<'a> InferCtx<'a> {
                 ));
                 return inst;
             }
+            if let Some(b) = resolved
+                && let Some(&nom) = self.fn_prototypes.get(&b)
+                && let Some(inst) = self.store.nominal_instance_ty(nom)
+            {
+                let _ = self.infer_expr(callee, env, None);
+                return inst;
+            }
             if resolved.is_none()
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
@@ -117,26 +124,7 @@ impl<'a> InferCtx<'a> {
             .iter()
             .map(|&a| self.expr_types[a.0 as usize])
             .collect();
-        let ret = match self.store.get(callee_ty).clone() {
-            Ty::Function(sig) => self.instantiate_sig_ret(&sig, &arg_tys),
-            Ty::Object(obj) if obj.ctor_sig.is_some() => match obj.ctor_sig.as_deref() {
-                Some(sig) => self.instantiate_sig_ret(sig, &arg_tys),
-                None => TypeStore::UNKNOWN,
-            },
-            Ty::Unknown => TypeStore::UNKNOWN,
-            _ => {
-                self.emit(
-                    TypeDiagCode::NotCallable,
-                    expr_id,
-                    format!(
-                        "Type `{}` is not constructable",
-                        self.store.display(callee_ty)
-                    ),
-                    None,
-                );
-                TypeStore::ERROR
-            }
-        };
+        let ret = self.construct_from_ty(expr_id, callee_ty, &arg_tys);
         if let Ty::Object(obj) = self.store.get(ret)
             && !obj.init_fields.is_empty()
         {
@@ -151,6 +139,42 @@ impl<'a> InferCtx<'a> {
             ));
         }
         ret
+    }
+
+    fn construct_from_ty(
+        &mut self,
+        expr_id: ExprId,
+        callee_ty: TypeId,
+        arg_tys: &[TypeId],
+    ) -> TypeId {
+        match self.store.get(callee_ty).clone() {
+            Ty::Union(members) => {
+                let results: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| self.construct_from_ty(expr_id, m, arg_tys))
+                    .collect();
+                self.store.union(results)
+            }
+            Ty::Function(sig) => self.instantiate_sig_ret(&sig, arg_tys),
+            Ty::Object(obj) if obj.ctor_sig.is_some() => match obj.ctor_sig.as_deref() {
+                Some(sig) => self.instantiate_sig_ret(sig, arg_tys),
+                None => TypeStore::UNKNOWN,
+            },
+            Ty::Unknown => TypeStore::UNKNOWN,
+            _ if self.store.is_gradual(callee_ty) => callee_ty,
+            _ => {
+                self.emit(
+                    TypeDiagCode::NotCallable,
+                    expr_id,
+                    format!(
+                        "Type `{}` is not constructable",
+                        self.store.display(callee_ty)
+                    ),
+                    None,
+                );
+                TypeStore::ERROR
+            }
+        }
     }
 
     pub(in crate::infer) fn record_range_check(

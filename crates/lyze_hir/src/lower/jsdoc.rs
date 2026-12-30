@@ -13,8 +13,22 @@ impl<'src> Lowerer<'src> {
                 || !info.params.is_empty()
                 || info.returns.is_some()
                 || info.deprecated.is_some()
+                || info.readonly
+                || info.is_private
+                || info.is_abstract
+                || info.enum_ty.is_some()
             {
                 self.hir.binding_jsdoc.push((binding, info));
+            }
+        }
+    }
+
+    pub(super) fn attach_expr_jsdoc(&mut self, expr: crate::hir::ExprId, target_start: u32) {
+        if let Some(parsed) = extract_leading_jsdoc(self.source, self.comments, target_start) {
+            let info = parsed.info;
+            if info.type_ann.is_some() || info.readonly || info.is_private || info.enum_ty.is_some()
+            {
+                self.hir.expr_jsdoc.push((expr, info));
             }
         }
     }
@@ -22,6 +36,9 @@ impl<'src> Lowerer<'src> {
     pub(super) fn mark_all_jsdoc_type_refs_read(&mut self) {
         let mut names = Vec::new();
         for (_, info) in &self.hir.binding_jsdoc {
+            collect_jsdoc_type_names(info, &mut names);
+        }
+        for (_, info) in &self.hir.expr_jsdoc {
             collect_jsdoc_type_names(info, &mut names);
         }
         for td in &self.hir.typedefs {

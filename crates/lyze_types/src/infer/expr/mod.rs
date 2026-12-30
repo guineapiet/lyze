@@ -7,7 +7,7 @@ use lyze_hir::{ArrayItem, Expr, ExprId, ObjectProp};
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain};
 use crate::summary::eval_inline_template_throw;
-use crate::ty::{PropTy, Ty, TypeId, TypeStore};
+use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
@@ -86,11 +86,30 @@ impl<'a> InferCtx<'a> {
                     TypeStore::UNKNOWN
                 }
             }
-            Expr::This => self
-                .this_stack
-                .last()
-                .copied()
-                .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED),
+            Expr::This => {
+                if env.super_initialized == Some(false) {
+                    self.emit(
+                        TypeDiagCode::SuperBeforeThis,
+                        expr_id,
+                        "Must call `super()` in derived constructor before accessing `this`"
+                            .to_string(),
+                        Some("Call `super(...)` before referencing `this`".to_string()),
+                    );
+                }
+                self.this_stack
+                    .last()
+                    .copied()
+                    .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
+            }
+            Expr::Super => {
+                if let Some(Some(p_nom)) = self.super_parent_stack.last().copied()
+                    && let Some(p_inst) = self.store.nominal_instance_ty(p_nom)
+                {
+                    p_inst
+                } else {
+                    TypeStore::DYNAMIC_UNRESOLVED
+                }
+            }
             Expr::Array(items) => {
                 let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
                 let count = items.len();
@@ -241,6 +260,19 @@ impl<'a> InferCtx<'a> {
             Expr::Update { target, is_inc } => {
                 let delta = if is_inc { 1.0 } else { -1.0 };
                 if let Some(b) = target {
+                    let bdata = &self.hir.bindings[b.0 as usize];
+                    if matches!(
+                        bdata.kind,
+                        lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Import
+                    ) {
+                        let name = bdata.name.clone();
+                        self.emit(
+                            TypeDiagCode::ConstReassign,
+                            expr_id,
+                            format!("Cannot reassign constant `{name}`"),
+                            None,
+                        );
+                    }
                     let cur = env.get_binding(b);
                     let next = if let Some(nd) = self.store.as_num_domain(cur) {
                         self.store
@@ -347,16 +379,30 @@ impl<'a> InferCtx<'a> {
         }
 
         if !deferred_methods.is_empty() {
-            let props_vec = map
+            let mut seed_props: Vec<PropTy> = map
                 .iter()
                 .map(|(name, &ty)| PropTy {
                     name: name.clone(),
                     ty,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 })
                 .collect();
-            let partial_obj = self.store.object_full(props_vec, index_sig, None);
+            for (key, value) in &deferred_methods {
+                if let Expr::Function(func) = &self.hir.exprs[value.0 as usize] {
+                    let sig = self.make_placeholder_fn_sig(func, None);
+                    let stub_ty = self.store.intern(Ty::Function(sig));
+                    seed_props.push(PropTy {
+                        name: key.clone(),
+                        ty: stub_ty,
+                        optional: false,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    });
+                }
+            }
+            let partial_obj = self.store.object_full(seed_props, index_sig, None);
             for (key, value) in deferred_methods {
                 self.this_stack.push(partial_obj);
                 let t = self.infer_expr(value, env, None);
@@ -372,6 +418,7 @@ impl<'a> InferCtx<'a> {
                 ty,
                 optional: false,
                 readonly: false,
+                visibility: PropVisibility::Public,
             })
             .collect();
         self.store.object_full(props_vec, index_sig, None)

@@ -173,6 +173,9 @@ pub enum AssignTarget {
         object: ExprId,
         index: ExprId,
     },
+    Pattern {
+        bindings: Vec<BindingId>,
+    },
     Other,
 }
 
@@ -214,6 +217,7 @@ pub struct ClassField {
     pub name: Box<str>,
     pub init: Option<ExprId>,
     pub is_static: bool,
+    pub jsdoc: Option<JsDocInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -277,6 +281,7 @@ pub enum Expr {
         ref_id: RefId,
     },
     This,
+    Super,
     Array(Vec<ArrayItem>),
     Object(Vec<ObjectProp>),
     Member {
@@ -366,11 +371,13 @@ pub enum Stmt {
     },
     ForIn {
         binding: Option<BindingId>,
+        is_decl: bool,
         right: ExprId,
         body: StmtId,
     },
     ForOf {
         binding: Option<BindingId>,
+        is_decl: bool,
         right: ExprId,
         is_await: bool,
         body: StmtId,
@@ -419,6 +426,7 @@ pub struct HirUnit {
     pub stmts: Vec<Stmt>,
     pub root_stmts: Vec<StmtId>,
     pub binding_jsdoc: Vec<(BindingId, JsDocInfo)>,
+    pub expr_jsdoc: Vec<(ExprId, JsDocInfo)>,
     pub typedefs: Vec<TypeDefDecl>,
     pub dts_exports: Vec<DtsExport>,
     pub unreachable_count: u32,

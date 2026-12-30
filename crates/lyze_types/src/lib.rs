@@ -29,7 +29,8 @@ pub use crate::summary::{
 };
 pub use crate::ty::{
     DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy,
-    FnSig, NominalId, ObjectTy, ParamTy, PropTy, Ty, TypeId, TypeStore, export_ty, import_ty,
+    FnSig, NominalId, ObjectTy, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore, export_ty,
+    import_ty,
 };
 pub use crate::type_expr::infer_dts_exports;
 
@@ -226,12 +227,14 @@ mod tests {
                     ty: TypeStore::NUMBER,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 },
                 PropTy {
                     name: "kind".into(),
                     ty: k,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 },
             ])
         };
@@ -361,12 +364,14 @@ mod tests {
                     ty: TypeStore::NUMBER,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 },
                 PropTy {
                     name: "name".into(),
                     ty: TypeStore::STRING,
                     optional: false,
                     readonly: false,
+                    visibility: PropVisibility::Public,
                 },
             ],
             None,
@@ -1754,12 +1759,22 @@ mod tests {
             InferOptions::default(),
         );
         assert!(
-            res_obj
+            res_obj.diagnostics.is_empty(),
+            "expected @type {{object}} to be open without PropertyNotFound, got {:?}",
+            res_obj.diagnostics
+        );
+
+        let (_, res_closed) = infer_js(
+            "/** @type {{ a: number }} */ const closed = { a: 1 };\nclosed.missing;\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_closed
                 .diagnostics
                 .iter()
                 .any(|d| d.code == TypeDiagCode::PropertyNotFound),
-            "expected PropertyNotFound for @type {{object}} obj.missing, got {:?}",
-            res_obj.diagnostics
+            "expected PropertyNotFound for closed @type {{{{ a: number }}}}, got {:?}",
+            res_closed.diagnostics
         );
     }
 }

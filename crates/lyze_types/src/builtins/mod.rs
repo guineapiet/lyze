@@ -53,6 +53,7 @@ pub(super) fn prop(name: &str, ty: TypeId) -> PropTy {
         ty,
         optional: false,
         readonly: false,
+        visibility: crate::ty::PropVisibility::Public,
     }
 }
 
@@ -62,6 +63,7 @@ pub(super) fn opt_prop(name: &str, ty: TypeId) -> PropTy {
         ty,
         optional: true,
         readonly: false,
+        visibility: crate::ty::PropVisibility::Public,
     }
 }
 
@@ -606,6 +608,13 @@ pub(crate) fn lookup_member_on_type(
             if let Some(idx_ty) = obj.index_signature {
                 return Some(idx_ty);
             }
+            if let Some(nom) = obj.nominal
+                && let Some(canon_ty) = store.nominal_instance_ty(nom)
+                && let Ty::Object(canon_obj) = store.get(canon_ty)
+                && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
+            {
+                return Some(p.ty);
+            }
             if let Some(mut parent) = store_parent(store, obj.nominal) {
                 let mut steps = 0usize;
                 while let Some(pid) = parent {
@@ -633,6 +642,7 @@ pub(crate) fn lookup_member_on_type(
         Ty::Function(_) | Ty::Overloaded(_) => match prop_name {
             "length" => Some(store.refined_number(NumDomain::non_negative_int())),
             "name" => Some(TypeStore::STRING),
+            "prototype" => Some(store.open_object(Vec::new(), None, None)),
             "call" | "apply" | "bind" => Some(fn_rest(
                 store,
                 vec![opt_param("thisArg", TypeStore::UNKNOWN)],
