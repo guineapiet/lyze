@@ -297,11 +297,11 @@ impl<'a> InferCtx<'a> {
                 self.apply_reentrancy_widening_on_call(callee, args, None, env);
                 for sig in &sigs {
                     if self.sig_matches_args(sig, &arg_tys) {
-                        return sig.ret;
+                        return self.instantiate_sig_ret(sig, &arg_tys);
                     }
                 }
                 if let Some(last) = sigs.last() {
-                    last.ret
+                    self.instantiate_sig_ret(last, &arg_tys)
                 } else {
                     TypeStore::UNKNOWN
                 }
@@ -330,7 +330,7 @@ impl<'a> InferCtx<'a> {
                         format!("Type `{}` is not callable", self.store.display(callee_ty)),
                         None,
                     );
-                    return TypeStore::UNKNOWN;
+                    return TypeStore::ERROR;
                 }
                 let fn_sigs: Vec<FnSig> = active
                     .iter()
@@ -369,14 +369,16 @@ impl<'a> InferCtx<'a> {
                                     allow_fewer_args,
                                 );
                             }
-                            return_types.push(sig.ret);
+                            return_types.push(self.instantiate_sig_ret(&sig, &arg_tys));
                         }
                         Ty::Overloaded(sigs) => {
                             let matched = sigs
                                 .iter()
                                 .find(|sig| self.sig_matches_args(sig, &arg_tys))
                                 .or_else(|| sigs.last());
-                            return_types.push(matched.map_or(TypeStore::UNKNOWN, |s| s.ret));
+                            let ret = matched
+                                .map_or(TypeStore::UNKNOWN, |s| self.instantiate_sig_ret(s, &arg_tys));
+                            return_types.push(ret);
                         }
                         Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown => {
                             return_types.push(m);
@@ -396,7 +398,7 @@ impl<'a> InferCtx<'a> {
                     format!("Type `{}` is not callable", self.store.display(callee_ty)),
                     None,
                 );
-                TypeStore::UNKNOWN
+                TypeStore::ERROR
             }
         }
     }
@@ -469,6 +471,6 @@ impl<'a> InferCtx<'a> {
         {
             return ret;
         }
-        sig.ret
+        self.instantiate_sig_ret(sig, &arg_tys)
     }
 }

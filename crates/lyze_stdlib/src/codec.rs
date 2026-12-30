@@ -167,6 +167,10 @@ impl Writer {
                 self.write_u8(25);
                 self.write_type(inner);
             }
+            StdlibType::TypeParam(idx) => {
+                self.write_u8(26);
+                self.write_u8(*idx);
+            }
         }
     }
 
@@ -342,6 +346,7 @@ impl<'a> Reader<'a> {
                 })
             })?),
             25 => StdlibType::IndexRecord(Box::new(self.read_type()?)),
+            26 => StdlibType::TypeParam(self.read_u8()?),
             _ => return None,
         };
         Some(ty)

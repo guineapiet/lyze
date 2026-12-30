@@ -40,6 +40,7 @@ pub enum StdlibType {
     Overloaded(Vec<StdlibFnSig>),
     Object(Vec<StdlibProp>),
     IndexRecord(Box<StdlibType>),
+    TypeParam(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

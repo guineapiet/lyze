@@ -55,16 +55,23 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 }
+                let arg_tys: Vec<TypeId> = args
+                    .iter()
+                    .map(|&a| self.expr_types[a.0 as usize])
+                    .collect();
                 if let Some(&gty) = self.globals.get(&name) {
-                    let throws = match self.store.get(gty) {
-                        Ty::Function(sig) => Some(sig.throws.clone()),
-                        Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.throws.clone()),
+                    let ctor_sig = match self.store.get(gty) {
+                        Ty::Function(sig) => Some(sig.clone()),
+                        Ty::Object(obj) => obj.ctor_sig.as_deref().cloned(),
                         _ => None,
                     };
-                    if let Some(throws) = throws
-                        && !throws.is_empty()
-                    {
-                        self.record_declared_sync_throws(expr_id, &throws);
+                    if let Some(sig) = ctor_sig {
+                        if !sig.throws.is_empty() {
+                            self.record_declared_sync_throws(expr_id, &sig.throws);
+                        }
+                        if self.store.contains_type_param(sig.ret) {
+                            return self.instantiate_sig_ret(&sig, &arg_tys);
+                        }
                     }
                 }
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
@@ -79,19 +86,26 @@ impl<'a> InferCtx<'a> {
                     self.options.env,
                 )
             {
-                let throws = match self.store.get(gty) {
-                    Ty::Function(sig) => Some(sig.throws.clone()),
-                    Ty::Object(obj) => obj.ctor_sig.as_ref().map(|sig| sig.throws.clone()),
+                let arg_tys: Vec<TypeId> = args
+                    .iter()
+                    .map(|&a| self.expr_types[a.0 as usize])
+                    .collect();
+                let ctor_sig = match self.store.get(gty) {
+                    Ty::Function(sig) => Some(sig.clone()),
+                    Ty::Object(obj) => obj.ctor_sig.as_deref().cloned(),
                     _ => None,
                 };
-                if let Some(throws) = throws
-                    && !throws.is_empty()
-                {
-                    self.record_declared_sync_throws(expr_id, &throws);
-                }
                 self.globals.insert(name.clone(), gty);
                 self.builtins.ctor_instances.insert(name, inst);
                 self.record_expr(callee, gty);
+                if let Some(sig) = ctor_sig {
+                    if !sig.throws.is_empty() {
+                        self.record_declared_sync_throws(expr_id, &sig.throws);
+                    }
+                    if self.store.contains_type_param(sig.ret) {
+                        return self.instantiate_sig_ret(&sig, &arg_tys);
+                    }
+                }
                 return inst;
             }
         }
@@ -99,12 +113,16 @@ impl<'a> InferCtx<'a> {
         if self.store.is_gradual(callee_ty) {
             return callee_ty;
         }
+        let arg_tys: Vec<TypeId> = args
+            .iter()
+            .map(|&a| self.expr_types[a.0 as usize])
+            .collect();
         let ret = match self.store.get(callee_ty).clone() {
-            Ty::Function(sig) => sig.ret,
-            Ty::Object(obj) if obj.ctor_sig.is_some() => obj
-                .ctor_sig
-                .as_ref()
-                .map_or(TypeStore::UNKNOWN, |sig| sig.ret),
+            Ty::Function(sig) => self.instantiate_sig_ret(&sig, &arg_tys),
+            Ty::Object(obj) if obj.ctor_sig.is_some() => match obj.ctor_sig.as_deref() {
+                Some(sig) => self.instantiate_sig_ret(sig, &arg_tys),
+                None => TypeStore::UNKNOWN,
+            },
             Ty::Unknown => TypeStore::UNKNOWN,
             _ => {
                 self.emit(
@@ -116,7 +134,7 @@ impl<'a> InferCtx<'a> {
                     ),
                     None,
                 );
-                TypeStore::UNKNOWN
+                TypeStore::ERROR
             }
         };
         if let Ty::Object(obj) = self.store.get(ret)

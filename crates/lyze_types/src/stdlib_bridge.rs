@@ -31,7 +31,7 @@ fn ensure_stdlib_nominal_inner(
     }
 
     if depth >= MAX_NOMINAL_DEPTH || !visited.insert(iface_name.into()) {
-        return TypeStore::UNKNOWN;
+        return TypeStore::DYNAMIC_UNRESOLVED;
     }
 
     let reg = StdlibRegistry::global();
@@ -109,7 +109,7 @@ fn convert_fn_sig(store: &mut TypeStore, sig: &StdlibFnSig, depth: u8) -> FnSig 
 
 pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth: u8) -> TypeId {
     if depth > MAX_TYPE_DEPTH {
-        return TypeStore::UNKNOWN;
+        return TypeStore::DYNAMIC_UNRESOLVED;
     }
     let reg = StdlibRegistry::global();
     match ty {
@@ -219,8 +219,9 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
             if let Some(alias) = reg.lookup_alias(name) {
                 return convert_stdlib_type(store, &alias.ty, depth + 1);
             }
-            TypeStore::UNKNOWN
+            TypeStore::DYNAMIC_UNRESOLVED
         }
+        StdlibType::TypeParam(idx) => store.intern(Ty::TypeParam(*idx)),
     }
 }
 

@@ -51,6 +51,7 @@ fn build_namespace_export(exports: &[(Box<str>, ExportedTy)]) -> ExportedTy {
         nominal_name: None,
         ctor_sig: None,
         init_fields: Vec::new(),
+        open: false,
     })
 }
 

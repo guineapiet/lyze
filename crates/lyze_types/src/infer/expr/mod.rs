@@ -90,7 +90,7 @@ impl<'a> InferCtx<'a> {
                 .this_stack
                 .last()
                 .copied()
-                .unwrap_or(TypeStore::UNKNOWN),
+                .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED),
             Expr::Array(items) => {
                 let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
                 let count = items.len();
@@ -290,12 +290,15 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Class(class) => self.infer_class(&class, env),
             Expr::JsxElement => TypeStore::UNKNOWN,
-            Expr::Other => TypeStore::UNKNOWN,
+            Expr::Other => TypeStore::DYNAMIC_UNRESOLVED,
         };
         self.record_expr(expr_id, ty)
     }
 
     fn infer_object_literal(&mut self, props: Vec<ObjectProp>, env: &mut FlowEnv) -> TypeId {
+        if props.is_empty() {
+            return self.store.open_object(Vec::new(), None, None);
+        }
         let mut map: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
         let mut index_sig: Option<TypeId> = None;
         let mut deferred_methods: Vec<(Box<str>, ExprId)> = Vec::new();

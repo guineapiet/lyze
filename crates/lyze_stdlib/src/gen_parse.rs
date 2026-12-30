@@ -9,9 +9,9 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 use crate::gen_types::{
-    StringPool, extract_leading_jsdoc, fnv1a_bundle_hash, lower_formal_params, lower_function_sig,
-    lower_method_sig, lower_ts_type, lower_ts_type_with_ctx, merge_fn_type, merge_member,
-    property_key_name, ts_type_name_str,
+    StringPool, extend_type_params, extract_leading_jsdoc, fnv1a_bundle_hash, lower_formal_params,
+    lower_function_sig, lower_method_sig, lower_ts_type, lower_ts_type_with_ctx, merge_fn_type,
+    merge_member, property_key_name, ts_type_name_str,
 };
 use crate::model::{
     DefLoc, StdlibAlias, StdlibFnSig, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember,
@@ -268,7 +268,8 @@ impl Builder {
             }
             Statement::TSTypeAliasDeclaration(decl) if !is_overlay => {
                 let name = self.pool.intern(decl.id.name.as_str());
-                let ty = lower_ts_type(&mut self.pool, &decl.type_annotation);
+                let tps = extend_type_params(&[], decl.type_parameters.as_deref());
+                let ty = lower_ts_type(&mut self.pool, &decl.type_annotation, &tps);
                 let doc =
                     extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
                 let def = DefLoc {
@@ -318,6 +319,7 @@ impl Builder {
                     &mut self.pool,
                     &ann.type_annotation,
                     Some((source, def.file_idx)),
+                    &[],
                 )
             })
             .unwrap_or(StdlibType::Any);
@@ -415,6 +417,7 @@ impl Builder {
             extends.push(self.pool.intern(&parent_name));
         }
 
+        let iface_tps = extend_type_params(&[], decl.type_parameters.as_deref());
         let mut members = Vec::new();
         let mut call_sigs = Vec::new();
         let mut ctor_sigs = Vec::new();
@@ -428,7 +431,9 @@ impl Builder {
                         let m_ty = prop
                             .type_annotation
                             .as_ref()
-                            .map(|ann| lower_ts_type(&mut self.pool, &ann.type_annotation))
+                            .map(|ann| {
+                                lower_ts_type(&mut self.pool, &ann.type_annotation, &iface_tps)
+                            })
                             .unwrap_or(StdlibType::Any);
                         let m_doc = extract_leading_jsdoc(source, prop.span.start)
                             .map(|d| self.pool.intern(&d));
@@ -450,7 +455,7 @@ impl Builder {
                 TSSignature::TSMethodSignature(method) => {
                     if let Some(m_str) = property_key_name(&method.key) {
                         let m_name = self.pool.intern(&m_str);
-                        let fn_sig = lower_method_sig(&mut self.pool, method);
+                        let fn_sig = lower_method_sig(&mut self.pool, method, &iface_tps);
                         let m_doc = extract_leading_jsdoc(source, method.span.start)
                             .map(|d| self.pool.intern(&d));
                         let m_def = DefLoc {
@@ -469,11 +474,12 @@ impl Builder {
                     }
                 }
                 TSSignature::TSCallSignatureDeclaration(call) => {
-                    let params = lower_formal_params(&mut self.pool, &call.params);
+                    let tps = extend_type_params(&iface_tps, call.type_parameters.as_deref());
+                    let params = lower_formal_params(&mut self.pool, &call.params, &tps);
                     let ret = call
                         .return_type
                         .as_ref()
-                        .map(|r| lower_ts_type(&mut self.pool, &r.type_annotation))
+                        .map(|r| lower_ts_type(&mut self.pool, &r.type_annotation, &tps))
                         .unwrap_or(StdlibType::Any);
                     call_sigs.push(StdlibFnSig {
                         params,
@@ -481,11 +487,12 @@ impl Builder {
                     });
                 }
                 TSSignature::TSConstructSignatureDeclaration(ctor) => {
-                    let params = lower_formal_params(&mut self.pool, &ctor.params);
+                    let tps = extend_type_params(&iface_tps, ctor.type_parameters.as_deref());
+                    let params = lower_formal_params(&mut self.pool, &ctor.params, &tps);
                     let ret = ctor
                         .return_type
                         .as_ref()
-                        .map(|r| lower_ts_type(&mut self.pool, &r.type_annotation))
+                        .map(|r| lower_ts_type(&mut self.pool, &r.type_annotation, &tps))
                         .unwrap_or(StdlibType::Any);
                     ctor_sigs.push(StdlibFnSig {
                         params,
@@ -496,6 +503,7 @@ impl Builder {
                     index_sig = Some(lower_ts_type(
                         &mut self.pool,
                         &idx.type_annotation.type_annotation,
+                        &iface_tps,
                     ));
                 }
             }
@@ -579,6 +587,7 @@ impl Builder {
                                         &mut self.pool,
                                         &a.type_annotation,
                                         Some((source, file_idx)),
+                                        &[],
                                     )
                                 })
                                 .unwrap_or(StdlibType::Any);

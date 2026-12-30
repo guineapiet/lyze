@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use lyze_hir::{Expr, ExprId, Pattern, Stmt, StmtId, UnaryOp};
 
@@ -343,9 +343,6 @@ impl<'a> InferCtx<'a> {
 
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
                 match &self.hir.exprs[init_expr.0 as usize] {
-                    Expr::Object(props) if props.is_empty() => {
-                        self.empty_obj_bindings.insert(*b, BTreeMap::new());
-                    }
                     Expr::Array(items) if items.is_empty() => {
                         self.empty_arr_bindings.insert(*b, Vec::new());
                     }

@@ -36,6 +36,8 @@ impl TypeStore {
     pub const DYNAMIC_PARAM: TypeId = TypeId(12);
     pub const DYNAMIC_DTS: TypeId = TypeId(13);
     pub const DYNAMIC_EXTERNAL_URL: TypeId = TypeId(14);
+    pub const DYNAMIC_OPEN_PROP: TypeId = TypeId(15);
+    pub const DYNAMIC_UNRESOLVED: TypeId = TypeId(16);
 
     pub fn new() -> Self {
         let mut store = Self {
@@ -62,6 +64,8 @@ impl TypeStore {
             Ty::Dynamic(DynamicReason::UnannotatedParam),
             Ty::Dynamic(DynamicReason::UnsupportedDts),
             Ty::Dynamic(DynamicReason::ExternalUrl),
+            Ty::Dynamic(DynamicReason::OpenProperty),
+            Ty::Dynamic(DynamicReason::Unresolved),
         ];
         for (i, ty) in pre.into_iter().enumerate() {
             let id = store.intern(ty);
@@ -174,7 +178,51 @@ impl TypeStore {
             nominal,
             ctor_sig,
             init_fields,
+            open: false,
         }))
+    }
+
+    pub fn open_object(
+        &mut self,
+        mut properties: Vec<PropTy>,
+        index_signature: Option<TypeId>,
+        nominal: Option<NominalId>,
+    ) -> TypeId {
+        properties.sort_by(|a, b| a.name.cmp(&b.name));
+        properties.dedup_by(|a, b| a.name == b.name);
+        self.intern(Ty::Object(ObjectTy {
+            properties,
+            index_signature,
+            nominal,
+            ctor_sig: None,
+            init_fields: Vec::new(),
+            open: true,
+        }))
+    }
+
+    pub fn set_object_open(&mut self, obj_id: TypeId, open: bool) -> TypeId {
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            if obj.open == open {
+                return obj_id;
+            }
+            obj.open = open;
+            self.intern(Ty::Object(obj))
+        } else {
+            obj_id
+        }
+    }
+
+    pub fn set_object_index_sig(&mut self, obj_id: TypeId, idx_ty: TypeId) -> TypeId {
+        if let Ty::Object(mut obj) = self.get(obj_id).clone() {
+            obj.index_signature = Some(match obj.index_signature {
+                Some(prev) => self.union([prev, idx_ty]),
+                None => idx_ty,
+            });
+            obj.open = true;
+            self.intern(Ty::Object(obj))
+        } else {
+            obj_id
+        }
     }
 
     pub fn set_object_init_fields(
@@ -302,6 +350,13 @@ impl TypeStore {
         }
         if flat.contains(&Self::ERROR) {
             return Self::ERROR;
+        }
+        if let Some(&dyn_id) = flat
+            .iter()
+            .filter(|&&t| matches!(self.get(t), Ty::Dynamic(_)))
+            .min()
+        {
+            return dyn_id;
         }
 
         let has_number = flat.contains(&Self::NUMBER);
@@ -465,5 +520,22 @@ impl TypeStore {
             })
             .collect();
         self.object_full(properties, None, nominal)
+    }
+
+    pub fn build_open_object_from_map(
+        &mut self,
+        map: BTreeMap<Box<str>, (TypeId, bool)>,
+        nominal: Option<NominalId>,
+    ) -> TypeId {
+        let properties = map
+            .into_iter()
+            .map(|(name, (ty, optional))| PropTy {
+                name,
+                ty,
+                optional,
+                readonly: false,
+            })
+            .collect();
+        self.open_object(properties, None, nominal)
     }
 }

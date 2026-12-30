@@ -286,7 +286,7 @@ fn eval_typeof(store: &TypeStore, ty: TypeId, tag: &str) -> Truth3 {
                 Truth3::False
             }
         }
-        Ty::Never | Ty::Error => Truth3::Maybe,
+        Ty::Never | Ty::Error | Ty::TypeParam(_) => Truth3::Maybe,
     }
 }
 

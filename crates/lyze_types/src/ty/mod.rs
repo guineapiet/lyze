@@ -2,6 +2,7 @@ mod assign;
 mod export;
 mod format;
 mod store;
+mod subst;
 
 pub use export::{
     ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty,
@@ -23,6 +24,8 @@ pub enum DynamicReason {
     UnannotatedParam,
     UnsupportedDts,
     ExternalUrl,
+    OpenProperty,
+    Unresolved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -70,6 +73,7 @@ pub struct ObjectTy {
     pub nominal: Option<NominalId>,
     pub ctor_sig: Option<Box<FnSig>>,
     pub init_fields: Vec<(Box<str>, TypeId)>,
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -103,4 +107,5 @@ pub enum Ty {
     Promise(TypeId),
     Map(TypeId, TypeId),
     Set(TypeId),
+    TypeParam(u8),
 }

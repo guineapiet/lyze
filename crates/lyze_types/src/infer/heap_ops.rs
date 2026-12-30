@@ -259,7 +259,14 @@ impl<'a> InferCtx<'a> {
                     self.pending_expr_fact = Some((expr_id, HeapFact::Shape(sf)));
                 }
                 let _ = callee;
-                return Some(ty);
+                return Some(self.store.set_object_open(ty, false));
+            }
+            if prop == "create" && !args.is_empty() {
+                for &a in args {
+                    let _ = self.infer_expr(a, env, None);
+                }
+                let _ = callee;
+                return Some(self.store.open_object(Vec::new(), None, None));
             }
             if prop == "hasOwn" && args.len() >= 2 {
                 let _ = self.infer_expr(args[0], env, None);

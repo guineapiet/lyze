@@ -35,6 +35,7 @@ pub struct ExportedObjectTy {
     pub nominal_name: Option<Box<str>>,
     pub ctor_sig: Option<Box<ExportedFnSig>>,
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
+    pub open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -131,6 +132,7 @@ fn export_ty_inner(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
                 .iter()
                 .map(|(k, v)| (k.clone(), export_ty_inner(store, *v, depth + 1)))
                 .collect(),
+            open: obj.open,
         }),
         Ty::Function(sig) => ExportedTy::Function(export_fn_sig(store, sig, depth + 1)),
         Ty::Overloaded(sigs) => ExportedTy::Overloaded(
@@ -153,6 +155,7 @@ fn export_ty_inner(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy {
             Box::new(export_ty_inner(store, *v, depth + 1)),
         ),
         Ty::Set(v) => ExportedTy::Set(Box::new(export_ty_inner(store, *v, depth + 1))),
+        Ty::TypeParam(_) => ExportedTy::Dynamic(DynamicReason::Unresolved),
     }
 }
 
@@ -202,6 +205,8 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
         ExportedTy::Dynamic(DynamicReason::UnannotatedParam) => TypeStore::DYNAMIC_PARAM,
         ExportedTy::Dynamic(DynamicReason::UnsupportedDts) => TypeStore::DYNAMIC_DTS,
         ExportedTy::Dynamic(DynamicReason::ExternalUrl) => TypeStore::DYNAMIC_EXTERNAL_URL,
+        ExportedTy::Dynamic(DynamicReason::OpenProperty) => TypeStore::DYNAMIC_OPEN_PROP,
+        ExportedTy::Dynamic(DynamicReason::Unresolved) => TypeStore::DYNAMIC_UNRESOLVED,
         ExportedTy::NumberLiteral(bits) => store.number_lit(*bits),
         ExportedTy::StringLiteral(s) => store.string_lit(s.clone()),
         ExportedTy::BoolLiteral(b) => store.bool_lit(*b),
@@ -239,13 +244,18 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
                 .iter()
                 .map(|(k, v)| (k.clone(), import_ty(store, v)))
                 .collect();
-            store.object_with_ctor_and_init(
+            let id = store.object_with_ctor_and_init(
                 properties,
                 index_signature,
                 nominal,
                 ctor_sig,
                 init_fields,
-            )
+            );
+            if obj.open {
+                store.set_object_open(id, true)
+            } else {
+                id
+            }
         }
         ExportedTy::Function(sig) => {
             let imported = import_fn_sig(store, sig);

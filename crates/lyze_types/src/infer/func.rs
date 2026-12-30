@@ -360,7 +360,11 @@ impl<'a> InferCtx<'a> {
                 if !field.is_static && field.name.starts_with('#') {
                     literal_init_fields.insert(field.name.clone(), raw);
                 }
-                self.store.widen_union_literals(raw)
+                if matches!(self.store.get(raw), Ty::Array(e) if *e == TypeStore::NEVER) {
+                    self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                } else {
+                    self.store.widen_union_literals(raw)
+                }
             } else {
                 TypeStore::UNDEFINED
             };
@@ -376,7 +380,7 @@ impl<'a> InferCtx<'a> {
             self.class_init_fields.insert(b, literal_init_fields);
         }
 
-        let seed_inst = self.store.build_object_from_map(
+        let seed_inst = self.store.build_open_object_from_map(
             instance_props
                 .iter()
                 .map(|(k, &v)| (k.clone(), (v, false)))
@@ -423,14 +427,19 @@ impl<'a> InferCtx<'a> {
                     && matches!(self.hir.exprs[object.0 as usize], Expr::This)
                 {
                     let val_ty = self.infer_expr(value, &mut ctor_env, None);
-                    let widened = self.store.widen_union_literals(val_ty);
+                    let widened =
+                        if matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER) {
+                            self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                        } else {
+                            self.store.widen_union_literals(val_ty)
+                        };
                     instance_props
                         .entry(prop)
                         .and_modify(|existing| {
                             *existing = self.store.union([*existing, widened]);
                         })
                         .or_insert(widened);
-                    let updated_inst = self.store.build_object_from_map(
+                    let updated_inst = self.store.build_open_object_from_map(
                         instance_props
                             .iter()
                             .map(|(k, &v)| (k.clone(), (v, false)))
@@ -448,7 +457,7 @@ impl<'a> InferCtx<'a> {
             self.this_stack.pop();
         }
 
-        let current_inst = self.store.build_object_from_map(
+        let current_inst = self.store.build_open_object_from_map(
             instance_props
                 .iter()
                 .map(|(k, &v)| (k.clone(), (v, false)))
@@ -498,7 +507,7 @@ impl<'a> InferCtx<'a> {
             instance_props.insert(method.name.clone(), prop_ty);
         }
 
-        let final_inst_base = self.store.build_object_from_map(
+        let final_inst_base = self.store.build_open_object_from_map(
             instance_props
                 .into_iter()
                 .map(|(k, v)| (k, (v, false)))

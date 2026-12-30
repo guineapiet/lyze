@@ -79,24 +79,16 @@ impl<'a> InferCtx<'a> {
                         }
                         self.bump_heap_rev(env, alloc);
                     }
-                    if let Some(map) = self.empty_obj_bindings.get_mut(&b) {
-                        map.entry(prop.clone())
-                            .and_modify(|old| {
-                                *old = self.store.union([*old, widened]);
-                            })
-                            .or_insert(widened);
-                        let new_obj = self.store.build_object_from_map(
-                            map.iter().map(|(k, &v)| (k.clone(), (v, false))).collect(),
-                            None,
-                        );
-                        self.define_binding_both(env, b, new_obj);
-                        self.record_expr(object, new_obj);
-                        return val_ty;
-                    }
                     let obj_ty = env.get_binding(b);
-                    if matches!(self.store.get(obj_ty), Ty::Object(_)) {
+                    if let Ty::Object(obj) = self.store.get(obj_ty) {
+                        let is_open_local = obj.open && obj.nominal.is_none();
                         let merged = self.store.merge_object_prop(obj_ty, &prop, widened);
-                        self.assign_binding_both(env, b, merged);
+                        if is_open_local {
+                            self.define_binding_both(env, b, merged);
+                            self.record_expr(object, merged);
+                        } else {
+                            self.assign_binding_both(env, b, merged);
+                        }
                     }
                     env.member_narrowings.remove(&(b, prop));
                 } else {
@@ -109,7 +101,21 @@ impl<'a> InferCtx<'a> {
                     return TypeStore::NEVER;
                 }
                 let _ = self.infer_expr(object, env, None);
-                let _ = self.infer_expr(index, env, None);
+                let idx_ty = self.infer_expr(index, env, None);
+                if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    let obj_ty = env.get_binding(b);
+                    if matches!(self.store.get(obj_ty), Ty::Object(_)) {
+                        let updated = match self.store.get(idx_ty).clone() {
+                            Ty::StringLiteral(key) => {
+                                self.store.merge_object_prop(obj_ty, &key, widened)
+                            }
+                            _ => self.store.set_object_index_sig(obj_ty, widened),
+                        };
+                        self.assign_binding_both(env, b, updated);
+                    }
+                }
                 if let Some(alloc) = self.expr_alloc_id(object, env) {
                     self.bump_heap_rev(env, alloc);
                 }

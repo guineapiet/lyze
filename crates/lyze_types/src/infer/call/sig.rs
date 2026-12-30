@@ -6,6 +6,20 @@ use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 use crate::infer::{InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn instantiate_sig_ret(&mut self, sig: &FnSig, arg_tys: &[TypeId]) -> TypeId {
+        if !self.store.contains_type_param(sig.ret) {
+            return sig.ret;
+        }
+        let mut subst: Vec<Option<TypeId>> = Vec::new();
+        for (i, &at) in arg_tys.iter().enumerate() {
+            let pat = sig.params.get(i).map(|p| p.ty).or(sig.rest_param);
+            if let Some(p_ty) = pat {
+                self.store.unify_type_param(p_ty, at, &mut subst);
+            }
+        }
+        self.store.substitute_type_params(sig.ret, &subst)
+    }
+
     pub(super) fn sig_matches_args(&self, sig: &FnSig, arg_tys: &[TypeId]) -> bool {
         let required = sig.params.iter().take_while(|p| !p.optional).count();
         if arg_tys.len() < required {

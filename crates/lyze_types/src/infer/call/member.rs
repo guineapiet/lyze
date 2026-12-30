@@ -98,16 +98,19 @@ impl<'a> InferCtx<'a> {
     ) -> TypeId {
         if let Ty::Union(members) = self.store.get(ty).clone() {
             let mut results = Vec::new();
-            let mut any_missing = false;
+            let mut any_missing_closed = false;
+            let mut any_missing_open = false;
             for m in members {
                 if let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) {
                     results.push(pt);
+                } else if matches!(self.store.get(m), Ty::Object(obj) if obj.open) {
+                    any_missing_open = true;
                 } else {
-                    any_missing = true;
+                    any_missing_closed = true;
                 }
             }
             if !results.is_empty() {
-                if any_missing && !suppress_missing && self.options.strict {
+                if any_missing_closed && !suppress_missing && self.options.strict {
                     self.emit(
                         TypeDiagCode::PropertyNotFound,
                         expr_id,
@@ -118,12 +121,20 @@ impl<'a> InferCtx<'a> {
                         None,
                     );
                 }
+                if any_missing_open {
+                    results.push(TypeStore::DYNAMIC_OPEN_PROP);
+                }
                 return self.store.union(results);
+            }
+            if any_missing_open && !any_missing_closed {
+                return TypeStore::DYNAMIC_OPEN_PROP;
             }
         }
 
         if let Some(pt) = lookup_member_on_type(&mut self.store, ty, prop) {
             pt
+        } else if matches!(self.store.get(ty), Ty::Object(obj) if obj.open) {
+            TypeStore::DYNAMIC_OPEN_PROP
         } else {
             if !suppress_missing && !matches!(self.store.get(ty), Ty::Never | Ty::Error) {
                 self.emit(
@@ -136,7 +147,7 @@ impl<'a> InferCtx<'a> {
                     None,
                 );
             }
-            TypeStore::UNKNOWN
+            TypeStore::ERROR
         }
     }
 
@@ -170,10 +181,11 @@ impl<'a> InferCtx<'a> {
                 {
                     return p.ty;
                 }
-                obj.index_signature.unwrap_or(TypeStore::UNKNOWN)
+                obj.index_signature
+                    .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
             }
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
-            _ => TypeStore::UNKNOWN,
+            _ => TypeStore::DYNAMIC_UNRESOLVED,
         }
     }
 }

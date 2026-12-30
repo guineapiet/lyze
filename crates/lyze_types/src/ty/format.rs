@@ -25,6 +25,8 @@ impl TypeStore {
             Ty::Dynamic(DynamicReason::UnannotatedParam) => "any /* unannotated */".to_string(),
             Ty::Dynamic(DynamicReason::UnsupportedDts) => "any /* unmodeled .d.ts */".to_string(),
             Ty::Dynamic(DynamicReason::ExternalUrl) => "any /* external URL */".to_string(),
+            Ty::Dynamic(DynamicReason::OpenProperty) => "any /* open property */".to_string(),
+            Ty::Dynamic(DynamicReason::Unresolved) => "any /* unresolved */".to_string(),
             Ty::NumberLiteral(bits) => {
                 let n = f64::from_bits(*bits);
                 if n.fract() == 0.0 && n.is_finite() {
@@ -127,6 +129,7 @@ impl TypeStore {
                 self.display_inner(*v, depth + 1)
             ),
             Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1)),
+            Ty::TypeParam(idx) => format!("T{idx}"),
         }
     }
 
