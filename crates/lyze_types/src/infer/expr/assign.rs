@@ -112,6 +112,37 @@ impl<'a> InferCtx<'a> {
             self.set_fn_prototype_ty(fn_b, updated, env);
             return m_ty;
         }
+        if let AssignTarget::Member { object, ref prop } = target
+            && prop.as_ref() == "prototype"
+            && let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+            && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+            && let Expr::Object(props) = self.hir.exprs[value.0 as usize].clone()
+        {
+            let nom = self.ensure_fn_prototype_nominal(fn_b, env);
+            let mut inst_ty = self
+                .store
+                .nominal_instance_ty(nom)
+                .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            for p in props {
+                if let lyze_hir::ObjectProp::Prop { key, value: pv } = p {
+                    let val_ty = if let Expr::Function(func) = self.hir.exprs[pv.0 as usize].clone()
+                    {
+                        self.this_stack.push(inst_ty);
+                        let ft = self.infer_function(&func, env, None, None);
+                        self.this_stack.pop();
+                        self.record_expr(pv, ft)
+                    } else {
+                        self.infer_expr(pv, env, None)
+                    };
+                    let widened = self.store.widen_union_literals(val_ty);
+                    inst_ty = self.store.merge_object_prop(inst_ty, &key, widened);
+                }
+            }
+            self.store.set_nominal_instance_ty(nom, inst_ty);
+            self.set_fn_prototype_ty(fn_b, inst_ty, env);
+            self.record_expr(value, inst_ty);
+            return inst_ty;
+        }
 
         let is_on_handler = matches!(
             &target,

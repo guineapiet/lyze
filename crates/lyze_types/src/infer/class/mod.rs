@@ -1,12 +1,14 @@
+mod ctor;
 mod harvest;
+mod methods;
 mod statics;
 
 use std::collections::{BTreeMap, HashSet};
 
-use lyze_hir::{AssignTarget, ClassData, ClassMethodKind, Expr, JsDocInfo, Stmt};
+use lyze_hir::{ClassData, ClassMethodKind, JsDocInfo};
 
 use crate::ty::{
-    ArityMode, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore,
+    ArityMode, FnCallKind, FnSig, NominalId, PropTy, PropVisibility, Ty, TypeId, TypeStore,
 };
 
 use super::{FlowEnv, InferCtx};
@@ -265,160 +267,20 @@ impl<'a> InferCtx<'a> {
             self.class_instances.insert(b, phase1_inst);
         }
 
-        let mut ctor_params = Vec::new();
-        let mut ctor_rest = None;
-        if let Some(ctor) = &class.constructor {
-            let mut ctor_env = self.closure_env(env);
-            ctor_env.super_initialized = if class.super_class.is_some() {
-                Some(false)
-            } else {
-                None
-            };
-            for p in &ctor.params {
-                let pt = self.unannotated_param_ty();
-                if let Some(b) = p.binding {
-                    let bt = if p.is_rest { self.store.array(pt) } else { pt };
-                    self.define_binding_both(&mut ctor_env, b, bt);
-                }
-                if p.is_rest {
-                    ctor_rest = Some(pt);
-                } else {
-                    let pname = p
-                        .binding
-                        .map(|b| self.hir.bindings[b.0 as usize].name.clone())
-                        .unwrap_or_else(|| "_".into());
-                    ctor_params.push(ParamTy {
-                        name: pname,
-                        ty: pt,
-                        optional: p.default.is_some(),
-                    });
-                }
-            }
-
-            self.this_stack.push(phase1_inst);
-            self.current_class_nominal.push(nom);
-            self.super_parent_stack.push(parent_nom);
-            self.super_ctor_stack.push(super_ctor_ty);
-            self.lifecycle_frames
-                .push(super::lifecycle::LifecycleFrame::default());
-            self.collect_frame_fn_decls(&ctor.body);
-            let prev_branch_depth = self.branch_depth;
-            self.branch_depth = 0;
-
-            for &sid in &ctor.body {
-                if let Stmt::FunctionDecl(f) = &self.hir.stmts[sid.0 as usize]
-                    && f.name.is_some()
-                {
-                    continue;
-                }
-                if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
-                    && self.try_apply_object_define_props_on_this(
-                        eid,
-                        &mut ctor_env,
-                        &mut instance_props,
-                    )
-                {
-                    let updated_inst = build_object_from_entries(
-                        &mut self.store,
-                        &instance_props,
-                        Some(nom),
-                        true,
-                    );
-                    if let Some(slot) = self.this_stack.last_mut() {
-                        *slot = updated_inst;
-                    }
-                    self.record_expr(eid, updated_inst);
-                    self.store.set_nominal_instance_ty(nom, updated_inst);
-                    continue;
-                }
-                if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
-                    && let Expr::Assign {
-                        target: AssignTarget::Member { object, prop },
-                        value,
-                        ..
-                    } = self.hir.exprs[eid.0 as usize].clone()
-                    && matches!(self.hir.exprs[object.0 as usize], Expr::This)
-                {
-                    if ctor_env.super_initialized == Some(false) {
-                        self.emit(
-                            super::TypeDiagCode::SuperBeforeThis,
-                            object,
-                            "Must call `super()` in derived constructor before accessing `this`"
-                                .to_string(),
-                            Some("Call `super(...)` before referencing `this`".to_string()),
-                        );
-                    }
-                    let e_jsdoc = self.expr_jsdoc.get(&eid).copied();
-                    let ann_ty = e_jsdoc
-                        .and_then(|j| j.type_ann.as_ref())
-                        .map(|expr| self.eval_type(expr));
-                    if let Some(a) = ann_ty {
-                        annotated_fields.insert(prop.clone());
-                        placeholder_null_fields.remove(&prop);
-                        if self.store.is_nullable(a) {
-                            annotated_nullable_fields.insert(prop.clone());
-                        }
-                    }
-                    let cur_this = self.this_stack.last().copied().unwrap_or(phase1_inst);
-                    self.record_expr(object, cur_this);
-                    let val_ty = self.infer_expr(value, &mut ctor_env, ann_ty);
-                    self.record_expr(eid, val_ty);
-                    if ann_ty.is_none()
-                        && !annotated_fields.contains(&prop)
-                        && matches!(self.store.get(val_ty), Ty::Null | Ty::Undefined)
-                    {
-                        placeholder_null_fields.insert(prop.clone());
-                    }
-                    let widened = if let Some(a) = ann_ty {
-                        a
-                    } else if matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
-                    {
-                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
-                    } else {
-                        self.store.widen_union_literals(val_ty)
-                    };
-                    let new_entry = PropEntry {
-                        ty: widened,
-                        optional: false,
-                        readonly: e_jsdoc.is_some_and(|j| j.readonly),
-                        visibility: prop_visibility(&prop, e_jsdoc),
-                    };
-                    instance_props
-                        .entry(prop)
-                        .and_modify(|existing| {
-                            existing.merge_from(new_entry.clone(), &mut self.store);
-                        })
-                        .or_insert(new_entry);
-                    if !self.options.interface_only {
-                        let updated_inst = build_object_from_entries(
-                            &mut self.store,
-                            &instance_props,
-                            Some(nom),
-                            true,
-                        );
-                        if let Some(slot) = self.this_stack.last_mut() {
-                            *slot = updated_inst;
-                        }
-                        self.store.set_nominal_instance_ty(nom, updated_inst);
-                    }
-                    continue;
-                }
-                if !self.options.interface_only {
-                    self.infer_stmt(sid, &mut ctor_env);
-                }
-            }
-
-            if !self.options.interface_only {
-                self.drain_lifecycle_frame(Some(&mut ctor_env));
-            } else {
-                let _ = self.lifecycle_frames.pop();
-            }
-            self.branch_depth = prev_branch_depth;
-            self.super_ctor_stack.pop();
-            self.super_parent_stack.pop();
-            self.current_class_nominal.pop();
-            self.this_stack.pop();
-        }
+        let mut bound_own_methods: HashSet<Box<str>> = HashSet::new();
+        let (ctor_params, ctor_rest) = self.infer_class_constructor(
+            class,
+            env,
+            nom,
+            parent_nom,
+            super_ctor_ty,
+            phase1_inst,
+            &mut instance_props,
+            &mut annotated_fields,
+            &mut annotated_nullable_fields,
+            &mut placeholder_null_fields,
+            &mut bound_own_methods,
+        );
 
         let current_inst =
             build_object_from_entries(&mut self.store, &instance_props, Some(nom), true);
@@ -435,163 +297,19 @@ impl<'a> InferCtx<'a> {
             method_env.set_binding(b, prelim_ctor_ty);
         }
 
-        let instance_methods: Vec<&lyze_hir::ClassMethod> =
-            class.methods.iter().filter(|m| !m.is_static).collect();
-        let method_order: Vec<usize> = if self.options.interface_only {
-            (0..instance_methods.len()).collect()
-        } else {
-            super::lifecycle::topo::sort_class_methods(self.hir, &instance_methods)
-        };
-        let init_narrowed_fields = if self.options.interface_only {
-            HashSet::new()
-        } else {
-            super::lifecycle::init_view::compute_monotonic_init_fields(
-                self.hir,
-                &self.store,
-                class,
-                &annotated_nullable_fields,
-                &self.expr_types,
-                self.options.strict,
-            )
-        };
-        let narrowed_this_ty = if !init_narrowed_fields.is_empty() {
-            let mut narrowed_props = instance_props.clone();
-            for fname in &init_narrowed_fields {
-                if let Some(entry) = narrowed_props.get_mut(fname) {
-                    let non_null = self.store.remove_nullish(entry.ty);
-                    if !matches!(self.store.get(non_null), Ty::Never) {
-                        entry.ty = non_null;
-                    }
-                }
-            }
-            Some(build_object_from_entries(
-                &mut self.store,
-                &narrowed_props,
-                Some(nom),
-                true,
-            ))
-        } else {
-            None
-        };
-
-        for &m_idx in &method_order {
-            let method = instance_methods[m_idx];
-            let m_jsdoc = method.jsdoc.as_ref();
-            if self.options.interface_only
-                && method.kind == ClassMethodKind::Method
-                && m_jsdoc.is_some_and(|j| j.returns.is_some())
-            {
-                continue;
-            }
-            let this_ty = if let Some(n_ty) = narrowed_this_ty
-                && !super::lifecycle::init_view::is_init_excluded_method(&method.name)
-            {
-                n_ty
-            } else {
-                build_object_from_entries(&mut self.store, &instance_props, Some(nom), true)
-            };
-            if self.in_fn_depth == 0
-                && self.branch_depth == 0
-                && !self.options.strict
-                && !self.suppress_diagnostics
-                && method.kind == ClassMethodKind::Method
-                && self.fn_reads_uninit_placeholder(&method.func)
-            {
-                let (m_fn_ty, sig) = self.build_callback_header(&method.func, None, m_jsdoc);
-                let expected_ret = m_jsdoc
-                    .and_then(|j| j.returns.as_ref())
-                    .map(|e| self.eval_type(e));
-                self.queue_deferred_class_method(
-                    &method.func,
-                    &method_env,
-                    &sig,
-                    this_ty,
-                    nom,
-                    parent_nom,
-                    expected_ret,
-                );
-                let m_fn_ty =
-                    self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty);
-                instance_props.insert(
-                    method.name.clone(),
-                    PropEntry {
-                        ty: m_fn_ty,
-                        optional: false,
-                        readonly: m_jsdoc.is_some_and(|j| j.readonly),
-                        visibility: prop_visibility(&method.name, m_jsdoc),
-                    },
-                );
-                continue;
-            }
-            self.this_stack.push(this_ty);
-            self.current_class_nominal.push(nom);
-            self.super_parent_stack.push(parent_nom);
-            let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
-            let m_fn_ty = if method.kind == ClassMethodKind::Method {
-                self.inherit_parent_method_optionality(parent_nom, &method.name, m_fn_ty)
-            } else {
-                m_fn_ty
-            };
-            self.super_parent_stack.pop();
-            self.current_class_nominal.pop();
-            self.this_stack.pop();
-            if method.kind == ClassMethodKind::Set {
-                continue;
-            }
-            let prop_ty = match method.kind {
-                ClassMethodKind::Get => match self.store.get(m_fn_ty) {
-                    Ty::Callable(c) => c
-                        .call_sigs
-                        .first()
-                        .map(|s| s.ret)
-                        .unwrap_or_else(|| self.placeholder_ty()),
-                    _ => self.placeholder_ty(),
-                },
-                ClassMethodKind::Set => unreachable!(),
-                ClassMethodKind::Method => m_fn_ty,
-            };
-            let has_setter_in_chain = instance_setter_names.contains(&method.name)
-                || parent_writable_names.contains(&method.name);
-            instance_props.insert(
-                method.name.clone(),
-                PropEntry {
-                    ty: prop_ty,
-                    optional: false,
-                    readonly: m_jsdoc.is_some_and(|j| j.readonly)
-                        || (method.kind == ClassMethodKind::Get && !has_setter_in_chain),
-                    visibility: prop_visibility(&method.name, m_jsdoc),
-                },
-            );
-            if !self.options.interface_only
-                && !placeholder_null_fields.is_empty()
-                && !self.options.strict
-            {
-                let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
-                self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
-                for prop_name in &placeholder_null_fields {
-                    if annotated_fields.contains(prop_name) {
-                        continue;
-                    }
-                    let Some(written_tys) = method_writes.get(prop_name) else {
-                        continue;
-                    };
-                    let non_null_tys: Vec<TypeId> = written_tys
-                        .iter()
-                        .copied()
-                        .filter(|&t| t != TypeStore::UNKNOWN && !self.store.is_nullable(t))
-                        .collect();
-                    if non_null_tys.is_empty() {
-                        continue;
-                    }
-                    let merged_non_null = self.store.union(non_null_tys);
-                    if let Some(entry) = instance_props.get_mut(prop_name)
-                        && matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined)
-                    {
-                        entry.ty = merged_non_null;
-                    }
-                }
-            }
-        }
+        self.infer_class_instance_methods(
+            class,
+            nom,
+            parent_nom,
+            &method_env,
+            &instance_setter_names,
+            &parent_writable_names,
+            &annotated_fields,
+            &annotated_nullable_fields,
+            &placeholder_null_fields,
+            &bound_own_methods,
+            &mut instance_props,
+        );
 
         self.finalize_placeholder_null_fields(
             class,

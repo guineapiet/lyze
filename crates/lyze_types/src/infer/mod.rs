@@ -7,6 +7,7 @@ mod expr;
 mod flow;
 mod func;
 mod func_params;
+mod func_summary;
 mod heap_ops;
 mod lifecycle;
 mod narrow;

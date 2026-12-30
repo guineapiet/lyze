@@ -311,6 +311,13 @@ fn collect_method_stmt_deps(hir: &HirUnit, sid: StmtId, deps: &mut MethodDeps) {
         Stmt::VarDecl { declarators, .. } => {
             for d in declarators {
                 if let Some(init) = d.init {
+                    if matches!(hir.exprs[init.0 as usize], Expr::This)
+                        && let lyze_hir::Pattern::Object { props, .. } = &d.pattern
+                    {
+                        for (key, _, _) in props {
+                            deps.reads_this.insert(key.clone());
+                        }
+                    }
                     collect_method_expr_deps(hir, init, deps);
                 }
             }

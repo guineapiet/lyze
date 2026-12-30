@@ -1,0 +1,180 @@
+use std::collections::{BTreeMap, HashSet};
+
+use lyze_hir::{AssignTarget, ClassData, Expr, Stmt};
+
+use crate::ty::{NominalId, ParamTy, Ty, TypeId, TypeStore};
+
+use super::super::{FlowEnv, InferCtx, TypeDiagCode};
+use super::{PropEntry, build_object_from_entries, prop_visibility};
+
+impl<'a> InferCtx<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn infer_class_constructor(
+        &mut self,
+        class: &ClassData,
+        env: &mut FlowEnv,
+        nom: NominalId,
+        parent_nom: Option<NominalId>,
+        super_ctor_ty: Option<TypeId>,
+        phase1_inst: TypeId,
+        instance_props: &mut BTreeMap<Box<str>, PropEntry>,
+        annotated_fields: &mut HashSet<Box<str>>,
+        annotated_nullable_fields: &mut HashSet<Box<str>>,
+        placeholder_null_fields: &mut HashSet<Box<str>>,
+        bound_own_methods: &mut HashSet<Box<str>>,
+    ) -> (Vec<ParamTy>, Option<TypeId>) {
+        let mut ctor_params = Vec::new();
+        let mut ctor_rest = None;
+        let Some(ctor) = &class.constructor else {
+            return (ctor_params, ctor_rest);
+        };
+
+        let mut ctor_env = self.closure_env(env);
+        ctor_env.super_initialized = if class.super_class.is_some() {
+            Some(false)
+        } else {
+            None
+        };
+        for p in &ctor.params {
+            let pt = self.unannotated_param_ty();
+            if let Some(b) = p.binding {
+                let bt = if p.is_rest { self.store.array(pt) } else { pt };
+                self.define_binding_both(&mut ctor_env, b, bt);
+            }
+            if p.is_rest {
+                ctor_rest = Some(pt);
+            } else {
+                let pname = p
+                    .binding
+                    .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                    .unwrap_or_else(|| "_".into());
+                ctor_params.push(ParamTy {
+                    name: pname,
+                    ty: pt,
+                    optional: p.default.is_some(),
+                });
+            }
+        }
+
+        self.this_stack.push(phase1_inst);
+        self.current_class_nominal.push(nom);
+        self.super_parent_stack.push(parent_nom);
+        self.super_ctor_stack.push(super_ctor_ty);
+        self.lifecycle_frames
+            .push(super::super::lifecycle::LifecycleFrame::default());
+        self.collect_frame_fn_decls(&ctor.body);
+        let prev_branch_depth = self.branch_depth;
+        self.branch_depth = 0;
+
+        for &sid in &ctor.body {
+            if let Stmt::FunctionDecl(f) = &self.hir.stmts[sid.0 as usize]
+                && f.name.is_some()
+            {
+                continue;
+            }
+            if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                && self.try_apply_object_define_props_on_this(eid, &mut ctor_env, instance_props)
+            {
+                let updated_inst =
+                    build_object_from_entries(&mut self.store, instance_props, Some(nom), true);
+                if let Some(slot) = self.this_stack.last_mut() {
+                    *slot = updated_inst;
+                }
+                self.record_expr(eid, updated_inst);
+                self.store.set_nominal_instance_ty(nom, updated_inst);
+                continue;
+            }
+            if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                && let Expr::Assign {
+                    target: AssignTarget::Member { object, prop },
+                    value,
+                    ..
+                } = self.hir.exprs[eid.0 as usize].clone()
+                && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+            {
+                if ctor_env.super_initialized == Some(false) {
+                    self.emit(
+                        TypeDiagCode::SuperBeforeThis,
+                        object,
+                        "Must call `super()` in derived constructor before accessing `this`"
+                            .to_string(),
+                        Some("Call `super(...)` before referencing `this`".to_string()),
+                    );
+                }
+                let e_jsdoc = self.expr_jsdoc.get(&eid).copied();
+                let ann_ty = e_jsdoc
+                    .and_then(|j| j.type_ann.as_ref())
+                    .map(|expr| self.eval_type(expr));
+                if let Some(a) = ann_ty {
+                    annotated_fields.insert(prop.clone());
+                    placeholder_null_fields.remove(&prop);
+                    if self.store.is_nullable(a) {
+                        annotated_nullable_fields.insert(prop.clone());
+                    }
+                }
+                let cur_this = self.this_stack.last().copied().unwrap_or(phase1_inst);
+                self.record_expr(object, cur_this);
+                let val_ty = self.infer_expr(value, &mut ctor_env, ann_ty);
+                self.record_expr(eid, val_ty);
+                if let Expr::Call { callee, .. } = &self.hir.exprs[value.0 as usize]
+                    && let Expr::Member {
+                        prop: call_prop, ..
+                    } = &self.hir.exprs[callee.0 as usize]
+                    && call_prop.as_ref() == "bind"
+                {
+                    bound_own_methods.insert(prop.clone());
+                }
+                if ann_ty.is_none()
+                    && !annotated_fields.contains(&prop)
+                    && matches!(self.store.get(val_ty), Ty::Null | Ty::Undefined)
+                {
+                    placeholder_null_fields.insert(prop.clone());
+                }
+                let widened = if let Some(a) = ann_ty {
+                    a
+                } else if matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER) {
+                    self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                } else {
+                    self.store.widen_union_literals(val_ty)
+                };
+                let new_entry = PropEntry {
+                    ty: widened,
+                    optional: false,
+                    readonly: e_jsdoc.is_some_and(|j| j.readonly),
+                    visibility: prop_visibility(&prop, e_jsdoc),
+                };
+                instance_props
+                    .entry(prop)
+                    .and_modify(|existing| {
+                        existing.merge_from(new_entry.clone(), &mut self.store);
+                    })
+                    .or_insert(new_entry);
+                if !self.options.interface_only {
+                    let updated_inst =
+                        build_object_from_entries(&mut self.store, instance_props, Some(nom), true);
+                    if let Some(slot) = self.this_stack.last_mut() {
+                        *slot = updated_inst;
+                    }
+                    self.store.set_nominal_instance_ty(nom, updated_inst);
+                }
+                continue;
+            }
+            if !self.options.interface_only {
+                self.infer_stmt(sid, &mut ctor_env);
+            }
+        }
+
+        if !self.options.interface_only {
+            self.drain_lifecycle_frame(Some(&mut ctor_env));
+        } else {
+            let _ = self.lifecycle_frames.pop();
+        }
+        self.branch_depth = prev_branch_depth;
+        self.super_ctor_stack.pop();
+        self.super_parent_stack.pop();
+        self.current_class_nominal.pop();
+        self.this_stack.pop();
+
+        (ctor_params, ctor_rest)
+    }
+}

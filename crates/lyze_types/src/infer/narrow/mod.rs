@@ -21,7 +21,7 @@ pub(super) enum NarrowTarget {
 impl<'a> InferCtx<'a> {
     pub(super) fn extract_access_path(&self, expr_id: ExprId) -> Option<AccessPath> {
         match &self.hir.exprs[expr_id.0 as usize] {
-            Expr::This => Some(AccessPath {
+            Expr::This | Expr::Super => Some(AccessPath {
                 root: AccessRoot::This,
                 props: Vec::new(),
             }),

@@ -1,7 +1,4 @@
-use lyze_hir::{
-    ArrayItem, BindingKind, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, ObjectProp, Stmt,
-    StmtId,
-};
+use lyze_hir::{BindingKind, FunctionData, JsDocInfo};
 
 use crate::summary::compile_fn_summary;
 use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
@@ -256,13 +253,35 @@ impl<'a> InferCtx<'a> {
                 } else {
                     FnCallKind::Function
                 };
+            let this_field_deltas = self.extract_interface_this_field_deltas(func, &fn_env);
+            let summary = if this_field_deltas.is_empty() {
+                None
+            } else {
+                Some(Box::new(crate::summary::ExportedFnSummary {
+                    nodes: Vec::new(),
+                    bdd: crate::summary::BddArena {
+                        atoms: Vec::new(),
+                        nodes: Vec::new(),
+                    },
+                    returns: Vec::new(),
+                    can_return: crate::summary::GuardId::TRUE,
+                    throws: Vec::new(),
+                    post_guard: crate::summary::GuardId::TRUE,
+                    pred_corr: None,
+                    params: Vec::new(),
+                    inferred_params: Vec::new(),
+                    param_field_deltas: Vec::new(),
+                    this_field_deltas,
+                    is_async: func.is_async,
+                }))
+            };
             return self.store.function(FnSig {
                 params,
                 rest_param,
                 ret,
                 throws,
                 rejects,
-                summary: None,
+                summary,
                 arity,
                 call_kind,
                 this_ty: None,
@@ -359,7 +378,7 @@ impl<'a> InferCtx<'a> {
             (self.dedup_types_by_name(all_throws), Vec::new())
         };
         let mut summary = compiled.summary;
-        self.enrich_this_field_deltas(&func.body, &mut summary.this_field_deltas);
+        self.enrich_this_field_deltas(&func.body, Some(&fn_env), &mut summary.this_field_deltas);
         let summary_box = Some(Box::new(summary));
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
@@ -438,7 +457,10 @@ impl<'a> InferCtx<'a> {
         } else {
             FnCallKind::Function
         };
-        let this_ty = if is_method && !func.is_arrow && fn_uses_this_or_super(self.hir, func) {
+        let this_ty = if is_method
+            && !func.is_arrow
+            && super::func_summary::fn_uses_this_or_super(self.hir, func)
+        {
             self.this_stack.last().copied()
         } else {
             None
@@ -455,193 +477,5 @@ impl<'a> InferCtx<'a> {
             call_kind,
             this_ty,
         })
-    }
-}
-
-fn fn_uses_this_or_super(hir: &HirUnit, func: &FunctionData) -> bool {
-    if let Some(e) = func.expr_body
-        && expr_uses_this_or_super(hir, e)
-    {
-        return true;
-    }
-    stmts_use_this_or_super(hir, &func.body)
-}
-
-fn stmts_use_this_or_super(hir: &HirUnit, stmts: &[StmtId]) -> bool {
-    stmts.iter().any(|&sid| stmt_uses_this_or_super(hir, sid))
-}
-
-fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
-    match &hir.stmts[sid.0 as usize] {
-        Stmt::Expr(e) | Stmt::Throw(e) => expr_uses_this_or_super(hir, *e),
-        Stmt::Return(Some(e)) => expr_uses_this_or_super(hir, *e),
-        Stmt::VarDecl { declarators, .. } => declarators
-            .iter()
-            .any(|d| d.init.is_some_and(|e| expr_uses_this_or_super(hir, e))),
-        Stmt::Block(ss) => stmts_use_this_or_super(hir, ss),
-        Stmt::If {
-            test,
-            consequent,
-            alternate,
-        } => {
-            expr_uses_this_or_super(hir, *test)
-                || stmt_uses_this_or_super(hir, *consequent)
-                || alternate.is_some_and(|a| stmt_uses_this_or_super(hir, a))
-        }
-        Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
-            expr_uses_this_or_super(hir, *test) || stmt_uses_this_or_super(hir, *body)
-        }
-        Stmt::For {
-            init,
-            test,
-            update,
-            body,
-        } => {
-            init.is_some_and(|i| stmt_uses_this_or_super(hir, i))
-                || test.is_some_and(|t| expr_uses_this_or_super(hir, t))
-                || update.is_some_and(|u| expr_uses_this_or_super(hir, u))
-                || stmt_uses_this_or_super(hir, *body)
-        }
-        Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
-            expr_uses_this_or_super(hir, *right) || stmt_uses_this_or_super(hir, *body)
-        }
-        Stmt::Switch {
-            discriminant,
-            cases,
-        } => {
-            expr_uses_this_or_super(hir, *discriminant)
-                || cases.iter().any(|c| {
-                    c.test.is_some_and(|t| expr_uses_this_or_super(hir, t))
-                        || stmts_use_this_or_super(hir, &c.stmts)
-                })
-        }
-        Stmt::Try {
-            block,
-            catch_body,
-            finally_body,
-            ..
-        } => {
-            stmts_use_this_or_super(hir, block)
-                || catch_body
-                    .as_deref()
-                    .is_some_and(|cb| stmts_use_this_or_super(hir, cb))
-                || finally_body
-                    .as_deref()
-                    .is_some_and(|fb| stmts_use_this_or_super(hir, fb))
-        }
-        Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
-            stmt_uses_this_or_super(hir, *d)
-        }
-        Stmt::ExportDefault { expr: Some(e), .. } => expr_uses_this_or_super(hir, *e),
-        _ => false,
-    }
-}
-
-fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
-    match &hir.exprs[eid.0 as usize] {
-        Expr::This | Expr::Super => true,
-        Expr::Function(f) if f.is_arrow => fn_uses_this_or_super(hir, f),
-        Expr::Function(_) | Expr::Class(_) => false,
-        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
-            expr_uses_this_or_super(hir, *object)
-        }
-        Expr::Index { object, index, .. } => {
-            expr_uses_this_or_super(hir, *object) || expr_uses_this_or_super(hir, *index)
-        }
-        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
-            expr_uses_this_or_super(hir, *callee)
-                || args
-                    .iter()
-                    .any(|&a| expr_uses_this_or_super(hir, a.expr_id()))
-        }
-        Expr::Sequence(exprs) => exprs.iter().any(|&e| expr_uses_this_or_super(hir, e)),
-        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            expr_uses_this_or_super(hir, *left) || expr_uses_this_or_super(hir, *right)
-        }
-        Expr::Conditional {
-            test,
-            consequent,
-            alternate,
-        } => {
-            expr_uses_this_or_super(hir, *test)
-                || expr_uses_this_or_super(hir, *consequent)
-                || expr_uses_this_or_super(hir, *alternate)
-        }
-        Expr::Assign { target, value, .. } => {
-            let target_uses = match target {
-                lyze_hir::AssignTarget::Member { object, .. } => {
-                    expr_uses_this_or_super(hir, *object)
-                }
-                lyze_hir::AssignTarget::Index { object, index } => {
-                    expr_uses_this_or_super(hir, *object) || expr_uses_this_or_super(hir, *index)
-                }
-                lyze_hir::AssignTarget::Binding { .. }
-                | lyze_hir::AssignTarget::Pattern { .. }
-                | lyze_hir::AssignTarget::Other => false,
-            };
-            target_uses || expr_uses_this_or_super(hir, *value)
-        }
-        Expr::Array(items) => items.iter().any(|it| match it {
-            ArrayItem::Expr(e) | ArrayItem::Spread(e) => expr_uses_this_or_super(hir, *e),
-        }),
-        Expr::Object(props) => props.iter().any(|p| match p {
-            ObjectProp::Prop { value, .. } | ObjectProp::Spread(value) => {
-                expr_uses_this_or_super(hir, *value)
-            }
-            ObjectProp::Computed { key, value } => {
-                expr_uses_this_or_super(hir, *key) || expr_uses_this_or_super(hir, *value)
-            }
-        }),
-        Expr::Template { exprs, .. } => exprs.iter().any(|&e| expr_uses_this_or_super(hir, e)),
-        _ => false,
-    }
-}
-
-impl<'a> InferCtx<'a> {
-    pub(super) fn enrich_this_field_deltas(
-        &self,
-        stmts: &[StmtId],
-        deltas: &mut Vec<(Box<str>, crate::ty::ExportedTy)>,
-    ) {
-        for &stmt_id in stmts {
-            if let Stmt::Expr(expr_id) = &self.hir.stmts[stmt_id.0 as usize]
-                && let Expr::Assign {
-                    target: lyze_hir::AssignTarget::Member { object, prop },
-                    op: lyze_hir::AssignOp::Assign,
-                    value,
-                } = &self.hir.exprs[expr_id.0 as usize]
-                && matches!(self.hir.exprs[object.0 as usize], Expr::This)
-            {
-                let rhs_ty = self
-                    .expr_types
-                    .get(value.0 as usize)
-                    .copied()
-                    .unwrap_or(TypeStore::UNKNOWN);
-                if matches!(
-                    self.store.get(rhs_ty),
-                    Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Never | Ty::Error | Ty::Void
-                ) || self.store.is_nullable(rhs_ty)
-                {
-                    continue;
-                }
-                let exp_ty = crate::ty::export_ty(&self.store, rhs_ty);
-                if matches!(
-                    exp_ty,
-                    crate::ty::ExportedTy::Unknown
-                        | crate::ty::ExportedTy::Any
-                        | crate::ty::ExportedTy::Null
-                        | crate::ty::ExportedTy::Undefined
-                        | crate::ty::ExportedTy::Never
-                        | crate::ty::ExportedTy::Error
-                ) {
-                    continue;
-                }
-                if let Some(slot) = deltas.iter_mut().find(|(k, _)| k == prop) {
-                    slot.1 = exp_ty;
-                } else if deltas.len() < 8 {
-                    deltas.push((prop.clone(), exp_ty));
-                }
-            }
-        }
     }
 }

@@ -330,6 +330,12 @@ impl<'a> InferCtx<'a> {
             cur
         };
         self.set_target_type(target, next, env);
+        if !eq
+            && matches!(self.store.get(next), Ty::Never)
+            && matches!(self.store.get(cur), Ty::Null | Ty::Undefined)
+        {
+            env.terminated = true;
+        }
     }
 
     pub(super) fn exclude_assignable(&mut self, cur: TypeId, excl: TypeId) -> TypeId {

@@ -37,6 +37,15 @@ pub(crate) fn compute_monotonic_init_fields(
     }
 
     let mut init_written: HashSet<Box<str>> = HashSet::new();
+    if let Some(ctor) = &class.constructor {
+        let mut state = InitWriteState::default();
+        analyze_stmts(hir, store, &ctor.body, expr_types, &mut state);
+        for field in state.definite {
+            if annotated_nullable_fields.contains(&field) {
+                init_written.insert(field);
+            }
+        }
+    }
     for m in class
         .methods
         .iter()
@@ -221,6 +230,20 @@ fn analyze_expr(
             op: AssignOp::Assign,
             value,
         } if matches!(hir.exprs[object.0 as usize], Expr::This) => {
+            if let Expr::New { callee, args } = &hir.exprs[value.0 as usize]
+                && let Expr::Ident { ref_id } = hir.exprs[callee.0 as usize]
+                && hir.references[ref_id.0 as usize].name.as_ref() == "Promise"
+                && let Some(arg0) = args.first()
+                && let Expr::Function(exec) = &hir.exprs[arg0.expr_id().0 as usize]
+            {
+                let mut inner = InitWriteState {
+                    definite: state.definite.clone(),
+                    terminated: false,
+                };
+                analyze_stmts(hir, store, &exec.body, expr_types, &mut inner);
+                state.definite = inner.definite;
+                return;
+            }
             let vt = expr_types[value.0 as usize];
             let is_non_null = vt != TypeStore::UNKNOWN
                 && !store.is_nullable(vt)

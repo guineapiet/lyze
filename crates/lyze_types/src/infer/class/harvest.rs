@@ -264,7 +264,8 @@ impl<'a> InferCtx<'a> {
         };
         let name = self.hir.bindings[b.0 as usize].name.clone();
         let is_abstract = self.jsdoc_map.get(&b).is_some_and(|j| j.is_abstract);
-        let nom = self.alloc_module_nominal(name, None);
+        let (parent_nom, _) = self.resolve_superclass(class.super_class, env);
+        let nom = self.alloc_module_nominal(name, parent_nom);
 
         let mut props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();
         let setter_names: HashSet<Box<str>> = class

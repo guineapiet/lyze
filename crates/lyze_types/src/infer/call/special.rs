@@ -31,6 +31,33 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn infer_descriptor_with_this(
+        &mut self,
+        desc_expr: ExprId,
+        target_ty: TypeId,
+        env: &mut FlowEnv,
+    ) {
+        if let Expr::Object(props) = self.hir.exprs[desc_expr.0 as usize].clone() {
+            for p in props {
+                if let lyze_hir::ObjectProp::Prop { key, value } = p {
+                    if matches!(key.as_ref(), "get" | "set" | "value")
+                        && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
+                    {
+                        self.this_stack.push(target_ty);
+                        let ft = self.infer_function(&func, env, None, None);
+                        self.this_stack.pop();
+                        self.record_expr(value, ft);
+                    } else {
+                        let _ = self.infer_expr(value, env, None);
+                    }
+                }
+            }
+            self.record_expr(desc_expr, TypeStore::DYNAMIC_OPEN_PROP);
+        } else {
+            let _ = self.infer_expr(desc_expr, env, None);
+        }
+    }
+
     pub(super) fn try_infer_special_method(
         &mut self,
         expr_id: ExprId,
@@ -114,6 +141,35 @@ impl<'a> InferCtx<'a> {
             self.set_fn_prototype_ty(fn_b, inst_ty, env);
             self.record_expr(arg0, inst_ty);
             return Some(inst_ty);
+        }
+        if matches!(prop, "defineProperty" | "defineProperties")
+            && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
+            && let Some(&target_expr) = arg_ids.first()
+        {
+            let target_ty = self.infer_expr(target_expr, env, None);
+            if prop == "defineProperty"
+                && let (Some(&key_expr), Some(&desc_expr)) = (arg_ids.get(1), arg_ids.get(2))
+            {
+                let _ = self.infer_expr(key_expr, env, None);
+                self.infer_descriptor_with_this(desc_expr, target_ty, env);
+                return Some(target_ty);
+            }
+            if prop == "defineProperties"
+                && let Some(&map_expr) = arg_ids.get(1)
+            {
+                if let Expr::Object(entries) = self.hir.exprs[map_expr.0 as usize].clone() {
+                    for p in entries {
+                        if let lyze_hir::ObjectProp::Prop { value, .. } = p {
+                            self.infer_descriptor_with_this(value, target_ty, env);
+                        }
+                    }
+                    self.record_expr(map_expr, TypeStore::DYNAMIC_OPEN_PROP);
+                } else {
+                    let _ = self.infer_expr(map_expr, env, None);
+                }
+                return Some(target_ty);
+            }
         }
         if matches!(prop, "push" | "unshift")
             && let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]

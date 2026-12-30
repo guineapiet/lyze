@@ -472,6 +472,19 @@ impl<'a> InferCtx<'a> {
                     }
                 }
             }
+        } else if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+            && !args
+                .iter()
+                .any(|&a| matches!(self.hir.exprs[a.0 as usize], Expr::Function(_)))
+        {
+            if let Some(recv_path) = self.extract_access_path(recv) {
+                env.invalidate_path_children(&recv_path);
+            }
+            for &arg in args {
+                if let Some(arg_path) = self.extract_access_path(arg) {
+                    env.invalidate_root(&arg_path.root);
+                }
+            }
         } else {
             env.path_narrowings.clear();
         }
