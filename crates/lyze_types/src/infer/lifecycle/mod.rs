@@ -1,0 +1,583 @@
+pub(super) mod deps;
+pub(super) mod init_view;
+pub(super) mod topo;
+mod writes;
+
+use std::collections::{HashMap, HashSet};
+
+use lyze_hir::{BindingId, BindingKind, ExprId, FunctionData, Stmt, StmtId};
+
+use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
+
+use super::{FlowEnv, InferCtx};
+
+const MAX_SETUP_CALL_DEPTH: u8 = 3;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BindingState {
+    UninitPlaceholder(TypeId, u32),
+    Initialized,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct WriteLogEntry {
+    pub(super) binding: BindingId,
+    pub(super) ty: TypeId,
+    pub(super) is_for_let_update: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct HeapMutLogEntry {
+    pub(super) alloc: crate::heap::AllocId,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct DeferredClosure {
+    pub(super) expr_id: ExprId,
+    pub(super) func: FunctionData,
+    pub(super) def_env: FlowEnv,
+    pub(super) capture_mark: usize,
+    pub(super) heap_mut_mark: usize,
+    pub(super) contextual_sig: Option<FnSig>,
+    pub(super) param_tys: Vec<TypeId>,
+    pub(super) rest_param_ty: Option<TypeId>,
+    pub(super) expected_ret: Option<TypeId>,
+    pub(super) loop_vars: Vec<(BindingId, bool)>,
+    pub(super) this_ty: Option<TypeId>,
+    pub(super) is_entrypoint: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LifecycleFrame {
+    pub(super) fn_decls: HashMap<BindingId, FunctionData>,
+    pub(super) fn_order: Vec<BindingId>,
+    pub(super) checked_fns: HashSet<BindingId>,
+    pub(super) fn_writes: HashMap<BindingId, HashMap<BindingId, TypeId>>,
+    pub(super) deferred: Vec<DeferredClosure>,
+    pub(super) is_module_root: bool,
+}
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn record_write(&mut self, binding: BindingId, ty: TypeId, is_for_let_update: bool) {
+        self.write_log.push(WriteLogEntry {
+            binding,
+            ty,
+            is_for_let_update,
+        });
+    }
+
+    pub(super) fn bump_heap_rev(&mut self, env: &mut FlowEnv, alloc: crate::heap::AllocId) {
+        env.heap.bump_rev(alloc);
+        self.heap_mut_log.push(HeapMutLogEntry { alloc });
+    }
+
+    pub(super) fn collect_for_let_bindings(&self, init: Option<StmtId>) -> Vec<BindingId> {
+        let mut out = Vec::new();
+        let Some(init_id) = init else {
+            return out;
+        };
+        if let Stmt::VarDecl { kind, declarators } = &self.hir.stmts[init_id.0 as usize]
+            && matches!(kind, BindingKind::Let | BindingKind::Const)
+        {
+            for d in declarators {
+                if let lyze_hir::Pattern::Ident(b) = d.pattern {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn collect_for_var_bindings(&self, init: Option<StmtId>) -> Vec<BindingId> {
+        let mut out = Vec::new();
+        let Some(init_id) = init else {
+            return out;
+        };
+        if let Stmt::VarDecl { kind, declarators } = &self.hir.stmts[init_id.0 as usize]
+            && matches!(kind, BindingKind::Var)
+        {
+            for d in declarators {
+                if let lyze_hir::Pattern::Ident(b) = d.pattern {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn mark_uninit_placeholder(&mut self, b: BindingId, init_ty: TypeId) {
+        self.binding_states.insert(
+            b,
+            BindingState::UninitPlaceholder(init_ty, self.branch_depth),
+        );
+    }
+
+    pub(super) fn is_uninit_placeholder(&self, b: BindingId) -> bool {
+        matches!(
+            self.binding_states.get(&b),
+            Some(BindingState::UninitPlaceholder(_, _))
+        )
+    }
+
+    pub(super) fn promote_binding_placeholder(
+        &mut self,
+        b: BindingId,
+        new_ty: TypeId,
+        env: &mut FlowEnv,
+        from_fn: Option<Box<str>>,
+    ) {
+        env.set_binding(b, new_ty);
+        let idx = b.0 as usize;
+        if let Some(slot) = self.base_binding_types.get_mut(idx) {
+            *slot = new_ty;
+        }
+        if let Some(slot) = self.init_binding_types.get_mut(idx) {
+            *slot = new_ty;
+        }
+        self.binding_states.insert(b, BindingState::Initialized);
+        if self.options.trace_flow {
+            let from_fn = from_fn.unwrap_or_default();
+            self.trace_event(
+                Some(b),
+                None,
+                crate::trace::FlowEventKind::SetupPromote { from_fn },
+                new_ty,
+            );
+        }
+    }
+
+    pub(super) fn promote_straight_line_if_uninit(
+        &mut self,
+        b: BindingId,
+        result_ty: TypeId,
+        env: &mut FlowEnv,
+    ) -> bool {
+        let Some(BindingState::UninitPlaceholder(placeholder_ty, decl_depth)) =
+            self.binding_states.get(&b).copied()
+        else {
+            return false;
+        };
+        if self.branch_depth != decl_depth {
+            return false;
+        }
+        if self.setup_call_depth > 0 {
+            return false;
+        }
+        if self.in_fn_depth != 0 && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0) {
+            return false;
+        }
+        let cur_ty = env.get_binding(b);
+        if cur_ty != placeholder_ty || !matches!(self.store.get(cur_ty), Ty::Undefined) {
+            return false;
+        }
+        if result_ty == TypeStore::UNKNOWN || self.store.is_nullable(result_ty) {
+            return false;
+        }
+        self.promote_binding_placeholder(b, result_ty, env, None);
+        self.record_write(b, result_ty, self.in_for_let_update);
+        true
+    }
+
+    pub(super) fn promote_after_if_join(&mut self, pre_uninit: &[BindingId], env: &mut FlowEnv) {
+        if env.terminated {
+            return;
+        }
+        for &b in pre_uninit {
+            let Some(BindingState::UninitPlaceholder(_, decl_depth)) =
+                self.binding_states.get(&b).copied()
+            else {
+                continue;
+            };
+            if self.branch_depth != decl_depth {
+                continue;
+            }
+            if self.in_fn_depth != 0
+                && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0)
+            {
+                continue;
+            }
+            let joined_ty = env.get_binding(b);
+            if joined_ty == TypeStore::UNKNOWN || self.store.is_nullable(joined_ty) {
+                continue;
+            }
+            self.promote_binding_placeholder(b, joined_ty, env, None);
+        }
+    }
+
+    pub(super) fn collect_frame_fn_decls(&mut self, stmts: &[StmtId]) {
+        for &stmt_id in stmts {
+            self.collect_frame_fn_decl(stmt_id);
+        }
+    }
+
+    fn collect_frame_fn_decl(&mut self, stmt_id: StmtId) {
+        match self.hir.stmts[stmt_id.0 as usize].clone() {
+            Stmt::FunctionDecl(func) => {
+                if let Some(b) = func.name
+                    && let Some(frame) = self.lifecycle_frames.last_mut()
+                    && !frame.fn_decls.contains_key(&b)
+                {
+                    frame.fn_decls.insert(b, func);
+                    frame.fn_order.push(b);
+                }
+            }
+            Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
+                self.collect_frame_fn_decl(d);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn infer_root_stmt_list(&mut self, stmts: &[StmtId], env: &mut FlowEnv) {
+        self.collect_frame_fn_decls(stmts);
+        self.infer_scoped_stmt_list(stmts, env);
+    }
+
+    pub(super) fn infer_scoped_stmt_list(&mut self, stmts: &[StmtId], env: &mut FlowEnv) {
+        for &stmt_id in stmts {
+            if env.terminated {
+                break;
+            }
+            let is_hoisted_named_fn = match &self.hir.stmts[stmt_id.0 as usize] {
+                Stmt::FunctionDecl(func) => func.name.is_some(),
+                Stmt::ExportNamed { decl: Some(d), .. }
+                | Stmt::ExportDefault { decl: Some(d), .. } => {
+                    matches!(&self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(f) if f.name.is_some())
+                }
+                _ => false,
+            };
+            if is_hoisted_named_fn {
+                continue;
+            }
+            self.infer_stmt(stmt_id, env);
+        }
+    }
+
+    pub(super) fn is_fn_in_any_frame(&self, b: BindingId) -> bool {
+        self.lifecycle_frames
+            .iter()
+            .rev()
+            .any(|f| f.fn_decls.contains_key(&b))
+    }
+
+    pub(super) fn infer_frame_fn_decl(
+        &mut self,
+        b: BindingId,
+        env: &mut FlowEnv,
+        is_sync_setup: bool,
+    ) {
+        if self.in_setup_fn_stack.contains(&b) {
+            return;
+        }
+        let Some(frame_idx) = self
+            .lifecycle_frames
+            .iter()
+            .rposition(|f| f.fn_decls.contains_key(&b))
+        else {
+            return;
+        };
+        if self.lifecycle_frames[frame_idx].checked_fns.contains(&b) {
+            return;
+        }
+        let Some(func) = self.lifecycle_frames[frame_idx].fn_decls.get(&b).cloned() else {
+            return;
+        };
+        let jsdoc = self.jsdoc_map.get(&b).copied();
+        let harvested = self.harvest_fn_this_props(&func);
+        if !harvested.is_empty() {
+            let nom = self.ensure_fn_prototype_nominal(b, env);
+            let mut inst_ty = self
+                .store
+                .nominal_instance_ty(nom)
+                .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            for prop in &harvested {
+                inst_ty = self
+                    .store
+                    .merge_object_prop(inst_ty, prop, TypeStore::DYNAMIC_OPEN_PROP);
+            }
+            self.store.set_nominal_instance_ty(nom, inst_ty);
+            self.fn_ctor_bindings.insert(b);
+        }
+
+        self.in_setup_fn_stack.insert(b);
+        if is_sync_setup {
+            self.setup_call_depth += 1;
+        }
+        let fn_ty = self.infer_function(&func, env, None, jsdoc);
+        if is_sync_setup {
+            self.setup_call_depth -= 1;
+        }
+        self.in_setup_fn_stack.remove(&b);
+        if let Some(frame) = self.lifecycle_frames.get_mut(frame_idx) {
+            frame.checked_fns.insert(b);
+        }
+        let existing_ty = env.get_binding(b);
+        let merged_fn_ty = match (
+            self.store.get(existing_ty).clone(),
+            self.store.get(fn_ty).clone(),
+        ) {
+            (Ty::Callable(old_c), Ty::Callable(mut new_c)) => {
+                for p in old_c.static_props {
+                    if !new_c.static_props.iter().any(|np| np.name == p.name) {
+                        new_c.static_props.push(p);
+                    }
+                }
+                if new_c.prototype_ty.is_none() {
+                    new_c.prototype_ty = old_c.prototype_ty;
+                }
+                if new_c.nominal.is_none() {
+                    new_c.nominal = old_c.nominal;
+                }
+                self.store.callable(new_c)
+            }
+            (Ty::Object(obj), Ty::Callable(mut new_c)) if !obj.properties.is_empty() => {
+                new_c.static_props = obj.properties;
+                self.store.callable(new_c)
+            }
+            _ => fn_ty,
+        };
+        self.define_binding_both(env, b, merged_fn_ty);
+        if self.hir.root_stmts.iter().any(|&sid| {
+            matches!(
+                self.hir.stmts[sid.0 as usize],
+                Stmt::ExportDefault { decl: Some(d), .. }
+                    if matches!(&self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(f) if f.name == Some(b))
+            )
+        }) {
+            self.default_export_ty = Some(fn_ty);
+        }
+
+        if is_sync_setup {
+            let mut visited = HashSet::new();
+            visited.insert(b);
+            let writes = self.compute_fn_definite_outer_writes(&func, 0, &mut visited);
+            if let Some(frame) = self.lifecycle_frames.get_mut(frame_idx) {
+                frame.fn_writes.insert(b, writes);
+            }
+        }
+    }
+
+    pub(super) fn maybe_run_sync_setup_call(
+        &mut self,
+        b: BindingId,
+        env: &mut FlowEnv,
+    ) -> Option<TypeId> {
+        if self.setup_call_depth >= MAX_SETUP_CALL_DEPTH {
+            return None;
+        }
+        let frame_idx = self
+            .lifecycle_frames
+            .iter()
+            .rposition(|f| f.fn_decls.contains_key(&b))?;
+        if self.in_setup_fn_stack.contains(&b) {
+            return None;
+        }
+
+        let is_same_frame = frame_idx + 1 == self.lifecycle_frames.len();
+        let apply_writes = is_same_frame || self.setup_call_depth > 0;
+        let pre_types: HashMap<BindingId, TypeId> = if apply_writes {
+            self.binding_states
+                .iter()
+                .filter_map(|(&wb, state)| match state {
+                    BindingState::UninitPlaceholder(_, _) => Some((wb, env.get_binding(wb))),
+                    BindingState::Initialized => None,
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
+        if !self.lifecycle_frames[frame_idx].checked_fns.contains(&b) {
+            self.infer_frame_fn_decl(b, env, apply_writes);
+        }
+
+        if apply_writes
+            && let Some(writes) = self
+                .lifecycle_frames
+                .get(frame_idx)
+                .and_then(|f| f.fn_writes.get(&b).cloned())
+        {
+            for (wb, written_ty) in writes {
+                if !self.is_uninit_placeholder(wb) {
+                    continue;
+                }
+                let Some(&pre_ty) = pre_types.get(&wb) else {
+                    continue;
+                };
+                if !matches!(self.store.get(pre_ty), Ty::Undefined | Ty::Null) {
+                    continue;
+                }
+                if self.store.is_nullable(written_ty) || written_ty == TypeStore::UNKNOWN {
+                    continue;
+                }
+                let from_fn = self.hir.bindings[b.0 as usize].name.clone();
+                self.promote_binding_placeholder(wb, written_ty, env, Some(from_fn));
+            }
+        }
+        self.base_binding_types
+            .get(b.0 as usize)
+            .copied()
+            .filter(|&ty| ty != TypeStore::UNKNOWN)
+    }
+
+    pub(super) fn build_callback_header(
+        &mut self,
+        func: &FunctionData,
+        contextual_sig: Option<&FnSig>,
+        jsdoc: Option<&lyze_hir::JsDocInfo>,
+    ) -> (TypeId, FnSig) {
+        let mut params = Vec::new();
+        let mut rest_param = None;
+        for (i, p) in func.params.iter().enumerate() {
+            let param_name = p
+                .binding
+                .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                .unwrap_or_else(|| "_".into());
+            let doc_param = jsdoc.and_then(|j| {
+                j.params
+                    .iter()
+                    .find(|dp| dp.name == param_name)
+                    .or_else(|| j.params.get(i))
+            });
+            let doc_ty = doc_param
+                .and_then(|dp| dp.ty.as_ref())
+                .map(|expr| self.eval_type(expr));
+            let ctx_ty = doc_ty
+                .or_else(|| contextual_sig.and_then(|s| s.params.get(i).map(|cp| cp.ty)))
+                .or_else(|| contextual_sig.and_then(|s| s.rest_param));
+            let ty = ctx_ty.unwrap_or_else(|| self.unannotated_param_ty());
+            let is_rest = p.is_rest || doc_param.is_some_and(|dp| dp.is_rest);
+            let is_optional = p.default.is_some() || doc_param.is_some_and(|dp| dp.optional);
+            if is_rest {
+                rest_param = Some(ty);
+            } else {
+                params.push(ParamTy {
+                    name: param_name,
+                    ty,
+                    optional: is_optional,
+                });
+            }
+        }
+        let ret = if let Some(exp) = jsdoc
+            .and_then(|j| j.returns.as_ref())
+            .map(|e| self.eval_type(e))
+        {
+            if func.is_async {
+                let inner = self.store.awaited(exp);
+                self.store.promise(inner)
+            } else {
+                exp
+            }
+        } else if let Some(cs) = contextual_sig {
+            cs.ret
+        } else if func.is_async {
+            let ph = self.placeholder_ty();
+            self.store.promise(ph)
+        } else {
+            self.placeholder_ty()
+        };
+        let mut sig = FnSig::simple(params, rest_param, ret);
+        sig.arity = if jsdoc.is_some_and(|j| !j.params.is_empty()) {
+            ArityMode::Declared
+        } else {
+            ArityMode::PlainJs
+        };
+        sig.call_kind = if func.is_arrow || func.is_async {
+            FnCallKind::NonConstructible
+        } else {
+            FnCallKind::Function
+        };
+        let ty = self.store.function(sig.clone());
+        (ty, sig)
+    }
+
+    pub(super) fn queue_deferred_closure(
+        &mut self,
+        expr_id: ExprId,
+        func: &FunctionData,
+        def_env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
+        sig: &FnSig,
+        is_entrypoint: bool,
+    ) {
+        if self.suppress_diagnostics {
+            return;
+        }
+        if let Some(frame) = self.lifecycle_frames.last_mut() {
+            frame.deferred.push(DeferredClosure {
+                expr_id,
+                func: func.clone(),
+                def_env: def_env.clone(),
+                capture_mark: self.write_log.len(),
+                heap_mut_mark: self.heap_mut_log.len(),
+                contextual_sig: contextual_sig.cloned(),
+                param_tys: sig.params.iter().map(|p| p.ty).collect(),
+                rest_param_ty: sig.rest_param,
+                expected_ret: None,
+                loop_vars: self.active_loop_vars.clone(),
+                this_ty: self.this_stack.last().copied(),
+                is_entrypoint,
+            });
+        }
+    }
+}
+
+pub(super) fn is_entrypoint_callback_call(
+    callee_prop: Option<&str>,
+    callee_name: Option<&str>,
+) -> bool {
+    if let Some(prop) = callee_prop
+        && matches!(
+            prop,
+            "addEventListener" | "setTimeout" | "setInterval" | "requestAnimationFrame"
+        )
+    {
+        return true;
+    }
+    if let Some(name) = callee_name
+        && matches!(
+            name,
+            "setTimeout" | "setInterval" | "queueMicrotask" | "requestAnimationFrame"
+        )
+    {
+        return true;
+    }
+    false
+}
+
+pub(super) fn is_event_handler_prop(prop: &str) -> bool {
+    prop.len() > 2 && prop.starts_with("on") && prop.as_bytes()[2].is_ascii_lowercase()
+}
+
+pub(super) fn is_sync_callback_call(callee_prop: Option<&str>) -> bool {
+    let Some(prop) = callee_prop else {
+        return false;
+    };
+    matches!(
+        prop,
+        "map"
+            | "filter"
+            | "forEach"
+            | "some"
+            | "every"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "flatMap"
+            | "reduce"
+            | "reduceRight"
+            | "sort"
+            | "toSorted"
+            | "replace"
+            | "replaceAll"
+            | "from"
+    )
+}
+
+pub(super) fn extract_fn_param_sig_hint(ty: TypeId, store: &TypeStore) -> Option<FnSig> {
+    match store.get(ty) {
+        Ty::Callable(c) => c.call_sigs.first().cloned(),
+        _ => None,
+    }
+}

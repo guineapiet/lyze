@@ -1,9 +1,14 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use lyze_hir::{AssignTarget, Expr, ExprId, FunctionData, ObjectProp, Stmt, StmtId};
+use lyze_hir::{
+    AssignTarget, ClassData, ClassMethodKind, Expr, ExprId, FunctionData, ObjectProp, Stmt, StmtId,
+};
 
 use crate::infer::{FlowEnv, InferCtx};
-use crate::ty::{CallableTy, FnCallKind, FnSig, NominalId, PropTy, Ty, TypeId, TypeStore};
+use crate::ty::{
+    ArityMode, CallableTy, FnCallKind, FnSig, NominalId, PropTy, PropVisibility, Ty, TypeId,
+    TypeStore,
+};
 
 use super::{PropEntry, prop_visibility};
 
@@ -249,9 +254,303 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    pub(in crate::infer) fn predeclare_class_skeleton(
+        &mut self,
+        class: &ClassData,
+        env: &mut FlowEnv,
+    ) {
+        let Some(b) = class.name else {
+            return;
+        };
+        let name = self.hir.bindings[b.0 as usize].name.clone();
+        let is_abstract = self.jsdoc_map.get(&b).is_some_and(|j| j.is_abstract);
+        let nom = self.alloc_module_nominal(name, None);
+
+        let mut props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();
+        let setter_names: HashSet<Box<str>> = class
+            .methods
+            .iter()
+            .filter(|m| !m.is_static && m.kind == ClassMethodKind::Set)
+            .map(|m| m.name.clone())
+            .collect();
+
+        for field in class.fields.iter().filter(|f| !f.is_static) {
+            let f_jsdoc = field.jsdoc.as_ref();
+            let ty = f_jsdoc
+                .and_then(|j| j.type_ann.as_ref())
+                .map(|expr| self.eval_type(expr))
+                .unwrap_or_else(|| self.placeholder_ty());
+            props.insert(
+                field.name.clone(),
+                PropEntry {
+                    ty,
+                    optional: false,
+                    readonly: f_jsdoc.is_some_and(|j| j.readonly),
+                    visibility: prop_visibility(&field.name, f_jsdoc),
+                },
+            );
+        }
+
+        for method in class.methods.iter().filter(|m| !m.is_static) {
+            if method.kind == ClassMethodKind::Set {
+                continue;
+            }
+            let m_jsdoc = method.jsdoc.as_ref();
+            let mut stub_sig = self.make_placeholder_fn_sig(&method.func, m_jsdoc);
+            if !self.options.strict
+                && m_jsdoc.is_none_or(|j| j.params.is_empty())
+                && stub_sig.rest_param.is_none()
+            {
+                for p in &mut stub_sig.params {
+                    p.optional = true;
+                }
+                if stub_sig.params.is_empty() {
+                    stub_sig.rest_param = Some(TypeStore::DYNAMIC_UNRESOLVED);
+                }
+            }
+            let stub_ty = match method.kind {
+                ClassMethodKind::Get => stub_sig.ret,
+                ClassMethodKind::Set => continue,
+                ClassMethodKind::Method => self.store.function(stub_sig),
+            };
+            let is_readonly = m_jsdoc.is_some_and(|j| j.readonly)
+                || (method.kind == ClassMethodKind::Get && !setter_names.contains(&method.name));
+            props.insert(
+                method.name.clone(),
+                PropEntry {
+                    ty: stub_ty,
+                    optional: false,
+                    readonly: is_readonly,
+                    visibility: prop_visibility(&method.name, m_jsdoc),
+                },
+            );
+        }
+
+        if let Some(ctor) = &class.constructor {
+            self.harvest_this_props_in_stmts(&ctor.body, &mut props);
+        }
+        for method in class.methods.iter().filter(|m| !m.is_static) {
+            self.harvest_this_props_in_stmts(&method.func.body, &mut props);
+        }
+
+        let prop_vec: Vec<PropTy> = props
+            .into_iter()
+            .map(|(k, v)| PropTy {
+                name: k,
+                ty: v.ty,
+                optional: v.optional,
+                readonly: v.readonly,
+                visibility: v.visibility,
+            })
+            .collect();
+        let inst_base = self.store.object_full(prop_vec, None, Some(nom));
+        let inst = if !self.options.strict {
+            self.store.set_object_open(inst_base, true)
+        } else {
+            inst_base
+        };
+        self.store.set_nominal_instance_ty(nom, inst);
+        self.class_instances.insert(b, inst);
+        let mut ctor_sig = FnSig::simple(vec![], None, inst);
+        ctor_sig.arity = ArityMode::PlainJs;
+        ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
+        let ctor = self.store.callable(CallableTy {
+            call_sigs: Vec::new(),
+            ctor_sigs: vec![ctor_sig],
+            is_abstract_ctor: is_abstract,
+            static_props: Vec::new(),
+            prototype_ty: Some(inst),
+            nominal: Some(nom),
+            open: !self.options.strict,
+        });
+        self.class_ctors.insert(b, ctor);
+        self.define_binding_both(env, b, ctor);
+    }
+
+    pub(super) fn try_apply_object_define_props_on_this(
+        &mut self,
+        call_eid: ExprId,
+        env: &mut FlowEnv,
+        instance_props: &mut BTreeMap<Box<str>, PropEntry>,
+    ) -> bool {
+        let Expr::Call { callee, args, .. } = self.hir.exprs[call_eid.0 as usize].clone() else {
+            return false;
+        };
+        let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone() else {
+            return false;
+        };
+        let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize] else {
+            return false;
+        };
+        if self.hir.references[ref_id.0 as usize].name.as_ref() != "Object" {
+            return false;
+        }
+        let Some(&arg0) = args.first() else {
+            return false;
+        };
+        if !matches!(self.hir.exprs[arg0.expr_id().0 as usize], Expr::This) {
+            return false;
+        }
+        if prop.as_ref() == "defineProperty"
+            && let Some(&arg1) = args.get(1)
+            && let Some(&arg2) = args.get(2)
+            && let Expr::Str(k) = self.hir.exprs[arg1.expr_id().0 as usize].clone()
+        {
+            self.apply_descriptor_on_prop(k, arg2.expr_id(), env, instance_props);
+            return true;
+        }
+        if prop.as_ref() == "defineProperties"
+            && let Some(&arg1) = args.get(1)
+            && let Expr::Object(props) = self.hir.exprs[arg1.expr_id().0 as usize].clone()
+        {
+            for p in props {
+                if let ObjectProp::Prop { key, value } = p {
+                    self.apply_descriptor_on_prop(key, value, env, instance_props);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn apply_descriptor_on_prop(
+        &mut self,
+        key: Box<str>,
+        desc_eid: ExprId,
+        env: &mut FlowEnv,
+        instance_props: &mut BTreeMap<Box<str>, PropEntry>,
+    ) {
+        let Expr::Object(desc_props) = self.hir.exprs[desc_eid.0 as usize].clone() else {
+            return;
+        };
+        let mut val_ty: Option<TypeId> = None;
+        let mut has_get = false;
+        let mut has_set = false;
+        let mut writable: Option<bool> = None;
+        for dp in desc_props {
+            let ObjectProp::Prop { key: dk, value: dv } = dp else {
+                continue;
+            };
+            match dk.as_ref() {
+                "value" => {
+                    let vt = self.infer_expr(dv, env, None);
+                    val_ty = Some(if vt == TypeStore::UNKNOWN {
+                        self.placeholder_ty()
+                    } else {
+                        vt
+                    });
+                }
+                "get" => {
+                    has_get = true;
+                    let gt = if let Expr::Function(f) = self.hir.exprs[dv.0 as usize].clone() {
+                        let jsdoc = self.expr_jsdoc.get(&dv).copied();
+                        let fn_ty = self.infer_method(&f, env, jsdoc);
+                        self.record_expr(dv, fn_ty)
+                    } else {
+                        self.infer_expr(dv, env, None)
+                    };
+                    if let Ty::Callable(c) = self.store.get(gt)
+                        && let Some(sig) = c.call_sigs.first()
+                    {
+                        val_ty = Some(sig.ret);
+                    }
+                }
+                "set" => {
+                    has_set = true;
+                    if let Expr::Function(f) = self.hir.exprs[dv.0 as usize].clone() {
+                        let jsdoc = self.expr_jsdoc.get(&dv).copied();
+                        let fn_ty = self.infer_method(&f, env, jsdoc);
+                        self.record_expr(dv, fn_ty);
+                    } else {
+                        let _ = self.infer_expr(dv, env, None);
+                    }
+                }
+                "writable" => {
+                    if let Expr::Bool(b) = self.hir.exprs[dv.0 as usize] {
+                        writable = Some(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let readonly = if has_get {
+            !has_set
+        } else {
+            writable == Some(false)
+        };
+        let ty = val_ty.unwrap_or_else(|| self.placeholder_ty());
+        instance_props.insert(
+            key,
+            PropEntry {
+                ty,
+                optional: false,
+                readonly,
+                visibility: PropVisibility::Public,
+            },
+        );
+    }
+
     pub(in crate::infer) fn harvest_fn_this_props(&self, func: &FunctionData) -> Vec<Box<str>> {
         let mut map = BTreeMap::new();
         self.harvest_this_props_in_stmts(&func.body, &mut map);
         map.into_keys().collect()
+    }
+
+    pub(in crate::infer) fn ensure_fn_prototype_nominal(
+        &mut self,
+        fn_b: lyze_hir::BindingId,
+        env: &mut FlowEnv,
+    ) -> NominalId {
+        let cur = env.get_binding(fn_b);
+        if let Ty::Callable(c) = self.store.get(cur).clone() {
+            if let Some(proto) = c.prototype_ty
+                && let Ty::Object(o) = self.store.get(proto)
+                && let Some(nom) = o.nominal
+            {
+                return nom;
+            }
+            let name = self.hir.bindings[fn_b.0 as usize].name.clone();
+            let nom = self.alloc_module_nominal(name, None);
+            let inst = self.store.open_object(Vec::new(), None, Some(nom));
+            self.store.set_nominal_instance_ty(nom, inst);
+            let mut updated = c;
+            updated.prototype_ty = Some(inst);
+            if updated.nominal.is_none() {
+                updated.nominal = Some(nom);
+            }
+            let new_ty = self.store.callable(updated);
+            self.define_binding_both(env, fn_b, new_ty);
+            return nom;
+        }
+        let name = self.hir.bindings[fn_b.0 as usize].name.clone();
+        let nom = self.alloc_module_nominal(name, None);
+        let inst = self.store.open_object(Vec::new(), None, Some(nom));
+        self.store.set_nominal_instance_ty(nom, inst);
+        nom
+    }
+
+    pub(in crate::infer) fn set_fn_prototype_ty(
+        &mut self,
+        fn_b: lyze_hir::BindingId,
+        inst_ty: TypeId,
+        env: &mut FlowEnv,
+    ) {
+        let cur = env.get_binding(fn_b);
+        if let Ty::Callable(mut c) = self.store.get(cur).clone() {
+            c.prototype_ty = Some(inst_ty);
+            let new_ty = self.store.callable(c);
+            self.define_binding_both(env, fn_b, new_ty);
+        }
+    }
+
+    pub(in crate::infer) fn mark_object_readonly(&mut self, ty: TypeId) -> TypeId {
+        if let Ty::Object(mut obj) = self.store.get(ty).clone() {
+            for p in &mut obj.properties {
+                p.readonly = true;
+            }
+            self.store.intern(Ty::Object(obj))
+        } else {
+            ty
+        }
     }
 }

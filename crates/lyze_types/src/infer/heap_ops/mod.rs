@@ -194,7 +194,7 @@ impl<'a> InferCtx<'a> {
                         }
                         env.heap.bump_rev(a);
                         self.heap_mut_log
-                            .push(super::temporal::HeapMutLogEntry { alloc: a });
+                            .push(super::lifecycle::HeapMutLogEntry { alloc: a });
                     }
                     return Some(recv_ty);
                 }
@@ -472,7 +472,7 @@ impl<'a> InferCtx<'a> {
             if !is_safe_readonly {
                 env.heap.invalidate_alloc(alloc, &self.store);
                 self.heap_mut_log
-                    .push(super::temporal::HeapMutLogEntry { alloc });
+                    .push(super::lifecycle::HeapMutLogEntry { alloc });
                 if self.options.trace_flow {
                     let b = match &self.hir.exprs[arg.0 as usize] {
                         Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize].resolved,

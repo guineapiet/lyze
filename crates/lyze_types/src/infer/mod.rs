@@ -6,10 +6,9 @@ mod expr;
 mod flow;
 mod func;
 mod heap_ops;
+mod lifecycle;
 mod narrow;
-mod setup;
 mod stmt;
-mod temporal;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -19,8 +18,8 @@ use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
 use crate::trace::{FlowEvent, FlowEventKind};
 use crate::ty::{
-    ArityMode, CallableTy, ExportArena, ExportedNominalDef, ExportedTy, FnCallKind, FnSig,
-    NominalId, ParamTy, Ty, TypeId, TypeStore, export_ty, import_nominal_arena, import_ty,
+    ArityMode, ExportArena, ExportedNominalDef, ExportedTy, FnCallKind, FnSig, NominalId, ParamTy,
+    Ty, TypeId, TypeStore, export_ty, import_nominal_arena, import_ty,
 };
 use crate::type_expr::eval_type_expr;
 use exports::{
@@ -28,7 +27,7 @@ use exports::{
     contains_unsupported_dts,
 };
 use flow::{FlowEnv, StoredPredicate};
-use temporal::{HeapMutLogEntry, TemporalFrame, WriteLogEntry};
+use lifecycle::{BindingState, HeapMutLogEntry, LifecycleFrame, WriteLogEntry};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TypeDiagCode {
@@ -203,7 +202,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) in_async_fn: bool,
     pub(super) write_log: Vec<WriteLogEntry>,
     pub(super) heap_mut_log: Vec<HeapMutLogEntry>,
-    pub(super) temporal_stack: Vec<TemporalFrame>,
+    pub(super) lifecycle_frames: Vec<LifecycleFrame>,
     pub(super) active_loop_vars: Vec<(BindingId, bool)>,
     pub(super) in_for_let_update: bool,
     pub(super) pending_expr_fact: Option<(ExprId, crate::heap::HeapFact)>,
@@ -211,13 +210,10 @@ pub(super) struct InferCtx<'a> {
         HashMap<ExprId, (crate::heap::AllocId, Vec<(TypeId, HeapDelta)>)>,
     pub(super) class_init_fields: HashMap<BindingId, BTreeMap<Box<str>, TypeId>>,
     pub(super) in_fn_depth: u32,
-    pub(super) top_level_fn_decls: HashMap<BindingId, FunctionData>,
-    pub(super) top_level_fn_order: Vec<BindingId>,
-    pub(super) checked_top_level_fns: HashSet<BindingId>,
+    pub(super) branch_depth: u32,
     pub(super) in_setup_fn_stack: HashSet<BindingId>,
     pub(super) setup_call_depth: u8,
-    pub(super) setup_fn_writes: HashMap<BindingId, HashMap<BindingId, TypeId>>,
-    pub(super) uninit_or_placeholder_bindings: HashSet<BindingId>,
+    pub(super) binding_states: HashMap<BindingId, BindingState>,
     pub(super) flow_events: Vec<FlowEvent>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
 }
@@ -312,20 +308,20 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         in_async_fn: false,
         write_log: Vec::new(),
         heap_mut_log: Vec::new(),
-        temporal_stack: vec![TemporalFrame::default()],
+        lifecycle_frames: vec![LifecycleFrame {
+            is_module_root: true,
+            ..LifecycleFrame::default()
+        }],
         active_loop_vars: Vec::new(),
         in_for_let_update: false,
         pending_expr_fact: None,
         pending_arm_deltas: HashMap::new(),
         class_init_fields: HashMap::new(),
         in_fn_depth: 0,
-        top_level_fn_decls: HashMap::new(),
-        top_level_fn_order: Vec::new(),
-        checked_top_level_fns: HashSet::new(),
+        branch_depth: 0,
         in_setup_fn_stack: HashSet::new(),
         setup_call_depth: 0,
-        setup_fn_writes: HashMap::new(),
-        uninit_or_placeholder_bindings: HashSet::new(),
+        binding_states: HashMap::new(),
         flow_events: Vec::new(),
         current_narrow_cond: None,
     };
@@ -344,9 +340,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     }
 
     ctx.predeclare_hoisted(&mut env);
-    ctx.collect_top_level_fn_decls(&hir.root_stmts);
     ctx.infer_root_stmt_list(&hir.root_stmts, &mut env);
-    ctx.drain_temporal_frame();
+    ctx.drain_lifecycle_frame(Some(&mut env));
 
     for i in 0..bind_len {
         if ctx.base_binding_types[i] == TypeStore::UNKNOWN {
@@ -553,28 +548,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Stmt::ClassDecl(class) => {
-                if let Some(b) = class.name {
-                    let name = self.hir.bindings[b.0 as usize].name.clone();
-                    let is_abstract = self.jsdoc_map.get(&b).is_some_and(|j| j.is_abstract);
-                    let nom = self.alloc_module_nominal(name, None);
-                    let inst = self.store.object_full(vec![], None, Some(nom));
-                    self.store.set_nominal_instance_ty(nom, inst);
-                    self.class_instances.insert(b, inst);
-                    let mut ctor_sig = FnSig::simple(vec![], None, inst);
-                    ctor_sig.arity = ArityMode::PlainJs;
-                    ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
-                    let ctor = self.store.callable(CallableTy {
-                        call_sigs: Vec::new(),
-                        ctor_sigs: vec![ctor_sig],
-                        is_abstract_ctor: is_abstract,
-                        static_props: Vec::new(),
-                        prototype_ty: Some(inst),
-                        nominal: Some(nom),
-                        open: !self.options.strict,
-                    });
-                    self.class_ctors.insert(b, ctor);
-                    self.define_binding_both(env, b, ctor);
-                }
+                self.predeclare_class_skeleton(class, env);
             }
             Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
                 self.predeclare_stmt(*d, env);

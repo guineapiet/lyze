@@ -57,24 +57,10 @@ impl<'a> InferCtx<'a> {
         contextual_sig: Option<&FnSig>,
         is_entrypoint: bool,
     ) -> TypeId {
-        let saved_suppress = self.suppress_diagnostics;
-        self.suppress_diagnostics = true;
-        let ty = self.infer_function_inner(
-            func,
-            env,
-            contextual_sig,
-            None,
-            true,
-            true,
-            is_entrypoint,
-            false,
-        );
-        self.suppress_diagnostics = saved_suppress;
-        if !saved_suppress
-            && let Ty::Callable(c) = self.store.get(ty).clone()
-            && let Some(sig) = c.call_sigs.first()
-        {
-            self.queue_deferred_closure(expr_id, func, env, contextual_sig, sig, is_entrypoint);
+        let jsdoc = self.expr_jsdoc.get(&expr_id).copied();
+        let (ty, sig) = self.build_callback_header(func, contextual_sig, jsdoc);
+        if !self.suppress_diagnostics {
+            self.queue_deferred_closure(expr_id, func, env, contextual_sig, &sig, is_entrypoint);
         }
         ty
     }
@@ -209,9 +195,11 @@ impl<'a> InferCtx<'a> {
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
         self.throws_stack.push((Vec::new(), false));
-        self.temporal_stack
-            .push(super::temporal::TemporalFrame::default());
+        self.lifecycle_frames
+            .push(super::lifecycle::LifecycleFrame::default());
         self.in_fn_depth += 1;
+        let prev_branch_depth = self.branch_depth;
+        self.branch_depth = 0;
         if let Some(expr_body) = func.expr_body {
             let ty = self.infer_expr(expr_body, &mut fn_env, None);
             if let Some(exp) = body_expected_ret
@@ -243,10 +231,11 @@ impl<'a> InferCtx<'a> {
             self.infer_stmt_list(&func.body, &mut fn_env);
         }
         if skip_temporal_drain {
-            let _ = self.temporal_stack.pop();
+            let _ = self.lifecycle_frames.pop();
         } else {
-            self.drain_temporal_frame();
+            self.drain_lifecycle_frame(Some(&mut fn_env));
         }
+        self.branch_depth = prev_branch_depth;
         self.in_fn_depth -= 1;
         let (collected_throws, _) = self.throws_stack.pop().unwrap_or_default();
         self.return_expected_stack.pop();

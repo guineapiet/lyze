@@ -182,9 +182,9 @@ impl<'a> InferCtx<'a> {
             ),
             _ => (None, None),
         };
-        let is_deferred_call = super::temporal::is_deferred_callback_call(callee_prop, callee_name);
+        let is_deferred_call = !super::lifecycle::is_sync_callback_call(callee_prop);
         let is_entrypoint_call =
-            super::temporal::is_entrypoint_callback_call(callee_prop, callee_name);
+            super::lifecycle::is_entrypoint_callback_call(callee_prop, callee_name);
         if optional && self.store.is_nullable(callee_ty) {
             let non_null = self.store.remove_nullish(callee_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
@@ -508,7 +508,7 @@ impl<'a> InferCtx<'a> {
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
                     let ctx_sig = ctx
-                        .and_then(|c| super::temporal::extract_fn_param_sig_hint(c, &self.store));
+                        .and_then(|c| super::lifecycle::extract_fn_param_sig_hint(c, &self.store));
                     let ty = self.infer_deferred_callback(
                         a,
                         &func,

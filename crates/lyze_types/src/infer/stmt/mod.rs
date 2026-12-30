@@ -10,22 +10,48 @@ use super::{FlowEnv, InferCtx, TypeDiagCode};
 impl<'a> InferCtx<'a> {
     pub(super) fn infer_stmt_list(&mut self, stmts: &[StmtId], env: &mut FlowEnv) {
         for &stmt_id in stmts {
-            if let Stmt::FunctionDecl(func) = &self.hir.stmts[stmt_id.0 as usize]
-                && let Some(b) = func.name
-                && matches!(
-                    self.store.get(env.get_binding(b)),
-                    Ty::Unknown | Ty::Dynamic(_)
-                )
-            {
-                let jsdoc = self.jsdoc_map.get(&b).copied();
-                let sig = self.make_placeholder_fn_sig(func, jsdoc);
-                let ty = self.store.function(sig);
-                self.define_binding_both(env, b, ty);
+            match self.hir.stmts[stmt_id.0 as usize].clone() {
+                Stmt::FunctionDecl(func) => {
+                    if let Some(b) = func.name
+                        && matches!(
+                            self.store.get(env.get_binding(b)),
+                            Ty::Unknown | Ty::Dynamic(_)
+                        )
+                    {
+                        let jsdoc = self.jsdoc_map.get(&b).copied();
+                        let sig = self.make_placeholder_fn_sig(&func, jsdoc);
+                        let ty = self.store.function(sig);
+                        self.define_binding_both(env, b, ty);
+                    }
+                    if self.branch_depth == 0
+                        && let Some(b) = func.name
+                        && let Some(frame) = self.lifecycle_frames.last_mut()
+                        && !frame.fn_decls.contains_key(&b)
+                    {
+                        frame.fn_decls.insert(b, func);
+                        frame.fn_order.push(b);
+                    }
+                }
+                Stmt::ClassDecl(class) if self.branch_depth == 0 => {
+                    if let Some(b) = class.name
+                        && !self.class_instances.contains_key(&b)
+                    {
+                        self.predeclare_class_skeleton(&class, env);
+                    }
+                }
+                _ => {}
             }
         }
         for &stmt_id in stmts {
             if env.terminated {
                 break;
+            }
+            if self.branch_depth == 0
+                && let Stmt::FunctionDecl(func) = &self.hir.stmts[stmt_id.0 as usize]
+                && let Some(b) = func.name
+                && self.is_fn_in_any_frame(b)
+            {
+                continue;
             }
             self.infer_stmt(stmt_id, env);
         }
@@ -56,16 +82,35 @@ impl<'a> InferCtx<'a> {
                 alternate,
             } => {
                 let _ = self.infer_expr(test, env, None);
+                let pre_uninit: Vec<lyze_hir::BindingId> = self
+                    .binding_states
+                    .iter()
+                    .filter_map(|(&b, state)| match state {
+                        super::lifecycle::BindingState::UninitPlaceholder(_, decl_depth)
+                            if *decl_depth == self.branch_depth
+                                && matches!(
+                                    self.store.get(env.get_binding(b)),
+                                    Ty::Undefined | Ty::Null
+                                ) =>
+                        {
+                            Some(b)
+                        }
+                        _ => None,
+                    })
+                    .collect();
                 let mut then_env = env.clone();
                 let mut else_env = env.clone();
                 self.apply_condition_narrowing(test, true, &mut then_env);
                 self.apply_condition_narrowing(test, false, &mut else_env);
 
+                self.branch_depth += 1;
                 self.infer_stmt(consequent, &mut then_env);
                 if let Some(alt) = alternate {
                     self.infer_stmt(alt, &mut else_env);
                 }
+                self.branch_depth -= 1;
                 *env = then_env.join(&else_env, &mut self.store);
+                self.promote_after_if_join(&pre_uninit, env);
             }
             Stmt::Switch {
                 discriminant,
@@ -458,11 +503,14 @@ impl<'a> InferCtx<'a> {
                 );
             }
             if let Pattern::Ident(b) = &decl.pattern
-                && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0)
                 && annotated_ty.is_none()
+                && matches!(
+                    self.hir.bindings[b.0 as usize].kind,
+                    lyze_hir::BindingKind::Let | lyze_hir::BindingKind::Var
+                )
                 && matches!(self.store.get(init_ty), Ty::Undefined | Ty::Null)
             {
-                self.uninit_or_placeholder_bindings.insert(*b);
+                self.mark_uninit_placeholder(*b, init_ty);
             }
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
                 if let Some((pid, fact)) = self.pending_expr_fact.take()

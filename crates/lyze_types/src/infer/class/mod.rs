@@ -142,14 +142,20 @@ impl<'a> InferCtx<'a> {
 
         let mut literal_init_fields: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
         let mut annotated_fields: HashSet<Box<str>> = HashSet::new();
+        let mut annotated_nullable_fields: HashSet<Box<str>> = HashSet::new();
         let mut placeholder_null_fields: HashSet<Box<str>> = HashSet::new();
         for field in &class.fields {
             let f_jsdoc = field.jsdoc.as_ref();
             let ann_ty = f_jsdoc
                 .and_then(|j| j.type_ann.as_ref())
                 .map(|expr| self.eval_type(expr));
-            if ann_ty.is_some() && !field.is_static {
+            if let Some(a) = ann_ty
+                && !field.is_static
+            {
                 annotated_fields.insert(field.name.clone());
+                if self.store.is_nullable(a) {
+                    annotated_nullable_fields.insert(field.name.clone());
+                }
             }
             let field_ty = if let Some(init) = field.init {
                 let raw = self.infer_expr(init, env, ann_ty);
@@ -193,6 +199,24 @@ impl<'a> InferCtx<'a> {
             self.class_init_fields.insert(b, literal_init_fields);
         }
 
+        let instance_setter_names: HashSet<Box<str>> = class
+            .methods
+            .iter()
+            .filter(|m| !m.is_static && m.kind == ClassMethodKind::Set)
+            .map(|m| m.name.clone())
+            .collect();
+        let static_setter_names: HashSet<Box<str>> = class
+            .methods
+            .iter()
+            .filter(|m| m.is_static && m.kind == ClassMethodKind::Set)
+            .map(|m| m.name.clone())
+            .collect();
+        let parent_writable_names: HashSet<Box<str>> = instance_props
+            .iter()
+            .filter(|(_, entry)| !entry.readonly)
+            .map(|(name, _)| name.clone())
+            .collect();
+
         for method in class.methods.iter().filter(|m| !m.is_static) {
             let m_jsdoc = method.jsdoc.as_ref();
             let mut stub_sig = self.make_placeholder_fn_sig(&method.func, m_jsdoc);
@@ -212,13 +236,15 @@ impl<'a> InferCtx<'a> {
                 ClassMethodKind::Set => continue,
                 ClassMethodKind::Method => self.store.function(stub_sig),
             };
+            let has_setter_in_chain = instance_setter_names.contains(&method.name)
+                || parent_writable_names.contains(&method.name);
             instance_props.insert(
                 method.name.clone(),
                 PropEntry {
                     ty: stub_ty,
                     optional: false,
                     readonly: m_jsdoc.is_some_and(|j| j.readonly)
-                        || method.kind == ClassMethodKind::Get,
+                        || (method.kind == ClassMethodKind::Get && !has_setter_in_chain),
                     visibility: prop_visibility(&method.name, m_jsdoc),
                 },
             );
@@ -272,8 +298,37 @@ impl<'a> InferCtx<'a> {
             self.current_class_nominal.push(nom);
             self.super_parent_stack.push(parent_nom);
             self.super_ctor_stack.push(super_ctor_ty);
+            self.lifecycle_frames
+                .push(super::lifecycle::LifecycleFrame::default());
+            self.collect_frame_fn_decls(&ctor.body);
+            let prev_branch_depth = self.branch_depth;
+            self.branch_depth = 0;
 
             for &sid in &ctor.body {
+                if let Stmt::FunctionDecl(f) = &self.hir.stmts[sid.0 as usize]
+                    && f.name.is_some()
+                {
+                    continue;
+                }
+                if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                    && self.try_apply_object_define_props_on_this(
+                        eid,
+                        &mut ctor_env,
+                        &mut instance_props,
+                    )
+                {
+                    let updated_inst = build_object_from_entries(
+                        &mut self.store,
+                        &instance_props,
+                        Some(nom),
+                        true,
+                    );
+                    if let Some(slot) = self.this_stack.last_mut() {
+                        *slot = updated_inst;
+                    }
+                    self.store.set_nominal_instance_ty(nom, updated_inst);
+                    continue;
+                }
                 if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
                     && let Expr::Assign {
                         target: AssignTarget::Member { object, prop },
@@ -295,9 +350,12 @@ impl<'a> InferCtx<'a> {
                     let ann_ty = e_jsdoc
                         .and_then(|j| j.type_ann.as_ref())
                         .map(|expr| self.eval_type(expr));
-                    if ann_ty.is_some() {
+                    if let Some(a) = ann_ty {
                         annotated_fields.insert(prop.clone());
                         placeholder_null_fields.remove(&prop);
+                        if self.store.is_nullable(a) {
+                            annotated_nullable_fields.insert(prop.clone());
+                        }
                     }
                     let val_ty = self.infer_expr(value, &mut ctor_env, ann_ty);
                     if ann_ty.is_none()
@@ -341,6 +399,8 @@ impl<'a> InferCtx<'a> {
                 self.infer_stmt(sid, &mut ctor_env);
             }
 
+            self.drain_lifecycle_frame(Some(&mut ctor_env));
+            self.branch_depth = prev_branch_depth;
             self.super_ctor_stack.pop();
             self.super_parent_stack.pop();
             self.current_class_nominal.pop();
@@ -362,15 +422,57 @@ impl<'a> InferCtx<'a> {
             method_env.set_binding(b, prelim_ctor_ty);
         }
 
-        for method in class.methods.iter().filter(|m| !m.is_static) {
+        let instance_methods: Vec<&lyze_hir::ClassMethod> =
+            class.methods.iter().filter(|m| !m.is_static).collect();
+        let method_order = super::lifecycle::topo::sort_class_methods(self.hir, &instance_methods);
+        let init_narrowed_fields = super::lifecycle::init_view::compute_monotonic_init_fields(
+            self.hir,
+            &self.store,
+            class,
+            &annotated_nullable_fields,
+            &self.expr_types,
+            self.options.strict,
+        );
+        let narrowed_this_ty = if !init_narrowed_fields.is_empty() {
+            let mut narrowed_props = instance_props.clone();
+            for fname in &init_narrowed_fields {
+                if let Some(entry) = narrowed_props.get_mut(fname) {
+                    let non_null = self.store.remove_nullish(entry.ty);
+                    if !matches!(self.store.get(non_null), Ty::Never) {
+                        entry.ty = non_null;
+                    }
+                }
+            }
+            Some(build_object_from_entries(
+                &mut self.store,
+                &narrowed_props,
+                Some(nom),
+                true,
+            ))
+        } else {
+            None
+        };
+
+        for &m_idx in &method_order {
+            let method = instance_methods[m_idx];
             let m_jsdoc = method.jsdoc.as_ref();
-            self.this_stack.push(current_inst);
+            let this_ty = if let Some(n_ty) = narrowed_this_ty
+                && !super::lifecycle::init_view::is_init_excluded_method(&method.name)
+            {
+                n_ty
+            } else {
+                build_object_from_entries(&mut self.store, &instance_props, Some(nom), true)
+            };
+            self.this_stack.push(this_ty);
             self.current_class_nominal.push(nom);
             self.super_parent_stack.push(parent_nom);
             let m_fn_ty = self.infer_method(&method.func, &method_env, m_jsdoc);
             self.super_parent_stack.pop();
             self.current_class_nominal.pop();
             self.this_stack.pop();
+            if method.kind == ClassMethodKind::Set {
+                continue;
+            }
             let prop_ty = match method.kind {
                 ClassMethodKind::Get => match self.store.get(m_fn_ty) {
                     Ty::Callable(c) => c
@@ -380,21 +482,47 @@ impl<'a> InferCtx<'a> {
                         .unwrap_or_else(|| self.placeholder_ty()),
                     _ => self.placeholder_ty(),
                 },
-                ClassMethodKind::Set => {
-                    continue;
-                }
+                ClassMethodKind::Set => unreachable!(),
                 ClassMethodKind::Method => m_fn_ty,
             };
+            let has_setter_in_chain = instance_setter_names.contains(&method.name)
+                || parent_writable_names.contains(&method.name);
             instance_props.insert(
                 method.name.clone(),
                 PropEntry {
                     ty: prop_ty,
                     optional: false,
                     readonly: m_jsdoc.is_some_and(|j| j.readonly)
-                        || method.kind == ClassMethodKind::Get,
+                        || (method.kind == ClassMethodKind::Get && !has_setter_in_chain),
                     visibility: prop_visibility(&method.name, m_jsdoc),
                 },
             );
+            if !placeholder_null_fields.is_empty() && !self.options.strict {
+                let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
+                self.collect_this_writes_in_stmts(&method.func.body, &mut method_writes);
+                for prop_name in &placeholder_null_fields {
+                    if annotated_fields.contains(prop_name) {
+                        continue;
+                    }
+                    let Some(written_tys) = method_writes.get(prop_name) else {
+                        continue;
+                    };
+                    let non_null_tys: Vec<TypeId> = written_tys
+                        .iter()
+                        .copied()
+                        .filter(|&t| t != TypeStore::UNKNOWN && !self.store.is_nullable(t))
+                        .collect();
+                    if non_null_tys.is_empty() {
+                        continue;
+                    }
+                    let merged_non_null = self.store.union(non_null_tys);
+                    if let Some(entry) = instance_props.get_mut(prop_name)
+                        && matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined)
+                    {
+                        entry.ty = merged_non_null;
+                    }
+                }
+            }
         }
 
         if !placeholder_null_fields.is_empty() {
@@ -479,7 +607,8 @@ impl<'a> InferCtx<'a> {
                     ty: prop_ty,
                     optional: false,
                     readonly: m_jsdoc.is_some_and(|j| j.readonly)
-                        || method.kind == ClassMethodKind::Get,
+                        || (method.kind == ClassMethodKind::Get
+                            && !static_setter_names.contains(&method.name)),
                     visibility: prop_visibility(&method.name, m_jsdoc),
                 },
             );
@@ -495,62 +624,5 @@ impl<'a> InferCtx<'a> {
             self.class_ctors.insert(b, ctor_ty);
         }
         ctor_ty
-    }
-    pub(super) fn ensure_fn_prototype_nominal(
-        &mut self,
-        fn_b: lyze_hir::BindingId,
-        env: &mut FlowEnv,
-    ) -> NominalId {
-        let cur = env.get_binding(fn_b);
-        if let Ty::Callable(c) = self.store.get(cur).clone() {
-            if let Some(proto) = c.prototype_ty
-                && let Ty::Object(o) = self.store.get(proto)
-                && let Some(nom) = o.nominal
-            {
-                return nom;
-            }
-            let name = self.hir.bindings[fn_b.0 as usize].name.clone();
-            let nom = self.alloc_module_nominal(name, None);
-            let inst = self.store.open_object(Vec::new(), None, Some(nom));
-            self.store.set_nominal_instance_ty(nom, inst);
-            let mut updated = c;
-            updated.prototype_ty = Some(inst);
-            if updated.nominal.is_none() {
-                updated.nominal = Some(nom);
-            }
-            let new_ty = self.store.callable(updated);
-            self.define_binding_both(env, fn_b, new_ty);
-            return nom;
-        }
-        let name = self.hir.bindings[fn_b.0 as usize].name.clone();
-        let nom = self.alloc_module_nominal(name, None);
-        let inst = self.store.open_object(Vec::new(), None, Some(nom));
-        self.store.set_nominal_instance_ty(nom, inst);
-        nom
-    }
-
-    pub(super) fn set_fn_prototype_ty(
-        &mut self,
-        fn_b: lyze_hir::BindingId,
-        inst_ty: TypeId,
-        env: &mut FlowEnv,
-    ) {
-        let cur = env.get_binding(fn_b);
-        if let Ty::Callable(mut c) = self.store.get(cur).clone() {
-            c.prototype_ty = Some(inst_ty);
-            let new_ty = self.store.callable(c);
-            self.define_binding_both(env, fn_b, new_ty);
-        }
-    }
-
-    pub(super) fn mark_object_readonly(&mut self, ty: TypeId) -> TypeId {
-        if let Ty::Object(mut obj) = self.store.get(ty).clone() {
-            for p in &mut obj.properties {
-                p.readonly = true;
-            }
-            self.store.intern(Ty::Object(obj))
-        } else {
-            ty
-        }
     }
 }

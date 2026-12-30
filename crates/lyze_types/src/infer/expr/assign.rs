@@ -2,7 +2,7 @@ use lyze_hir::{AssignOp, AssignTarget, BindingKind, Expr, ExprId};
 
 use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
-use crate::infer::{FlowEnv, InferCtx, TypeDiagCode, temporal};
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode, lifecycle};
 
 impl<'a> InferCtx<'a> {
     pub(super) fn check_readonly_write(
@@ -106,7 +106,7 @@ impl<'a> InferCtx<'a> {
 
         let is_on_handler = matches!(
             &target,
-            AssignTarget::Member { prop, .. } if temporal::is_event_handler_prop(prop)
+            AssignTarget::Member { prop, .. } if lifecycle::is_event_handler_prop(prop)
         );
         let val_ty = if is_on_handler
             && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
@@ -147,7 +147,9 @@ impl<'a> InferCtx<'a> {
                         }
                         AssignOp::OtherAssign => TypeStore::NUMBER,
                     };
-                    self.assign_binding_both(env, b, result_ty);
+                    if !self.promote_straight_line_if_uninit(b, result_ty, env) {
+                        self.assign_binding_both(env, b, result_ty);
+                    }
                     self.trace_event(
                         Some(b),
                         Some(expr_id),
@@ -339,6 +341,35 @@ impl<'a> InferCtx<'a> {
                             }
                             c.open = true;
                             let updated = self.store.callable(c);
+                            self.define_binding_both(env, b, updated);
+                        }
+                        Ty::Union(members)
+                            if members
+                                .iter()
+                                .all(|&m| matches!(self.store.get(m), Ty::Callable(_))) =>
+                        {
+                            let mut new_members = Vec::with_capacity(members.len());
+                            for m in members {
+                                if let Ty::Callable(mut c) = self.store.get(m).clone() {
+                                    if let Some(existing) =
+                                        c.static_props.iter_mut().find(|p| p.name == prop)
+                                    {
+                                        existing.ty = self.store.union([existing.ty, widened]);
+                                        existing.optional = false;
+                                    } else {
+                                        c.static_props.push(PropTy {
+                                            name: prop.clone(),
+                                            ty: widened,
+                                            optional: false,
+                                            readonly: false,
+                                            visibility: PropVisibility::Public,
+                                        });
+                                    }
+                                    c.open = true;
+                                    new_members.push(self.store.callable(c));
+                                }
+                            }
+                            let updated = self.store.union(new_members);
                             self.define_binding_both(env, b, updated);
                         }
                         _ => {}
