@@ -222,6 +222,7 @@ fn process_embedded_script(
     script: &ScriptDescriptor,
     base_offset: u32,
     options: CheckOptions,
+    trace_flow: bool,
     structure: &lyze_hir::HtmlStructure,
     env: Option<&ClassicGlobalEnv>,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
@@ -263,6 +264,7 @@ fn process_embedded_script(
             imported_types,
             cjs_requires: Vec::new(),
             html_dom,
+            trace_flow,
         },
     );
 
@@ -321,8 +323,37 @@ pub(crate) fn check_html_file(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<InferredUnit> {
     let mut inferred = options.verify_invariants.then(Vec::new);
-    run_html_file(db, file, options, Some(diagnostics), inferred.as_mut());
+    run_html_file(
+        db,
+        file,
+        options,
+        false,
+        Some(diagnostics),
+        inferred.as_mut(),
+    );
     inferred.unwrap_or_default()
+}
+
+pub(crate) fn check_html_file_with_stats(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Vec<InferredUnit>, lyze_types::EpistemicStats) {
+    let mut inferred = Vec::new();
+    run_html_file(
+        db,
+        file,
+        options,
+        false,
+        Some(diagnostics),
+        Some(&mut inferred),
+    );
+    let mut stats = lyze_types::EpistemicStats::default();
+    for unit in &inferred {
+        stats.merge(&lyze_types::EpistemicStats::compute(&unit.inference));
+    }
+    (inferred, stats)
 }
 
 pub(crate) fn infer_html_units(
@@ -331,13 +362,23 @@ pub(crate) fn infer_html_units(
     options: CheckOptions,
     inferred: &mut Vec<InferredUnit>,
 ) {
-    run_html_file(db, file, options, None, Some(inferred));
+    run_html_file(db, file, options, false, None, Some(inferred));
+}
+
+pub(crate) fn infer_html_units_with_trace(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    inferred: &mut Vec<InferredUnit>,
+) {
+    run_html_file(db, file, options, true, None, Some(inferred));
 }
 
 fn run_html_file(
     db: &dyn Db,
     file: SourceFile,
     options: CheckOptions,
+    trace_flow: bool,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
     mut inferred: Option<&mut Vec<InferredUnit>>,
 ) {
@@ -484,6 +525,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            trace_flow,
             structure,
             Some(&env),
             diagnostics.as_deref_mut(),
@@ -548,6 +590,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            trace_flow,
             structure,
             Some(&env),
             diagnostics.as_deref_mut(),
@@ -597,6 +640,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            trace_flow,
             structure,
             Some(&env),
             diagnostics.as_deref_mut(),
@@ -617,6 +661,7 @@ fn run_html_file(
             script,
             base_offset,
             options,
+            trace_flow,
             structure,
             None,
             diagnostics.as_deref_mut(),

@@ -17,6 +17,7 @@ use lyze_hir::{BindingId, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, Stmt, 
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
 use crate::summary::{CallThrowInfo, ExportedFnSummary, HeapDelta};
+use crate::trace::{FlowEvent, FlowEventKind};
 use crate::ty::{
     ArityMode, ExportedTy, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore, export_ty, import_ty,
 };
@@ -109,6 +110,7 @@ pub struct InferOptions {
     pub imported_types: Vec<(BindingId, ExportedTy)>,
     pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
+    pub trace_flow: bool,
 }
 
 impl Default for InferOptions {
@@ -120,6 +122,7 @@ impl Default for InferOptions {
             imported_types: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
+            trace_flow: false,
         }
     }
 }
@@ -139,6 +142,7 @@ pub struct UnitInferenceResult {
     pub call_throws: HashMap<ExprId, CallThrowInfo>,
     pub call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub throw_messages: HashMap<Box<str>, Box<str>>,
+    pub flow_events: Vec<FlowEvent>,
 }
 
 const MAX_LIFECYCLE_LITERALS: usize = 4;
@@ -208,6 +212,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) setup_call_depth: u8,
     pub(super) setup_fn_writes: HashMap<BindingId, HashMap<BindingId, TypeId>>,
     pub(super) uninit_or_placeholder_bindings: HashSet<BindingId>,
+    pub(super) flow_events: Vec<FlowEvent>,
+    pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -313,6 +319,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         setup_call_depth: 0,
         setup_fn_writes: HashMap::new(),
         uninit_or_placeholder_bindings: HashSet::new(),
+        flow_events: Vec::new(),
+        current_narrow_cond: None,
     };
 
     let init_ty = if options.strict {
@@ -395,6 +403,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         call_throws: ctx.call_throws,
         call_rejects: ctx.call_rejects,
         throw_messages: ctx.throw_messages,
+        flow_events: ctx.flow_events,
     }
 }
 
@@ -414,6 +423,27 @@ impl<'a> InferCtx<'a> {
             expr,
             message,
             help,
+        });
+    }
+
+    pub(super) fn trace_event(
+        &mut self,
+        binding: Option<BindingId>,
+        expr: Option<ExprId>,
+        kind: FlowEventKind,
+        ty: TypeId,
+    ) {
+        if !self.options.trace_flow {
+            return;
+        }
+        let binding_name = binding.map(|b| self.hir.bindings[b.0 as usize].name.clone());
+        let ty_str = self.store.display(ty).into_boxed_str();
+        self.flow_events.push(FlowEvent {
+            binding,
+            binding_name,
+            expr,
+            kind,
+            ty: ty_str,
         });
     }
 

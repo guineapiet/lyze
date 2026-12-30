@@ -1,4 +1,5 @@
 mod builtins;
+pub mod explain;
 mod html;
 mod invariants;
 mod modules;
@@ -19,7 +20,13 @@ use lyze_hir::{
 use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
 
 use crate::builtins::{is_builtin_global, is_node_cjs_global};
-use crate::html::{check_html_file, infer_html_units};
+pub use crate::explain::{
+    BindingFlowSummary, CallableAnatomy, ExplainDiag, ExplainReport, HotspotEntry, PointExplain,
+    TimelineEntry, TypeAnatomy, explain_file,
+};
+use crate::html::{
+    check_html_file, check_html_file_with_stats, infer_html_units, infer_html_units_with_trace,
+};
 use crate::invariants::verify_file_invariants;
 pub use crate::modules::{
     ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
@@ -27,6 +34,7 @@ pub use crate::modules::{
 };
 use crate::modules::{resolve_unit_imports, resolve_unit_requires};
 pub(crate) use crate::rules::{check_unit_hir, push_type_diagnostics};
+pub use lyze_types::EpistemicStats;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckOptions {
@@ -93,13 +101,38 @@ pub fn check_file_with_options(
     file: SourceFile,
     options: CheckOptions,
 ) -> Vec<Diagnostic> {
+    check_file_impl(db, file, options, false).0
+}
+
+pub fn check_file_with_options_and_stats(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+) -> (Vec<Diagnostic>, EpistemicStats) {
+    check_file_impl(db, file, options, true)
+}
+
+fn check_file_impl(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    collect_stats: bool,
+) -> (Vec<Diagnostic>, EpistemicStats) {
     let mut diagnostics = Vec::new();
     let mut verified_units = Vec::new();
+    let mut stats = EpistemicStats::default();
     let kind = file.kind(db);
 
     match kind {
         FileKind::Html => {
-            verified_units = check_html_file(db, file, options, &mut diagnostics);
+            if collect_stats {
+                let (units, html_stats) =
+                    check_html_file_with_stats(db, file, options, &mut diagnostics);
+                verified_units = units;
+                stats = html_stats;
+            } else {
+                verified_units = check_html_file(db, file, options, &mut diagnostics);
+            }
         }
         FileKind::Js | FileKind::Jsx | FileKind::Dts => {
             let unit = JsUnit::Standalone(file);
@@ -141,8 +174,12 @@ pub fn check_file_with_options(
                     imported_types,
                     cjs_requires,
                     html_dom: None,
+                    trace_flow: false,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
+                if collect_stats {
+                    stats = EpistemicStats::compute(&inference);
+                }
                 push_type_diagnostics(
                     &inference.diagnostics,
                     &source_map,
@@ -175,15 +212,36 @@ pub fn check_file_with_options(
         verify_file_invariants(db, file, &diagnostics, &verified_units);
     }
 
-    diagnostics
+    (diagnostics, stats)
 }
 
 pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<InferredUnit> {
+    infer_file_units_impl(db, file, options, false)
+}
+
+pub(crate) fn infer_file_units_with_trace(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+) -> Vec<InferredUnit> {
+    infer_file_units_impl(db, file, options, true)
+}
+
+fn infer_file_units_impl(
+    db: &dyn Db,
+    file: SourceFile,
+    options: CheckOptions,
+    trace_flow: bool,
+) -> Vec<InferredUnit> {
     let kind = file.kind(db);
     match kind {
         FileKind::Html => {
             let mut units = Vec::new();
-            infer_html_units(db, file, options, &mut units);
+            if trace_flow {
+                infer_html_units_with_trace(db, file, options, &mut units);
+            } else {
+                infer_html_units(db, file, options, &mut units);
+            }
             units
         }
         FileKind::Dts => Vec::new(),
@@ -205,6 +263,7 @@ pub fn infer_file_units(db: &dyn Db, file: SourceFile, options: CheckOptions) ->
                     imported_types,
                     cjs_requires,
                     html_dom: None,
+                    trace_flow,
                 },
             );
             vec![InferredUnit {

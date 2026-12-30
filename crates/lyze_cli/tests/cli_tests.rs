@@ -630,3 +630,68 @@ fn cli_relative_path_and_out_of_target_dep_loading() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn cli_explain_point_file_and_html_human_and_json() {
+    let dir = TempDir::new("explain_cli");
+    let js_file = dir.write(
+        "app.js",
+        "let x = null;\nfunction init() { x = 42; }\ninit();\nif (typeof x === 'number') { x; }\n",
+    );
+    let target = format!("{}:4:30", js_file.to_str().unwrap());
+
+    let human = run_lyze(&["explain", &target]);
+    assert_eq!(
+        human.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let h_out = String::from_utf8_lossy(&human.stdout);
+    assert!(h_out.contains("flow_type:"), "{h_out}");
+    assert!(h_out.contains("flow_timeline:"), "{h_out}");
+    assert!(h_out.contains("epistemic:"), "{h_out}");
+
+    let json = run_lyze(&["explain", "--format=json", &target]);
+    assert_eq!(json.status.code(), Some(0));
+    let j_val: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(j_val["mode"], "point");
+    assert!(j_val["point"]["type_anatomy"]["kind"].is_string());
+    assert!(
+        !j_val["point"]["flow_timeline"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let file_mode = run_lyze(&["explain", "--json", js_file.to_str().unwrap()]);
+    assert_eq!(file_mode.status.code(), Some(0));
+    let f_val: serde_json::Value = serde_json::from_slice(&file_mode.stdout).unwrap();
+    assert_eq!(f_val["mode"], "file");
+    assert!(!f_val["file_bindings"].as_array().unwrap().is_empty());
+    assert!(f_val["stats"]["concrete"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn cli_check_stats_human_and_json() {
+    let dir = TempDir::new("check_stats");
+    let js_file = dir.write("stats.js", "export const n = 10;\nexport const s = 'hi';\n");
+
+    let human = run_lyze(&["check", "--stats", js_file.to_str().unwrap()]);
+    assert_eq!(human.status.code(), Some(0));
+    let h_out = String::from_utf8_lossy(&human.stdout);
+    assert!(h_out.contains("epistemic: exprs="), "{h_out}");
+    assert!(h_out.contains("concrete="), "{h_out}");
+
+    let json = run_lyze(&[
+        "check",
+        "--stats",
+        "--format=json",
+        js_file.to_str().unwrap(),
+    ]);
+    assert_eq!(json.status.code(), Some(0));
+    let val: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(val["diagnostics"].is_array());
+    assert!(val["epistemic_stats"]["total_exprs"].as_u64().unwrap() > 0);
+    assert!(val["epistemic_stats"]["concrete"].as_u64().unwrap() > 0);
+}

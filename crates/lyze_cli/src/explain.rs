@@ -1,0 +1,264 @@
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::Parser;
+use lyze_check::{CheckOptions, EpistemicStats, ExplainReport, explain_file};
+use lyze_db::{Durability, FileKind, RootDatabase};
+
+use crate::{EXIT_CLEAN, EXIT_FATAL, OutputFormat, detect_workspace_root};
+
+#[derive(Debug, Parser)]
+pub(crate) struct ExplainArgs {
+    #[arg(help = "Target file path, optionally with :line:col (e.g. app.js:42:15)")]
+    pub(crate) target: String,
+
+    #[arg(help = "Optional 1-based line number")]
+    pub(crate) line: Option<u32>,
+
+    #[arg(help = "Optional 1-based column number")]
+    pub(crate) col: Option<u32>,
+
+    #[arg(long, help = "Enable strict checking mode")]
+    pub(crate) strict: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = OutputFormat::Human,
+        help = "Output format"
+    )]
+    pub(crate) format: OutputFormat,
+
+    #[arg(long, help = "Alias for --format json")]
+    pub(crate) json: bool,
+}
+
+fn parse_target_location(
+    target: &str,
+    arg_line: Option<u32>,
+    arg_col: Option<u32>,
+) -> Result<(PathBuf, Option<(u32, u32)>), String> {
+    if let Some(line) = arg_line {
+        return Ok((PathBuf::from(target), Some((line, arg_col.unwrap_or(1)))));
+    }
+
+    let path = PathBuf::from(target);
+    if path.exists() {
+        return Ok((path, None));
+    }
+
+    let mut parts = target.rsplitn(3, ':');
+    let p1 = parts.next();
+    let p2 = parts.next();
+    let p3 = parts.next();
+    if let (Some(col_s), Some(line_s), Some(rest)) = (p1, p2, p3)
+        && let (Ok(line), Ok(col)) = (line_s.parse::<u32>(), col_s.parse::<u32>())
+    {
+        return Ok((PathBuf::from(rest), Some((line, col))));
+    }
+    if let (Some(line_s), Some(rest)) = (p1, p2)
+        && let Ok(line) = line_s.parse::<u32>()
+    {
+        return Ok((PathBuf::from(rest), Some((line, 1))));
+    }
+
+    Ok((path, None))
+}
+
+pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
+    let (path, loc) = match parse_target_location(&args.target, args.line, args.col) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return EXIT_FATAL;
+        }
+    };
+
+    let Some(kind) = FileKind::from_path(&path) else {
+        eprintln!("error: unsupported file extension: '{}'", path.display());
+        return EXIT_FATAL;
+    };
+
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => Arc::<str>::from(text),
+        Err(err) => {
+            eprintln!("error: failed to read '{}': {err}", path.display());
+            return EXIT_FATAL;
+        }
+    };
+
+    let mut db = RootDatabase::new();
+    if let Some(root) = detect_workspace_root(std::slice::from_ref(&path)) {
+        db.set_workspace_root(root);
+    }
+    let file = db.set_file(path.clone(), kind, text, Durability::LOW);
+    crate::deps::load_reachable_dependencies(&mut db, &[file]);
+
+    let options = CheckOptions {
+        strict: args.strict,
+        verify_invariants: false,
+    };
+    let report = explain_file(&db.snapshot(), file, loc, options);
+
+    let as_json = args.json || matches!(args.format, OutputFormat::Json);
+    let res = if as_json {
+        render_explain_json(&report)
+    } else {
+        render_explain_human(&report)
+    };
+    if let Err(err) = res {
+        eprintln!("error: failed to write output: {err}");
+        return EXIT_FATAL;
+    }
+
+    EXIT_CLEAN
+}
+
+fn render_explain_json(report: &ExplainReport) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    serde_json::to_writer_pretty(&mut handle, report).map_err(std::io::Error::other)?;
+    writeln!(handle)
+}
+
+fn render_explain_human(report: &ExplainReport) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+
+    if let (Some(line), Some(col)) = (report.line, report.col) {
+        writeln!(out, "Explain {}:{line}:{col}", report.path)?;
+    } else {
+        writeln!(out, "Explain {}", report.path)?;
+    }
+
+    if let Some(pt) = &report.point {
+        writeln!(
+            out,
+            "  node: {} `{}` ({}:{}-{}:{})",
+            pt.hir_kind, pt.snippet, pt.span_line, pt.span_col, pt.span_end_line, pt.span_end_col
+        )?;
+        writeln!(out, "  flow_type: {}", pt.flow_type)?;
+        if let Some(kind) = &pt.binding_kind {
+            writeln!(out, "  binding_kind: {kind}")?;
+        }
+        if let Some(init) = &pt.init_type {
+            writeln!(out, "  init_type: {init}")?;
+        }
+        if let Some(life) = &pt.lifecycle_type {
+            writeln!(out, "  lifecycle_type: {life}")?;
+        }
+        let a = &pt.type_anatomy;
+        let mut anatomy_parts = vec![format!("id={}", a.type_id), format!("kind={}", a.kind)];
+        if !a.nominal_chain.is_empty() {
+            anatomy_parts.push(format!("nominal={}", a.nominal_chain.join(" -> ")));
+        }
+        if let Some(open) = a.open {
+            anatomy_parts.push(format!("open={open}"));
+        }
+        if let Some(reason) = &a.dynamic_reason {
+            anatomy_parts.push(format!("dynamic_reason={reason}"));
+        }
+        if let Some(detail) = &a.domain_detail {
+            anatomy_parts.push(detail.clone());
+        }
+        writeln!(out, "  anatomy: {}", anatomy_parts.join(" "))?;
+        if let Some(call) = &a.callable {
+            let mut cparts = vec![
+                format!("arity={}", call.arity),
+                format!("call_kind={}", call.call_kind),
+                format!("has_summary={}", call.has_summary),
+            ];
+            if let Some(t) = &call.this_ty {
+                cparts.push(format!("this={t}"));
+            }
+            if !call.throws.is_empty() {
+                cparts.push(format!("throws=[{}]", call.throws.join(", ")));
+            }
+            if !call.rejects.is_empty() {
+                cparts.push(format!("rejects=[{}]", call.rejects.join(", ")));
+            }
+            writeln!(out, "  callable: {}", cparts.join(" "))?;
+        }
+        if let Some(sum) = &pt.summary_detail {
+            writeln!(out, "  summary: {sum}")?;
+        }
+        if !pt.flow_timeline.is_empty() {
+            writeln!(out, "  flow_timeline:")?;
+            for ev in &pt.flow_timeline {
+                writeln!(
+                    out,
+                    "    {}:{} {} -> {} `{}`",
+                    ev.line, ev.col, ev.kind, ev.ty, ev.snippet
+                )?;
+            }
+        }
+        if !pt.diagnostics.is_empty() {
+            writeln!(out, "  diagnostics:")?;
+            for d in &pt.diagnostics {
+                writeln!(
+                    out,
+                    "    {}:{} [{} {}] {}",
+                    d.line, d.col, d.severity, d.code, d.message
+                )?;
+            }
+        }
+    } else if report.mode == "point" {
+        writeln!(out, "  (no expression or binding at target location)")?;
+    } else {
+        if !report.file_bindings.is_empty() {
+            writeln!(out, "  bindings:")?;
+            for b in &report.file_bindings {
+                let flag = if b.is_dynamic_or_unknown {
+                    " [dyn/unk]"
+                } else {
+                    ""
+                };
+                writeln!(
+                    out,
+                    "    L{} {} {}: {} (init: {}){flag}",
+                    b.line, b.kind, b.name, b.lifecycle_type, b.init_type
+                )?;
+            }
+        }
+        if !report.unknown_hotspots.is_empty() {
+            writeln!(out, "  unknown_hotspots:")?;
+            for h in &report.unknown_hotspots {
+                writeln!(out, "    {}:{} {} `{}`", h.line, h.col, h.ty, h.snippet)?;
+            }
+        }
+    }
+
+    writeln!(out, "  {}", format_epistemic_line(&report.stats))?;
+    Ok(())
+}
+
+pub(crate) fn format_epistemic_line(stats: &EpistemicStats) -> String {
+    let pct = |n: u64| -> f64 {
+        if stats.total_exprs == 0 {
+            0.0
+        } else {
+            (n as f64 / stats.total_exprs as f64) * 100.0
+        }
+    };
+    let reasons = if stats.dynamic_by_reason.is_empty() {
+        String::new()
+    } else {
+        let items: Vec<String> = stats
+            .dynamic_by_reason
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        format!(" ({})", items.join(", "))
+    };
+    format!(
+        "epistemic: exprs={} concrete={:.1}% dynamic={:.1}%{} unknown={:.1}% error={:.1}% never={:.1}%",
+        stats.total_exprs,
+        pct(stats.concrete),
+        pct(stats.dynamic_total),
+        reasons,
+        pct(stats.unknown),
+        pct(stats.error),
+        pct(stats.never),
+    )
+}

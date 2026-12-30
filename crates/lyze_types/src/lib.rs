@@ -4,6 +4,7 @@ mod heap;
 mod infer;
 mod stdlib_bridge;
 mod summary;
+mod trace;
 mod ty;
 mod type_expr;
 
@@ -27,6 +28,7 @@ pub use crate::summary::{
     compile_fn_summary, eval_fn_summary, eval_fn_summary_with_this, eval_guard,
     eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw,
 };
+pub use crate::trace::{EpistemicStats, FlowEvent, FlowEventKind, dynamic_reason_name};
 pub use crate::ty::{
     ArityMode, DynamicReason, ExportedFnSig, ExportedObjectTy, ExportedParamTy, ExportedPropTy,
     ExportedTy, FnCallKind, FnSig, NominalId, ObjectTy, ParamTy, PropTy, PropVisibility, Ty,

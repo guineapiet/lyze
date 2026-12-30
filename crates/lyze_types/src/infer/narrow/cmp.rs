@@ -384,9 +384,36 @@ impl<'a> InferCtx<'a> {
         match target {
             NarrowTarget::Binding(b) => {
                 env.narrow_binding(*b, ty);
+                if self.options.trace_flow {
+                    let (expr, condition) = self
+                        .current_narrow_cond
+                        .clone()
+                        .unwrap_or_else(|| (None, Box::from("guard")));
+                    self.trace_event(
+                        Some(*b),
+                        expr,
+                        crate::trace::FlowEventKind::Narrow { condition },
+                        ty,
+                    );
+                }
                 self.apply_tuple_correlation_narrowing(*b, ty, env);
             }
-            NarrowTarget::Member(b, prop) => env.narrow_member(*b, prop.clone(), ty),
+            NarrowTarget::Member(b, prop) => {
+                env.narrow_member(*b, prop.clone(), ty);
+                if self.options.trace_flow {
+                    let (expr, base_cond) = self
+                        .current_narrow_cond
+                        .clone()
+                        .unwrap_or_else(|| (None, Box::from("guard")));
+                    let condition = format!("{base_cond} (.{prop})").into_boxed_str();
+                    self.trace_event(
+                        Some(*b),
+                        expr,
+                        crate::trace::FlowEventKind::Narrow { condition },
+                        ty,
+                    );
+                }
+            }
         }
     }
 

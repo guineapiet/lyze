@@ -130,19 +130,24 @@ else
 fi
 
 echo "[corpora] Running check (mode=$MODE_LABEL, bin=$LYZE_BIN, corpus_dir=$CORPUS_DIR)"
-printf "%-24s %8s %6s %4s %8s %8s  %s\n" "Target" "Files" "Time" "RC" "Errors" "Warns" "Top Diagnostic Codes"
-echo "------------------------------------------------------------------------------------------------------------"
+printf "%-24s %6s %6s %3s %6s %6s %8s %7s %7s %7s  %s\n" "Target" "Files" "Time" "RC" "Errs" "Warns" "Concr%" "Dynam%" "Unkn%" "Error%" "Top Diagnostic Codes"
+echo "----------------------------------------------------------------------------------------------------------------------------------------"
 
 FAILURES=0
 TOTAL_FILES=0
 TOTAL_ERRORS=0
 TOTAL_WARNS=0
+TOTAL_EXPRS=0
+TOTAL_CONCRETE=0
+TOTAL_DYNAMIC=0
+TOTAL_UNKNOWN=0
+TOTAL_ERROR_TY=0
 TOTAL_T0="$(date +%s%3N)"
 
 for rel in "${TARGETS[@]}"; do
   target_path="$CORPUS_DIR/$rel"
   if [[ ! -d "$target_path" ]]; then
-    printf "%-24s %8s\n" "$rel" "SKIP"
+    printf "%-24s %6s\n" "$rel" "SKIP"
     continue
   fi
 
@@ -155,9 +160,9 @@ for rel in "${TARGETS[@]}"; do
   t0="$(date +%s%3N)"
   set +e
   if [[ -n "$STRICT_FLAG" ]]; then
-    "$LYZE_BIN" check --verify-invariants --format=json "$STRICT_FLAG" "$target_path" >"$out_json" 2>"$err_log"
+    "$LYZE_BIN" check --verify-invariants --stats --format=json "$STRICT_FLAG" "$target_path" >"$out_json" 2>"$err_log"
   else
-    "$LYZE_BIN" check --verify-invariants --format=json "$target_path" >"$out_json" 2>"$err_log"
+    "$LYZE_BIN" check --verify-invariants --stats --format=json "$target_path" >"$out_json" 2>"$err_log"
   fi
   rc=$?
   set -e
@@ -174,7 +179,7 @@ for rel in "${TARGETS[@]}"; do
 
   if (( trap_hit == 1 )); then
     FAILURES=$(( FAILURES + 1 ))
-    printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "PANIC / INVARIANT TRAP"
+    printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "PANIC / INVARIANT TRAP"
     head -n 8 "$err_log" | sed 's/^/    /'
   else
     summary="$(python3 - "$out_json" <<'PY'
@@ -186,26 +191,42 @@ try:
 except Exception as e:
     print(f"PARSE_ERR 0 {e}")
     raise SystemExit(0)
-if not isinstance(data, list):
-    print("PARSE_ERR 0 non-list json")
+if isinstance(data, dict) and "diagnostics" in data and "epistemic_stats" in data:
+    diags = data["diagnostics"]
+    st = data["epistemic_stats"]
+elif isinstance(data, list):
+    diags = data
+    st = {}
+else:
+    print("PARSE_ERR 0 unexpected json shape")
     raise SystemExit(0)
-errs = sum(1 for d in data if d.get("severity") == "error")
-warns = sum(1 for d in data if d.get("severity") == "warning")
-codes = collections.Counter(d.get("code", "?") for d in data)
+errs = sum(1 for d in diags if d.get("severity") == "error")
+warns = sum(1 for d in diags if d.get("severity") == "warning")
+codes = collections.Counter(d.get("code", "?") for d in diags)
 top = ", ".join(f"{k}:{v}" for k, v in codes.most_common(4)) if codes else "-"
-print(f"{errs} {warns} {top}")
+tot = int(st.get("total_exprs", 0))
+conc = int(st.get("concrete", 0))
+dyn = int(st.get("dynamic_total", 0))
+unk = int(st.get("unknown", 0))
+err_ty = int(st.get("error", 0))
+print(f"{errs} {warns} {tot} {conc} {dyn} {unk} {err_ty} {top}")
 PY
 )"
     if [[ "$summary" == PARSE_ERR* ]]; then
       FAILURES=$(( FAILURES + 1 ))
-      printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "$summary"
+      printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "$summary"
     else
-      errs="$(echo "$summary" | awk '{print $1}')"
-      warns="$(echo "$summary" | awk '{print $2}')"
-      top_codes="$(echo "$summary" | cut -d' ' -f3-)"
+      read -r errs warns tot conc dyn unk err_ty top_codes <<<"$summary"
       TOTAL_ERRORS=$(( TOTAL_ERRORS + errs ))
       TOTAL_WARNS=$(( TOTAL_WARNS + warns ))
-      printf "%-24s %8s %6s %4d %8s %8s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$top_codes"
+      TOTAL_EXPRS=$(( TOTAL_EXPRS + tot ))
+      TOTAL_CONCRETE=$(( TOTAL_CONCRETE + conc ))
+      TOTAL_DYNAMIC=$(( TOTAL_DYNAMIC + dyn ))
+      TOTAL_UNKNOWN=$(( TOTAL_UNKNOWN + unk ))
+      TOTAL_ERROR_TY=$(( TOTAL_ERROR_TY + err_ty ))
+      pcts="$(python3 -c "t=$tot; print(f'{($conc*100/t if t else 0):.1f}% {($dyn*100/t if t else 0):.1f}% {($unk*100/t if t else 0):.1f}% {($err_ty*100/t if t else 0):.1f}%')")"
+      read -r p_conc p_dyn p_unk p_err <<<"$pcts"
+      printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$p_conc" "$p_dyn" "$p_unk" "$p_err" "$top_codes"
     fi
   fi
 
@@ -214,8 +235,10 @@ done
 
 TOTAL_T1="$(date +%s%3N)"
 TOTAL_S="$(python3 -c "print(f'{($TOTAL_T1 - $TOTAL_T0)/1000:.2f}s')")"
-echo "------------------------------------------------------------------------------------------------------------"
-printf "%-24s %8d %6s %4s %8d %8d  failures=%d\n" "TOTAL" "$TOTAL_FILES" "$TOTAL_S" "-" "$TOTAL_ERRORS" "$TOTAL_WARNS" "$FAILURES"
+TOTAL_PCTS="$(python3 -c "t=$TOTAL_EXPRS; print(f'{($TOTAL_CONCRETE*100/t if t else 0):.1f}% {($TOTAL_DYNAMIC*100/t if t else 0):.1f}% {($TOTAL_UNKNOWN*100/t if t else 0):.1f}% {($TOTAL_ERROR_TY*100/t if t else 0):.1f}%')")"
+read -r tp_conc tp_dyn tp_unk tp_err <<<"$TOTAL_PCTS"
+echo "----------------------------------------------------------------------------------------------------------------------------------------"
+printf "%-24s %6d %6s %3s %6d %6d %8s %7s %7s %7s  exprs=%d failures=%d\n" "TOTAL" "$TOTAL_FILES" "$TOTAL_S" "-" "$TOTAL_ERRORS" "$TOTAL_WARNS" "$tp_conc" "$tp_dyn" "$tp_unk" "$tp_err" "$TOTAL_EXPRS" "$FAILURES"
 
 if (( FAILURES > 0 )); then
   echo "[corpora] FAIL: $FAILURES target(s) hit a panic, invariant trap, or non-zero fatal exit." >&2

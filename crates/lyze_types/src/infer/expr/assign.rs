@@ -147,6 +147,12 @@ impl<'a> InferCtx<'a> {
                         AssignOp::OtherAssign => TypeStore::NUMBER,
                     };
                     self.assign_binding_both(env, b, result_ty);
+                    self.trace_event(
+                        Some(b),
+                        Some(expr_id),
+                        crate::trace::FlowEventKind::Assign,
+                        result_ty,
+                    );
                     if matches!(op, AssignOp::Assign) {
                         if let Some((pid, fact)) = self.pending_expr_fact.take()
                             && pid == value

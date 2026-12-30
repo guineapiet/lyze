@@ -229,6 +229,15 @@ impl<'a> InferCtx<'a> {
                     *slot = written_ty;
                 }
                 self.uninit_or_placeholder_bindings.remove(&wb);
+                if self.options.trace_flow {
+                    let from_fn = self.hir.bindings[b.0 as usize].name.clone();
+                    self.trace_event(
+                        Some(wb),
+                        None,
+                        crate::trace::FlowEventKind::SetupPromote { from_fn },
+                        written_ty,
+                    );
+                }
             }
         }
         self.base_binding_types

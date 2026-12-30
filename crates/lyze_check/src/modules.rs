@@ -222,6 +222,7 @@ pub fn module_summary<'db>(
             imported_types,
             cjs_requires,
             html_dom: None,
+            trace_flow: false,
         },
     );
 
@@ -322,6 +323,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             imported_types: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
+            trace_flow: false,
         },
     );
 

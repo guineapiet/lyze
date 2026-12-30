@@ -182,7 +182,18 @@ impl<'a> InferCtx<'a> {
         truthy: bool,
         env: &mut FlowEnv,
     ) {
-        self.apply_condition_narrowing_depth(expr_id, truthy, env, 0);
+        if self.options.trace_flow {
+            let label = if truthy {
+                "if (cond)".into()
+            } else {
+                "else (!cond)".into()
+            };
+            let prev = self.current_narrow_cond.replace((Some(expr_id), label));
+            self.apply_condition_narrowing_depth(expr_id, truthy, env, 0);
+            self.current_narrow_cond = prev;
+        } else {
+            self.apply_condition_narrowing_depth(expr_id, truthy, env, 0);
+        }
     }
 
     fn apply_condition_narrowing_depth(

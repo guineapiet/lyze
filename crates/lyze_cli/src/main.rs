@@ -1,4 +1,5 @@
 mod deps;
+mod explain;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -11,7 +12,10 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ignore::WalkBuilder;
-use lyze_check::{CheckOptions, Diagnostic, Severity, check_file_with_options, infer_file_units};
+use lyze_check::{
+    CheckOptions, Diagnostic, EpistemicStats, Severity, check_file_with_options,
+    check_file_with_options_and_stats, infer_file_units,
+};
 use lyze_db::{
     Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, canonicalize_or_normalize,
     line_index,
@@ -44,6 +48,8 @@ struct Cli {
 enum Command {
     #[command(about = "Check JavaScript and HTML files for errors")]
     Check(CheckArgs),
+    #[command(about = "Explain inferred types, flow timeline, and epistemic stats")]
+    Explain(explain::ExplainArgs),
     #[command(about = "Run the Language Server Protocol (LSP) server over stdio")]
     Lsp,
 }
@@ -84,6 +90,9 @@ struct CheckArgs {
         help = "Include inferred binding and expression types in JSON output"
     )]
     dump_types: bool,
+
+    #[arg(long, help = "Print epistemic type-coverage statistics")]
+    stats: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -121,6 +130,12 @@ struct JsonDiagnostic {
     start: u32,
     end: u32,
     help: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct JsonCheckWithStats {
+    diagnostics: Vec<JsonDiagnostic>,
+    epistemic_stats: EpistemicStats,
 }
 
 #[derive(Debug, Serialize)]
@@ -266,6 +281,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Check(args) => run_check(&args),
+        Command::Explain(args) => explain::run_explain(&args),
         Command::Lsp => match lyze_server::run_stdio() {
             Ok(()) => EXIT_CLEAN,
             Err(err) => {
@@ -352,18 +368,38 @@ fn check_and_render(
         .map(|(path, (file, text))| (path.clone(), *file, Arc::clone(text)))
         .collect();
     let snapshot = db.snapshot();
-    let results: Vec<FileCheckResult> = entries
+    let collect_stats = args.stats;
+    let results_with_stats: Vec<(FileCheckResult, EpistemicStats)> = entries
         .into_par_iter()
         .map_with(snapshot.clone(), |worker_db, (path, file, text)| {
-            let diagnostics = check_file_with_options(worker_db, file, options);
-            FileCheckResult {
-                file,
-                path,
-                text,
-                diagnostics,
-            }
+            let (diagnostics, stats) = if collect_stats {
+                check_file_with_options_and_stats(worker_db, file, options)
+            } else {
+                (
+                    check_file_with_options(worker_db, file, options),
+                    EpistemicStats::default(),
+                )
+            };
+            (
+                FileCheckResult {
+                    file,
+                    path,
+                    text,
+                    diagnostics,
+                },
+                stats,
+            )
         })
         .collect();
+
+    let mut total_stats = EpistemicStats::default();
+    let mut results = Vec::with_capacity(results_with_stats.len());
+    for (res, stats) in results_with_stats {
+        if collect_stats {
+            total_stats.merge(&stats);
+        }
+        results.push(res);
+    }
 
     let (mut error_count, mut warning_count) = (0usize, 0usize);
     for res in &results {
@@ -382,11 +418,17 @@ fn check_and_render(
             args.quiet,
             error_count,
             warning_count,
+            collect_stats.then_some(&total_stats),
         )?,
         OutputFormat::Json if args.dump_types => {
             render_json_types(&snapshot, &results, options, args.max_diagnostics)?
         }
-        OutputFormat::Json => render_json(&snapshot, &results, args.max_diagnostics)?,
+        OutputFormat::Json => render_json(
+            &snapshot,
+            &results,
+            args.max_diagnostics,
+            collect_stats.then_some(&total_stats),
+        )?,
         OutputFormat::Sarif => render_sarif(&snapshot, &results, args.max_diagnostics)?,
     }
 
@@ -609,6 +651,7 @@ fn render_human(
     quiet: bool,
     error_count: usize,
     warning_count: usize,
+    stats: Option<&EpistemicStats>,
 ) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let handler = if stdout.is_terminal() {
@@ -657,6 +700,9 @@ fn render_human(
                 "Found {error_count} error(s) and {warning_count} warning(s) in {file_count} file(s)."
             )?;
         }
+    }
+    if let Some(epistemic) = stats {
+        writeln!(handle, "{}", explain::format_epistemic_line(epistemic))?;
     }
 
     Ok(())
@@ -708,6 +754,7 @@ fn render_json(
     db: &RootDatabase,
     results: &[FileCheckResult],
     max_diagnostics: Option<usize>,
+    stats: Option<&EpistemicStats>,
 ) -> std::io::Result<()> {
     let limit = max_diagnostics.unwrap_or(usize::MAX);
     let mut items = Vec::new();
@@ -747,7 +794,15 @@ fn render_json(
 
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    serde_json::to_writer_pretty(&mut handle, &items).map_err(std::io::Error::other)?;
+    if let Some(epistemic_stats) = stats {
+        let payload = JsonCheckWithStats {
+            diagnostics: items,
+            epistemic_stats: epistemic_stats.clone(),
+        };
+        serde_json::to_writer_pretty(&mut handle, &payload).map_err(std::io::Error::other)?;
+    } else {
+        serde_json::to_writer_pretty(&mut handle, &items).map_err(std::io::Error::other)?;
+    }
     writeln!(handle)
 }
 

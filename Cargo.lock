@@ -802,6 +802,7 @@ dependencies = [
  "lyze_stdlib",
  "lyze_types",
  "salsa",
+ "serde",
 ]
 
 [[package]]
@@ -931,6 +932,7 @@ dependencies = [
  "lyze_db",
  "lyze_hir",
  "lyze_stdlib",
+ "serde",
 ]
 
 [[package]]

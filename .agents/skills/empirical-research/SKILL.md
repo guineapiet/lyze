@@ -43,6 +43,8 @@ Use the highest tier of evidence that is practical for the question:
 
 1. **Runnable code / spike / test (strongest)**
    - Minimal isolated unit/integration test or throwaway spike proving actual runtime behavior.
+   - **Type-flow provenance inspection (`lyze explain`):** Whenever investigating a surprising diagnostic, unexpected `unknown`/`Dynamic` fallback, narrowing failure, or inference change on JS or HTML, run `lyze explain <file>:<line>:<col>` (or `lyze explain <file>` for file-level hotspots and binding timelines) to inspect exact `TypeId`, nominal chain, `open` status, `DynamicReason`, flow timeline, and summary guards before proposing fixes.
+   - **Epistemic non-collapse measurement (`lyze check --stats` / `./tools/corpora.sh check --quick`):** Record before/after error counts **alongside** `concrete %`, `dynamic %` (by `DynamicReason`), `unknown %`, `error %`, and `never %` so error reductions are empirically proven not to come from collapsing types to `Dynamic`/`Any`/`Unknown`.
    - Inline `mdtest`-style type fixtures (both ````js` and ````html` fenced blocks, `// revealed: ...`, `// error: ...`) or `$0` cursor IDE fixtures (including `//- /index.html`).
    - Parser error-recovery probes on incomplete/broken syntax (`foo.`, `arr.map(x => x.`, unclosed calls, unclosed `<script>`, malformed `<script type="importmap">`).
    - Scratch benchmark with `divan` (`#[divan::bench]`) capturing wall time **and** heap allocations/counts.
@@ -127,6 +129,7 @@ Do not report back until every box passes:
 - [ ] *Defer / do nothing* was included as a serious option.
 - [ ] Zero unverified crate names, version numbers, feature flags, or API signatures appear in the brief.
 - [ ] Every decision-shaping claim is tagged as `[MEASURED]`, `[INSPECTED]`, or `[INFERRED]`.
+- [ ] For any inference/type-checker/diagnostic investigation or change, `lyze explain <file>[:<line>:<col>]` verified the actual type-flow provenance and `lyze check --stats` / `corpora.sh` verified non-collapse (`concrete %` did not regress to hide errors).
 - [ ] At least one relevant adversarial failure mode was checked (or the blocker is explicitly stated).
 - [ ] Throwaway spikes/scratch files were removed or isolated outside the repo (`git status` clean of scratch artifacts).
 - [ ] Unchecked unknowns and concrete reversal triggers are listed explicitly.

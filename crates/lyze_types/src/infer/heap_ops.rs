@@ -599,6 +599,20 @@ impl<'a> InferCtx<'a> {
                 && inst.apply_delta(&mut self.store, &eval_res.heap_delta)
             {
                 self.bump_heap_rev(env, alloc);
+                if self.options.trace_flow {
+                    let b = match &self.hir.exprs[receiver.0 as usize] {
+                        Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize].resolved,
+                        _ => None,
+                    };
+                    let summary = format!("applied {} heap delta(s)", eval_res.heap_delta.len())
+                        .into_boxed_str();
+                    self.trace_event(
+                        b,
+                        Some(expr_id),
+                        crate::trace::FlowEventKind::CallSummary { summary },
+                        eval_res.ret,
+                    );
+                }
             }
         }
 
@@ -683,6 +697,25 @@ impl<'a> InferCtx<'a> {
                 env.heap.invalidate_alloc(alloc, &self.store);
                 self.heap_mut_log
                     .push(super::temporal::HeapMutLogEntry { alloc });
+                if self.options.trace_flow {
+                    let b = match &self.hir.exprs[arg.0 as usize] {
+                        Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize].resolved,
+                        _ => None,
+                    };
+                    let ty = self
+                        .expr_types
+                        .get(arg.0 as usize)
+                        .copied()
+                        .unwrap_or(TypeStore::UNKNOWN);
+                    self.trace_event(
+                        b,
+                        Some(callee),
+                        crate::trace::FlowEventKind::Invalidate {
+                            reason: Box::from("mutable call argument"),
+                        },
+                        ty,
+                    );
+                }
             }
         }
     }

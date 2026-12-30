@@ -281,12 +281,24 @@ impl<'a> InferCtx<'a> {
                 let ty = self.infer_function(&func, env, None, jsdoc);
                 if let Some(b) = func.name {
                     self.define_binding_both(env, b, ty);
+                    self.trace_event(
+                        Some(b),
+                        None,
+                        crate::trace::FlowEventKind::Declare { kind: "function" },
+                        ty,
+                    );
                 }
             }
             Stmt::ClassDecl(class) => {
                 let ctor_ty = self.infer_class(&class, env);
                 if let Some(b) = class.name {
                     self.define_binding_both(env, b, ctor_ty);
+                    self.trace_event(
+                        Some(b),
+                        None,
+                        crate::trace::FlowEventKind::Declare { kind: "class" },
+                        ctor_ty,
+                    );
                 }
             }
             Stmt::ImportDecl { specifiers, .. } => {
@@ -294,6 +306,13 @@ impl<'a> InferCtx<'a> {
                     if !self.seeded_imports.contains(&spec.local) {
                         self.define_binding_both(env, spec.local, TypeStore::DYNAMIC_PARAM);
                     }
+                    let ty = env.get_binding(spec.local);
+                    self.trace_event(
+                        Some(spec.local),
+                        None,
+                        crate::trace::FlowEventKind::Declare { kind: "import" },
+                        ty,
+                    );
                 }
             }
             Stmt::ExportNamed { decl, .. } => {
@@ -419,6 +438,26 @@ impl<'a> InferCtx<'a> {
             }
 
             self.bind_pattern(&decl.pattern, final_ty, env);
+            if self.options.trace_flow
+                && let Pattern::Ident(b) = &decl.pattern
+            {
+                let kind = match self.hir.bindings[b.0 as usize].kind {
+                    lyze_hir::BindingKind::Const => "const",
+                    lyze_hir::BindingKind::Let => "let",
+                    lyze_hir::BindingKind::Var => "var",
+                    lyze_hir::BindingKind::Function => "function",
+                    lyze_hir::BindingKind::Class => "class",
+                    lyze_hir::BindingKind::Import => "import",
+                    lyze_hir::BindingKind::Param => "param",
+                    lyze_hir::BindingKind::CatchParam => "catch",
+                };
+                self.trace_event(
+                    Some(*b),
+                    decl.init,
+                    crate::trace::FlowEventKind::Declare { kind },
+                    final_ty,
+                );
+            }
             if let Pattern::Ident(b) = &decl.pattern
                 && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0)
                 && annotated_ty.is_none()
