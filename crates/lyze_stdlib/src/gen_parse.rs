@@ -268,7 +268,8 @@ impl Builder {
             }
             Statement::TSTypeAliasDeclaration(decl) if !is_overlay => {
                 let name = self.pool.intern(decl.id.name.as_str());
-                let tps = extend_type_params(&[], decl.type_parameters.as_deref());
+                let tps =
+                    extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), false);
                 let ty = lower_ts_type(&mut self.pool, &decl.type_annotation, &tps);
                 let doc =
                     extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
@@ -417,7 +418,8 @@ impl Builder {
             extends.push(self.pool.intern(&parent_name));
         }
 
-        let iface_tps = extend_type_params(&[], decl.type_parameters.as_deref());
+        let iface_tps =
+            extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), true);
         let mut members = Vec::new();
         let mut call_sigs = Vec::new();
         let mut ctor_sigs = Vec::new();
@@ -474,7 +476,12 @@ impl Builder {
                     }
                 }
                 TSSignature::TSCallSignatureDeclaration(call) => {
-                    let tps = extend_type_params(&iface_tps, call.type_parameters.as_deref());
+                    let tps = extend_type_params(
+                        &mut self.pool,
+                        &iface_tps,
+                        call.type_parameters.as_deref(),
+                        false,
+                    );
                     let params = lower_formal_params(&mut self.pool, &call.params, &tps);
                     let ret = call
                         .return_type
@@ -487,7 +494,12 @@ impl Builder {
                     });
                 }
                 TSSignature::TSConstructSignatureDeclaration(ctor) => {
-                    let tps = extend_type_params(&iface_tps, ctor.type_parameters.as_deref());
+                    let tps = extend_type_params(
+                        &mut self.pool,
+                        &iface_tps,
+                        ctor.type_parameters.as_deref(),
+                        false,
+                    );
                     let params = lower_formal_params(&mut self.pool, &ctor.params, &tps);
                     let ret = ctor
                         .return_type

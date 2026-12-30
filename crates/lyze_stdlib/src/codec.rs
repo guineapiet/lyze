@@ -171,6 +171,18 @@ impl Writer {
                 self.write_u8(26);
                 self.write_u8(*idx);
             }
+            StdlibType::CtorObject { props, ctor_sigs } => {
+                self.write_u8(27);
+                self.write_vec(props, |w, p| {
+                    w.write_u32_varint(p.name);
+                    w.write_type(&p.ty);
+                    let flags = u8::from(p.optional) | (u8::from(p.readonly) << 1);
+                    w.write_u8(flags);
+                    w.write_opt_u32(p.doc);
+                    w.write_opt_def(p.def);
+                });
+                self.write_vec(ctor_sigs, Self::write_fn_sig);
+            }
         }
     }
 
@@ -347,6 +359,25 @@ impl<'a> Reader<'a> {
             })?),
             25 => StdlibType::IndexRecord(Box::new(self.read_type()?)),
             26 => StdlibType::TypeParam(self.read_u8()?),
+            27 => {
+                let props = self.read_vec(|r| {
+                    let name = r.read_u32_varint()?;
+                    let ty = r.read_type()?;
+                    let flags = r.read_u8()?;
+                    let doc = r.read_opt_u32()?;
+                    let def = r.read_opt_def()?;
+                    Some(StdlibProp {
+                        name,
+                        ty,
+                        optional: (flags & 1) != 0,
+                        readonly: (flags & 2) != 0,
+                        doc,
+                        def,
+                    })
+                })?;
+                let ctor_sigs = self.read_vec(Self::read_fn_sig)?;
+                StdlibType::CtorObject { props, ctor_sigs }
+            }
             _ => return None,
         };
         Some(ty)

@@ -137,7 +137,7 @@ impl StdlibRegistry {
     ) -> Option<(&StdlibType, Option<u32>, Option<DefLoc>)> {
         let g = self.lookup_global(global_name, include_dom)?;
         match &g.ty {
-            StdlibType::Object(props) => props
+            StdlibType::Object(props) | StdlibType::CtorObject { props, .. } => props
                 .iter()
                 .find(|p| self.str_at(p.name) == member_name)
                 .map(|p| (&p.ty, p.doc, p.def)),
@@ -158,7 +158,9 @@ impl StdlibRegistry {
             return Vec::new();
         };
         match &g.ty {
-            StdlibType::Object(props) => props.iter().map(|p| (p.name, &p.ty, p.doc)).collect(),
+            StdlibType::Object(props) | StdlibType::CtorObject { props, .. } => {
+                props.iter().map(|p| (p.name, &p.ty, p.doc)).collect()
+            }
             StdlibType::Named(iface_id) => self
                 .collect_interface_members(self.str_at(*iface_id))
                 .into_iter()

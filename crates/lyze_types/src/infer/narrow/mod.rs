@@ -385,6 +385,16 @@ impl<'a> InferCtx<'a> {
                             let next = self.store.union(kept);
                             self.set_target_type(&target, next, env);
                         }
+                    } else if truthy
+                        && lookup_member_on_type(&mut self.store, cur, &prop_name).is_none()
+                    {
+                        let base_path = match target {
+                            NarrowTarget::Binding(b) => AccessPath::binding(b),
+                            NarrowTarget::Path(p) => p,
+                        };
+                        if let Some(prop_path) = base_path.extend(prop_name) {
+                            env.narrow_path(prop_path, TypeStore::DYNAMIC_OPEN_PROP);
+                        }
                     }
                 }
             }

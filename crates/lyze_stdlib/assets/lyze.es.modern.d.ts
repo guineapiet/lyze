@@ -104,6 +104,14 @@ interface GPUDevice extends EventTarget {
     createComputePipeline(descriptor: any): GPUComputePipeline;
     createComputePipelineAsync(descriptor: any): Promise<GPUComputePipeline>;
     createCommandEncoder(descriptor?: any): GPUCommandEncoder;
+    createQuerySet(descriptor: any): GPUQuerySet;
+    createRenderBundleEncoder(descriptor: any): GPURenderBundleEncoder;
+    destroy(): void;
+}
+
+interface GPUQuerySet {
+    readonly type: string;
+    readonly count: number;
     destroy(): void;
 }
 
@@ -123,6 +131,7 @@ interface GPUTexture {
     readonly mipLevelCount: number;
     readonly sampleCount: number;
     readonly format: string;
+    readonly textureBindingViewDimension?: string;
     createView(descriptor?: any): GPUTextureView;
     destroy(): void;
 }
@@ -176,10 +185,18 @@ interface GPURenderBundleEncoder {
     setBindGroup(index: number, bindGroup: GPUBindGroup | null, dynamicOffsets?: number[]): void;
     setVertexBuffer(slot: number, buffer: GPUBuffer | null, offset?: number, size?: number): void;
     setIndexBuffer(buffer: GPUBuffer, indexFormat: string, offset?: number, size?: number): void;
+    setStencilReference(reference: number): void;
+    setBlendConstant(color: any): void;
     draw(vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number): void;
     drawIndexed(indexCount: number, instanceCount?: number, firstIndex?: number, baseVertex?: number, firstInstance?: number): void;
+    drawIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
+    drawIndexedIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
     finish(descriptor?: any): any;
 }
+
+declare var GPURenderBundleEncoder: {
+    prototype: GPURenderBundleEncoder;
+};
 
 interface GPUQueue {
     submit(commandBuffers: GPUCommandBuffer[]): void;
@@ -214,6 +231,7 @@ declare var GPUTextureUsage: {
     readonly TEXTURE_BINDING: number;
     readonly STORAGE_BINDING: number;
     readonly RENDER_ATTACHMENT: number;
+    readonly TRANSIENT_ATTACHMENT: number;
 };
 
 declare var GPUShaderStage: {
@@ -249,6 +267,9 @@ interface XRSystem extends EventTarget {
 interface XRSession extends EventTarget {
     readonly inputSources: XRInputSource[];
     readonly renderState: any;
+    readonly environmentBlendMode?: string;
+    readonly enabledFeatures?: string[];
+    readonly visibilityState?: string;
     end(): Promise<void>;
     requestAnimationFrame(callback: (time: number, frame: XRFrame) => void): number;
     cancelAnimationFrame(handle: number): void;
@@ -310,6 +331,7 @@ interface XRInputSource {
     readonly targetRaySpace: any;
     readonly gripSpace?: any;
     readonly gamepad?: any;
+    readonly hand?: any;
     readonly profiles: string[];
 }
 
@@ -325,6 +347,7 @@ interface XRWebGLBinding {
     getViewSubImage(layer: any, view: XRView): any;
     getReflectionCubeMap(lightProbe: any): any;
     getDepthInformation(view: XRView): any;
+    foveateBoundTexture?(target: number, fixed_foveation: number): void;
 }
 
 declare var XRWebGLBinding: {
@@ -348,4 +371,37 @@ interface Performance {
 interface Navigator {
     readonly gpu?: GPU;
     readonly xr?: XRSystem;
+}
+
+interface WebGLContextAttributes {
+    xrCompatible?: boolean;
+}
+
+interface WebGL2RenderingContext {
+    makeXRCompatible(): Promise<void>;
+    readonly RGB4: number;
+}
+
+interface WebAssemblyTag {}
+interface WebAssemblyException {
+    readonly stack?: string;
+    is(exceptionTag: any): boolean;
+    getArg(exceptionTag: any, index: number): any;
+}
+
+declare namespace WebAssembly {
+    var Exception: {
+        prototype: WebAssemblyException;
+        new (tag: any, payload: any[], options?: any): WebAssemblyException;
+    };
+    var Tag: {
+        prototype: WebAssemblyTag;
+        new (type: any): WebAssemblyTag;
+    };
+    function instantiateStreaming(source: any, importObject?: any): Promise<any>;
+    function compileStreaming(source: any): Promise<any>;
+}
+
+interface ErrorConstructor {
+    captureStackTrace?(targetObject: object, constructorOpt?: Function): void;
 }

@@ -78,6 +78,7 @@ pub(super) const ARRAY_MEMBERS: &[&str] = &[
     "sort",
     "splice",
     "toString",
+    "constructor",
 ];
 
 pub(super) const PROMISE_MEMBERS: &[&str] = &["then", "catch", "finally"];
@@ -87,8 +88,10 @@ pub(super) const MAP_MEMBERS: &[&str] = &[
 pub(super) const SET_MEMBERS: &[&str] = &[
     "size", "add", "has", "delete", "clear", "keys", "values", "entries", "forEach",
 ];
-pub(super) const FUNCTION_MEMBERS: &[&str] = &["length", "name", "call", "apply", "bind"];
-pub(super) const OBJECT_PROTO_MEMBERS: &[&str] = &["toString", "valueOf", "hasOwnProperty"];
+pub(super) const FUNCTION_MEMBERS: &[&str] =
+    &["length", "name", "call", "apply", "bind", "toString"];
+pub(super) const OBJECT_PROTO_MEMBERS: &[&str] =
+    &["toString", "valueOf", "hasOwnProperty", "constructor"];
 
 pub(super) fn lookup_object_proto_member(store: &mut TypeStore, name: &str) -> Option<TypeId> {
     match name {
@@ -99,6 +102,22 @@ pub(super) fn lookup_object_proto_member(store: &mut TypeStore, name: &str) -> O
             vec![param("key", TypeStore::STRING)],
             TypeStore::BOOLEAN,
         )),
+        "constructor" => {
+            let sig = crate::ty::FnSig::simple(
+                vec![],
+                Some(TypeStore::DYNAMIC_UNRESOLVED),
+                TypeStore::DYNAMIC_UNRESOLVED,
+            );
+            Some(store.callable(crate::ty::CallableTy {
+                call_sigs: vec![sig.clone()],
+                ctor_sigs: vec![sig],
+                is_abstract_ctor: false,
+                static_props: Vec::new(),
+                prototype_ty: None,
+                nominal: None,
+                open: false,
+            }))
+        }
         _ => None,
     }
 }
@@ -351,6 +370,22 @@ pub(super) fn lookup_array_member(
             arr,
         )),
         "toString" => Some(fn_ty(store, vec![], str_)),
+        "constructor" => {
+            let sig = crate::ty::FnSig::simple(
+                vec![],
+                Some(TypeStore::DYNAMIC_UNRESOLVED),
+                TypeStore::DYNAMIC_UNRESOLVED,
+            );
+            Some(store.callable(crate::ty::CallableTy {
+                call_sigs: vec![sig.clone()],
+                ctor_sigs: vec![sig],
+                is_abstract_ctor: false,
+                static_props: Vec::new(),
+                prototype_ty: None,
+                nominal: None,
+                open: false,
+            }))
+        }
         _ => None,
     }
 }

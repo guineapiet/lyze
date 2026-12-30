@@ -69,13 +69,19 @@ pub(super) fn make_error_hierarchy(
     };
     let nom_error = store.new_stdlib_nominal("Error", None);
     let error_ty = make_err(store, nom_error, str_, false);
-    let err_ctor = fn_ctor_obj(
+    let capture_stack_trace = fn_ty(
+        store,
+        vec![
+            param("targetObject", TypeStore::UNKNOWN),
+            opt_param("constructorOpt", TypeStore::UNKNOWN),
+        ],
+        TypeStore::VOID,
+    );
+    let err_ctor = make_ctor_obj(
         store,
         "Error",
-        vec![opt_param("message", str_)],
-        None,
-        error_ty,
-        vec![],
+        vec![prop("captureStackTrace", capture_stack_trace)],
+        FnSig::simple(vec![opt_param("message", str_)], None, error_ty),
     );
     add_ctor(globals, ctor_instances, "Error", err_ctor, error_ty);
     for name in [

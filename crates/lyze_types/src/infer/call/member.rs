@@ -45,6 +45,55 @@ impl<'a> InferCtx<'a> {
         self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
     }
 
+    pub(in crate::infer) fn infer_member_probe(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if let Some(obj_path) = self.extract_access_path(object)
+            && let Some(full_path) = obj_path.extend(prop.into())
+            && let Some(narrowed) = env.get_path(&full_path)
+        {
+            let _ = self.infer_expr(object, env, None);
+            return self.record_expr(expr_id, narrowed);
+        }
+        let obj_ty = self.infer_expr(object, env, None);
+        if self.store.is_gradual(obj_ty) {
+            return self.record_expr(expr_id, obj_ty);
+        }
+        if matches!(self.store.get(obj_ty), Ty::Unknown) && !self.options.strict {
+            return self.record_expr(expr_id, TypeStore::UNKNOWN);
+        }
+        if optional && self.store.is_nullable(obj_ty) {
+            let non_null = self.store.remove_nullish(obj_ty);
+            if matches!(self.store.get(non_null), Ty::Never) {
+                return self.record_expr(expr_id, TypeStore::UNDEFINED);
+            }
+            let inner = self.lookup_member_union(expr_id, non_null, prop, true);
+            let ty = self.store.union([inner, TypeStore::UNDEFINED]);
+            return self.record_expr(expr_id, ty);
+        }
+        if self.is_strict_nullish_deref(obj_ty) {
+            self.emit(
+                TypeDiagCode::NullableAccess,
+                object,
+                format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                Some("Narrow with a null check or use optional chaining `?.`".to_string()),
+            );
+            let non_null = self.store.remove_nullish(obj_ty);
+            if matches!(self.store.get(non_null), Ty::Never) {
+                return self.record_expr(expr_id, TypeStore::ERROR);
+            }
+            let ty = self.lookup_member_union(expr_id, non_null, prop, true);
+            return self.record_expr(expr_id, ty);
+        }
+        let ty = self.lookup_member_union(expr_id, obj_ty, prop, true);
+        self.record_expr(expr_id, ty)
+    }
+
     pub(in crate::infer) fn infer_member_with_obj(
         &mut self,
         expr_id: ExprId,

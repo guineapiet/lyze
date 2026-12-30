@@ -84,7 +84,14 @@ impl<'a> InferCtx<'a> {
             return false;
         };
         let cur = self.get_target_type(&target, env);
-        let next = self.narrow_by_typeof(cur, &tag, eq);
+        let mut next = self.narrow_by_typeof(cur, &tag, eq);
+        if matches!(target, NarrowTarget::Path(ref p) if !p.props.is_empty())
+            && matches!(self.store.get(cur), Ty::Unknown)
+            && !eq
+            && &*tag == "undefined"
+        {
+            next = TypeStore::DYNAMIC_OPEN_PROP;
+        }
         self.set_target_type(&target, next, env);
         true
     }

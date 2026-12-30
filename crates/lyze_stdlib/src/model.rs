@@ -39,6 +39,10 @@ pub enum StdlibType {
     Fn(StdlibFnSig),
     Overloaded(Vec<StdlibFnSig>),
     Object(Vec<StdlibProp>),
+    CtorObject {
+        props: Vec<StdlibProp>,
+        ctor_sigs: Vec<StdlibFnSig>,
+    },
     IndexRecord(Box<StdlibType>),
     TypeParam(u8),
 }

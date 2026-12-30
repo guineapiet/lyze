@@ -25,6 +25,16 @@ impl<'a> InferCtx<'a> {
         arg: ExprId,
         env: &mut FlowEnv,
     ) -> TypeId {
+        if op == UnaryOp::Typeof
+            && let Expr::Member {
+                object,
+                prop,
+                optional,
+            } = self.hir.exprs[arg.0 as usize].clone()
+        {
+            let _ = self.infer_member_probe(arg, object, &prop, optional, env);
+            return TypeStore::STRING;
+        }
         let arg_ty = self.infer_expr(arg, env, None);
         match op {
             UnaryOp::Typeof => TypeStore::STRING,

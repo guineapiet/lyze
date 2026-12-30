@@ -134,6 +134,24 @@ pub(crate) fn lookup_member_on_type(
             match prop_name {
                 "length" => Some(store.refined_number(NumDomain::non_negative_int())),
                 "name" => Some(TypeStore::STRING),
+                "toString" => Some(fn_ty(store, vec![], TypeStore::STRING)),
+                "constructor" => Some(store.callable(crate::ty::CallableTy {
+                    call_sigs: vec![crate::ty::FnSig::simple(
+                        vec![],
+                        Some(TypeStore::DYNAMIC_UNRESOLVED),
+                        TypeStore::DYNAMIC_UNRESOLVED,
+                    )],
+                    ctor_sigs: vec![crate::ty::FnSig::simple(
+                        vec![],
+                        Some(TypeStore::DYNAMIC_UNRESOLVED),
+                        TypeStore::DYNAMIC_UNRESOLVED,
+                    )],
+                    is_abstract_ctor: false,
+                    static_props: Vec::new(),
+                    prototype_ty: None,
+                    nominal: None,
+                    open: false,
+                })),
                 "call" | "apply" | "bind" => Some(fn_rest(
                     store,
                     vec![opt_param("thisArg", TypeStore::UNKNOWN)],

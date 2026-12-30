@@ -37,21 +37,39 @@ impl StringPool {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct TypeParamEntry {
+    pub(crate) name: String,
+    pub(crate) fallback: Option<StdlibType>,
+    pub(crate) substitute: bool,
+}
+
 pub(crate) fn extend_type_params(
-    outer: &[String],
+    pool: &mut StringPool,
+    outer: &[TypeParamEntry],
     decl: Option<&TSTypeParameterDeclaration<'_>>,
-) -> Vec<String> {
+    substitute: bool,
+) -> Vec<TypeParamEntry> {
     let mut out = outer.to_vec();
     if let Some(d) = decl {
         for p in &d.params {
-            out.push(p.name.name.as_str().to_owned());
+            let fallback = p
+                .default
+                .as_ref()
+                .or(p.constraint.as_ref())
+                .map(|ty| lower_ts_type_with_ctx(pool, ty, None, outer));
+            out.push(TypeParamEntry {
+                name: p.name.name.as_str().to_owned(),
+                fallback,
+                substitute,
+            });
         }
     }
     out
 }
 
 pub(crate) fn lower_function_sig(pool: &mut StringPool, func: &Function<'_>) -> StdlibFnSig {
-    let tps = extend_type_params(&[], func.type_parameters.as_deref());
+    let tps = extend_type_params(pool, &[], func.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &func.params, &tps);
     let ret = func
         .return_type
@@ -67,9 +85,9 @@ pub(crate) fn lower_function_sig(pool: &mut StringPool, func: &Function<'_>) -> 
 pub(crate) fn lower_method_sig(
     pool: &mut StringPool,
     method: &TSMethodSignature<'_>,
-    outer_tps: &[String],
+    outer_tps: &[TypeParamEntry],
 ) -> StdlibFnSig {
-    let tps = extend_type_params(outer_tps, method.type_parameters.as_deref());
+    let tps = extend_type_params(pool, outer_tps, method.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &method.params, &tps);
     let ret = method
         .return_type
@@ -85,7 +103,7 @@ pub(crate) fn lower_method_sig(
 pub(crate) fn lower_formal_params(
     pool: &mut StringPool,
     params: &FormalParameters<'_>,
-    tps: &[String],
+    tps: &[TypeParamEntry],
 ) -> Vec<StdlibParam> {
     let mut out = Vec::with_capacity(params.items.len() + usize::from(params.rest.is_some()));
     for item in &params.items {
@@ -127,7 +145,11 @@ pub(crate) fn lower_formal_params(
     out
 }
 
-pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>, tps: &[String]) -> StdlibType {
+pub(crate) fn lower_ts_type(
+    pool: &mut StringPool,
+    ty: &TSType<'_>,
+    tps: &[TypeParamEntry],
+) -> StdlibType {
     lower_ts_type_with_ctx(pool, ty, None, tps)
 }
 
@@ -135,7 +157,7 @@ pub(crate) fn lower_ts_type_with_ctx(
     pool: &mut StringPool,
     ty: &TSType<'_>,
     ctx: Option<(&str, u16)>,
-    tps: &[String],
+    tps: &[TypeParamEntry],
 ) -> StdlibType {
     match ty {
         TSType::TSStringKeyword(_) => StdlibType::String,
@@ -194,7 +216,7 @@ pub(crate) fn lower_ts_type_with_ctx(
             lower_type_ref(pool, &r.type_name, r.type_arguments.as_deref(), tps)
         }
         TSType::TSFunctionType(f) => {
-            let inner_tps = extend_type_params(tps, f.type_parameters.as_deref());
+            let inner_tps = extend_type_params(pool, tps, f.type_parameters.as_deref(), false);
             let params = lower_formal_params(pool, &f.params, &inner_tps);
             let ret = lower_ts_type_with_ctx(pool, &f.return_type.type_annotation, ctx, &inner_tps);
             StdlibType::Fn(StdlibFnSig {
@@ -204,6 +226,7 @@ pub(crate) fn lower_ts_type_with_ctx(
         }
         TSType::TSTypeLiteral(lit) => {
             let mut props = Vec::new();
+            let mut ctor_sigs = Vec::new();
             let mut index_val = None;
             for member in &lit.members {
                 match member {
@@ -263,6 +286,22 @@ pub(crate) fn lower_ts_type_with_ctx(
                             });
                         }
                     }
+                    TSSignature::TSConstructSignatureDeclaration(ctor) => {
+                        let inner_tps =
+                            extend_type_params(pool, tps, ctor.type_parameters.as_deref(), false);
+                        let params = lower_formal_params(pool, &ctor.params, &inner_tps);
+                        let ret = ctor
+                            .return_type
+                            .as_ref()
+                            .map(|r| {
+                                lower_ts_type_with_ctx(pool, &r.type_annotation, ctx, &inner_tps)
+                            })
+                            .unwrap_or(StdlibType::Any);
+                        ctor_sigs.push(StdlibFnSig {
+                            params,
+                            ret: Box::new(ret),
+                        });
+                    }
                     TSSignature::TSIndexSignature(idx) => {
                         index_val = Some(lower_ts_type_with_ctx(
                             pool,
@@ -273,6 +312,9 @@ pub(crate) fn lower_ts_type_with_ctx(
                     }
                     _ => {}
                 }
+            }
+            if !ctor_sigs.is_empty() {
+                return StdlibType::CtorObject { props, ctor_sigs };
             }
             if props.is_empty()
                 && let Some(val_ty) = index_val
@@ -296,14 +338,19 @@ fn lower_type_ref(
     pool: &mut StringPool,
     type_name: &TSTypeName<'_>,
     type_args: Option<&TSTypeParameterInstantiation<'_>>,
-    tps: &[String],
+    tps: &[TypeParamEntry],
 ) -> StdlibType {
     let name = ts_type_name_str(type_name);
     if type_args.is_none()
         && let TSTypeName::IdentifierReference(_) = type_name
-        && let Some(idx) = tps.iter().rposition(|p| p == &name)
+        && let Some(idx) = tps.iter().rposition(|p| p.name == name)
         && idx < 256
     {
+        if tps[idx].substitute
+            && let Some(fb) = &tps[idx].fallback
+        {
+            return fb.clone();
+        }
         return StdlibType::TypeParam(idx as u8);
     }
     if let Some(args) = type_args {

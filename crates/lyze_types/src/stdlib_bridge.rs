@@ -220,17 +220,86 @@ pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth:
             }
         }
         StdlibType::Object(props) => {
+            let mut proto_inst = None;
             let converted: Vec<PropTy> = props
                 .iter()
-                .map(|p| PropTy {
-                    name: reg.str_at(p.name).into(),
-                    ty: convert_stdlib_type(store, &p.ty, depth + 1),
-                    optional: p.optional,
-                    readonly: p.readonly,
-                    visibility: crate::ty::PropVisibility::Public,
+                .map(|p| {
+                    let prop_name = reg.str_at(p.name);
+                    if prop_name == "prototype"
+                        && proto_inst.is_none()
+                        && let StdlibType::Named(pid) = p.ty
+                    {
+                        let pname = reg.str_at(pid);
+                        if reg.lookup_interface(pname).is_some() {
+                            proto_inst = Some(ensure_stdlib_nominal(store, pname));
+                        }
+                    }
+                    PropTy {
+                        name: prop_name.into(),
+                        ty: convert_stdlib_type(store, &p.ty, depth + 1),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        visibility: crate::ty::PropVisibility::Public,
+                    }
                 })
                 .collect();
-            store.object(converted)
+            if let Some(inst) = proto_inst {
+                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
+                store.callable(CallableTy {
+                    call_sigs: Vec::new(),
+                    ctor_sigs: vec![ctor_sig],
+                    is_abstract_ctor: false,
+                    static_props: converted,
+                    prototype_ty: Some(inst),
+                    nominal: None,
+                    open: false,
+                })
+            } else {
+                store.object(converted)
+            }
+        }
+        StdlibType::CtorObject { props, ctor_sigs } => {
+            let mut proto_inst = None;
+            let converted: Vec<PropTy> = props
+                .iter()
+                .map(|p| {
+                    let prop_name = reg.str_at(p.name);
+                    if prop_name == "prototype"
+                        && proto_inst.is_none()
+                        && let StdlibType::Named(pid) = p.ty
+                    {
+                        let pname = reg.str_at(pid);
+                        if reg.lookup_interface(pname).is_some() {
+                            proto_inst = Some(ensure_stdlib_nominal(store, pname));
+                        }
+                    }
+                    PropTy {
+                        name: prop_name.into(),
+                        ty: convert_stdlib_type(store, &p.ty, depth + 1),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        visibility: crate::ty::PropVisibility::Public,
+                    }
+                })
+                .collect();
+            let converted_ctors: Vec<FnSig> = ctor_sigs
+                .iter()
+                .map(|cs| convert_fn_sig(store, cs, depth + 1))
+                .collect();
+            if proto_inst.is_none()
+                && let Some(first) = converted_ctors.first()
+            {
+                proto_inst = Some(first.ret);
+            }
+            store.callable(CallableTy {
+                call_sigs: Vec::new(),
+                ctor_sigs: converted_ctors,
+                is_abstract_ctor: false,
+                static_props: converted,
+                prototype_ty: proto_inst,
+                nominal: None,
+                open: false,
+            })
         }
         StdlibType::IndexRecord(val) => {
             let vt = convert_stdlib_type(store, val, depth + 1);
@@ -333,6 +402,58 @@ pub(crate) fn materialize_stdlib_global(
             } else {
                 convert_stdlib_type(store, &g.ty, 0)
             }
+        }
+        StdlibType::CtorObject { props, ctor_sigs } => {
+            let mut proto_inst = ctor_instance;
+            let converted: Vec<PropTy> = props
+                .iter()
+                .map(|p| {
+                    let prop_name = reg.str_at(p.name);
+                    if prop_name == "prototype"
+                        && proto_inst.is_none()
+                        && let StdlibType::Named(pid) = p.ty
+                    {
+                        let pname = reg.str_at(pid);
+                        if reg.lookup_interface(pname).is_some() {
+                            proto_inst = Some(ensure_stdlib_nominal(store, pname));
+                        }
+                    }
+                    PropTy {
+                        name: prop_name.into(),
+                        ty: convert_stdlib_type(store, &p.ty, 1),
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        visibility: crate::ty::PropVisibility::Public,
+                    }
+                })
+                .collect();
+            let converted_ctors: Vec<FnSig> = ctor_sigs
+                .iter()
+                .map(|cs| convert_fn_sig(store, cs, 0))
+                .collect();
+            if proto_inst.is_none()
+                && let Some(first) = converted_ctors.first()
+            {
+                proto_inst = Some(first.ret);
+            }
+            if let Some(inst) = proto_inst {
+                ctor_instance = Some(inst);
+            }
+            let ctor_name = format!("{name}Constructor");
+            let nom = store
+                .stdlib_nominal_by_name(&ctor_name)
+                .unwrap_or_else(|| store.new_stdlib_nominal(ctor_name, None));
+            let ty = store.callable(CallableTy {
+                call_sigs: Vec::new(),
+                ctor_sigs: converted_ctors,
+                is_abstract_ctor: false,
+                static_props: converted,
+                prototype_ty: proto_inst,
+                nominal: Some(nom),
+                open: false,
+            });
+            store.set_nominal_instance_ty(nom, ty);
+            ty
         }
         StdlibType::Object(props) => {
             let mut proto_inst = ctor_instance;
