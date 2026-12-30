@@ -356,6 +356,15 @@ fn property_key_name(key: &PropertyKey<'_>) -> Option<Box<str>> {
     match key {
         PropertyKey::StaticIdentifier(id) => Some(id.name.as_str().into()),
         PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name).into()),
+        PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => {
+            Some(s.value.as_str().unwrap_or_default().into())
+        }
+        PropertyKey::StaticNumericLiteral(n) | PropertyKey::NumericLiteral(n) => Some(
+            n.raw
+                .as_ref()
+                .map(|r| r.as_str().into())
+                .unwrap_or_else(|| n.value.to_string().into()),
+        ),
         _ => None,
     }
 }

@@ -22,7 +22,7 @@ use crate::ty::{
     ExportArena, ExportedNominalDef, ExportedTy, NominalId, Ty, TypeId, TypeStore, export_ty,
     import_nominal_arena, import_ty,
 };
-use crate::type_expr::eval_type_expr;
+use crate::type_expr::eval_type_expr_with_mode;
 use exports::{
     CjsExports, collect_loop_thresholds, collect_reassigned_bindings, collect_unit_exports,
     contains_unsupported_dts,
@@ -225,6 +225,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) promoted_bindings: HashSet<BindingId>,
     pub(super) flow_events: Vec<FlowEvent>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
+    pub(super) prefer_open_dom_collision: bool,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -266,6 +267,29 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
 
     let reassigned_bindings = collect_reassigned_bindings(hir);
     let loop_thresholds = collect_loop_thresholds(hir);
+
+    let has_dom_value_usage = hir.references.iter().any(|r| {
+        r.resolved.is_none()
+            && matches!(
+                r.name.as_ref(),
+                "document"
+                    | "window"
+                    | "HTMLElement"
+                    | "Element"
+                    | "Node"
+                    | "SVGElement"
+                    | "Document"
+                    | "Window"
+                    | "customElements"
+                    | "MutationObserver"
+                    | "TreeWalker"
+                    | "NodeIterator"
+                    | "Range"
+                    | "Selection"
+            )
+    });
+    let prefer_open_dom_collision =
+        hir.is_module && options.html_dom.is_none() && !has_dom_value_usage;
 
     let mut ctx = InferCtx {
         hir,
@@ -336,6 +360,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         promoted_bindings: HashSet::new(),
         flow_events: Vec::new(),
         current_narrow_cond: None,
+        prefer_open_dom_collision,
     };
 
     let init_ty = if options.strict {
@@ -564,12 +589,13 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn eval_type(&mut self, expr: &TypeExpr) -> TypeId {
-        eval_type_expr(
+        eval_type_expr_with_mode(
             &mut self.store,
             expr,
             &self.typedefs,
             &self.builtins,
             Some(&self.lexical_types),
+            self.prefer_open_dom_collision,
             0,
             &mut self.unsupported_dts_count,
         )

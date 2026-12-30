@@ -406,7 +406,18 @@ impl<'a> InferCtx<'a> {
                 cur = narrowed;
                 continue;
             }
-            cur = lookup_member_on_type(&mut self.store, cur, p).unwrap_or(TypeStore::UNKNOWN);
+            cur = match lookup_member_on_type(&mut self.store, cur, p) {
+                Some(t) => t,
+                None => match self.store.get(cur) {
+                    Ty::Any | Ty::Dynamic(_) => cur,
+                    Ty::Object(o) if o.open => TypeStore::DYNAMIC_OPEN_PROP,
+                    Ty::Callable(c) if c.open => TypeStore::DYNAMIC_OPEN_PROP,
+                    _ if !self.options.strict && self.is_non_strict_open_stdlib(cur) => {
+                        TypeStore::DYNAMIC_OPEN_PROP
+                    }
+                    _ => TypeStore::UNKNOWN,
+                },
+            };
         }
         cur
     }

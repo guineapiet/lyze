@@ -286,6 +286,22 @@ impl<'a> InferCtx<'a> {
                 {
                     return p.ty;
                 }
+                if self.is_number_or_bool_like(idx_ty) {
+                    if let Some(n_ty) = obj.number_index {
+                        return n_ty;
+                    }
+                    if let Some(nom) = obj.nominal
+                        && self.store.is_stdlib_nominal(nom)
+                    {
+                        match self.store.nominal_name(nom) {
+                            "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array"
+                            | "Uint16Array" | "Int32Array" | "Uint32Array" | "Float16Array"
+                            | "Float32Array" | "Float64Array" => return TypeStore::NUMBER,
+                            "BigInt64Array" | "BigUint64Array" => return TypeStore::BIGINT,
+                            _ => {}
+                        }
+                    }
+                }
                 obj.string_index.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
             }
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
@@ -293,7 +309,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn is_non_strict_open_stdlib(&self, ty: TypeId) -> bool {
+    pub(in crate::infer) fn is_non_strict_open_stdlib(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
             Ty::Object(obj) => obj.nominal.is_some_and(|nom| {
                 self.store.is_stdlib_nominal(nom) && self.store.nominal_name(nom) == "Window"

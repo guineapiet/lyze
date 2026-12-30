@@ -1,12 +1,20 @@
 use std::collections::HashMap;
 
-use lyze_hir::{HirUnit, TypeExpr, TypeExprFnSig, TypeExprProp};
+use lyze_hir::{HirUnit, TypeExpr};
 
 use crate::builtins::{Builtins, EnvKind, populate_builtins};
-use crate::ty::{ExportedTy, FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore, export_ty};
+use crate::ty::{ExportedTy, PropTy, Ty, TypeId, TypeStore, export_ty};
+
+mod nominal;
+
+use nominal::{
+    collect_string_keys, eval_fn_sig, eval_indexed_access, eval_keyof, eval_prop,
+    resolve_named_type, transform_object_props,
+};
 
 const MAX_TYPE_EVAL_DEPTH: u8 = 16;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_type_expr(
     store: &mut TypeStore,
     expr: &TypeExpr,
@@ -16,11 +24,35 @@ pub(crate) fn eval_type_expr(
     depth: u8,
     unsupported_count: &mut u32,
 ) -> TypeId {
+    eval_type_expr_with_mode(
+        store,
+        expr,
+        typedefs,
+        builtins,
+        local_types,
+        false,
+        depth,
+        unsupported_count,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_type_expr_with_mode(
+    store: &mut TypeStore,
+    expr: &TypeExpr,
+    typedefs: &HashMap<Box<str>, TypeExpr>,
+    builtins: &Builtins,
+    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    prefer_open_dom_collision: bool,
+    depth: u8,
+    unsupported_count: &mut u32,
+) -> TypeId {
     if depth >= MAX_TYPE_EVAL_DEPTH {
         *unsupported_count = unsupported_count.saturating_add(1);
         return TypeStore::DYNAMIC_DTS;
     }
 
+    let mode = prefer_open_dom_collision;
     match expr {
         TypeExpr::Number => TypeStore::NUMBER,
         TypeExpr::String => TypeStore::STRING,
@@ -38,12 +70,13 @@ pub(crate) fn eval_type_expr(
         TypeExpr::NumberLit(bits) => store.number_lit(*bits),
         TypeExpr::BoolLit(b) => store.bool_lit(*b),
         TypeExpr::Array(elem) => {
-            let e = eval_type_expr(
+            let e = eval_type_expr_with_mode(
                 store,
                 elem,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -53,12 +86,13 @@ pub(crate) fn eval_type_expr(
             let ids = items
                 .iter()
                 .map(|i| {
-                    eval_type_expr(
+                    eval_type_expr_with_mode(
                         store,
                         i,
                         typedefs,
                         builtins,
                         local_types,
+                        mode,
                         depth + 1,
                         unsupported_count,
                     )
@@ -67,69 +101,75 @@ pub(crate) fn eval_type_expr(
             store.intern(Ty::Tuple(ids))
         }
         TypeExpr::Promise(inner) => {
-            let i = eval_type_expr(
+            let i = eval_type_expr_with_mode(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             store.promise(i)
         }
         TypeExpr::Map(k, v) => {
-            let ki = eval_type_expr(
+            let ki = eval_type_expr_with_mode(
                 store,
                 k,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
-            let vi = eval_type_expr(
+            let vi = eval_type_expr_with_mode(
                 store,
                 v,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             store.intern(Ty::Map(ki, vi))
         }
         TypeExpr::Set(v) => {
-            let vi = eval_type_expr(
+            let vi = eval_type_expr_with_mode(
                 store,
                 v,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             store.intern(Ty::Set(vi))
         }
         TypeExpr::Record(_, v) => {
-            let vi = eval_type_expr(
+            let vi = eval_type_expr_with_mode(
                 store,
                 v,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             store.object_full(Vec::new(), Some(vi), None)
         }
         TypeExpr::Partial(inner) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -139,12 +179,13 @@ pub(crate) fn eval_type_expr(
             })
         }
         TypeExpr::Required(inner) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -154,12 +195,13 @@ pub(crate) fn eval_type_expr(
             })
         }
         TypeExpr::Readonly(inner) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -169,21 +211,23 @@ pub(crate) fn eval_type_expr(
             })
         }
         TypeExpr::Pick(target, keys) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 target,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
-            let k = eval_type_expr(
+            let k = eval_type_expr_with_mode(
                 store,
                 keys,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -203,21 +247,23 @@ pub(crate) fn eval_type_expr(
             }
         }
         TypeExpr::Omit(target, keys) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 target,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
-            let k = eval_type_expr(
+            let k = eval_type_expr_with_mode(
                 store,
                 keys,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -240,12 +286,13 @@ pub(crate) fn eval_type_expr(
             let ids: Vec<TypeId> = items
                 .iter()
                 .map(|i| {
-                    eval_type_expr(
+                    eval_type_expr_with_mode(
                         store,
                         i,
                         typedefs,
                         builtins,
                         local_types,
+                        mode,
                         depth + 1,
                         unsupported_count,
                     )
@@ -260,12 +307,13 @@ pub(crate) fn eval_type_expr(
             let mut primitive: Option<TypeId> = None;
             let mut last = TypeStore::ANY;
             for item in items {
-                let id = eval_type_expr(
+                let id = eval_type_expr_with_mode(
                     store,
                     item,
                     typedefs,
                     builtins,
                     local_types,
+                    mode,
                     depth + 1,
                     unsupported_count,
                 );
@@ -321,18 +369,20 @@ pub(crate) fn eval_type_expr(
                         typedefs,
                         builtins,
                         local_types,
+                        mode,
                         depth + 1,
                         unsupported_count,
                     )
                 })
                 .collect();
             let idx = index_sig.as_deref().map(|i| {
-                eval_type_expr(
+                eval_type_expr_with_mode(
                     store,
                     i,
                     typedefs,
                     builtins,
                     local_types,
+                    mode,
                     depth + 1,
                     unsupported_count,
                 )
@@ -344,6 +394,7 @@ pub(crate) fn eval_type_expr(
                     typedefs,
                     builtins,
                     local_types,
+                    mode,
                     depth + 1,
                     unsupported_count,
                 );
@@ -368,6 +419,7 @@ pub(crate) fn eval_type_expr(
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
@@ -383,6 +435,7 @@ pub(crate) fn eval_type_expr(
                         typedefs,
                         builtins,
                         local_types,
+                        mode,
                         depth + 1,
                         unsupported_count,
                     )
@@ -391,242 +444,55 @@ pub(crate) fn eval_type_expr(
             store.overloaded(fn_sigs)
         }
         TypeExpr::KeyOf(inner) => {
-            let t = eval_type_expr(
+            let t = eval_type_expr_with_mode(
                 store,
                 inner,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             eval_keyof(store, t)
         }
         TypeExpr::IndexedAccess(obj_expr, key_expr) => {
-            let obj_ty = eval_type_expr(
+            let obj_ty = eval_type_expr_with_mode(
                 store,
                 obj_expr,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
-            let key_ty = eval_type_expr(
+            let key_ty = eval_type_expr_with_mode(
                 store,
                 key_expr,
                 typedefs,
                 builtins,
                 local_types,
+                mode,
                 depth + 1,
                 unsupported_count,
             );
             eval_indexed_access(store, obj_ty, key_ty, unsupported_count)
         }
-        TypeExpr::Named { name, args: _ } => {
-            if &**name == "Function" {
-                return crate::stdlib_bridge::ensure_stdlib_nominal(store, "Function");
-            }
-            if let Some(def) = typedefs.get(name) {
-                return eval_type_expr(
-                    store,
-                    def,
-                    typedefs,
-                    builtins,
-                    local_types,
-                    depth + 1,
-                    unsupported_count,
-                );
-            }
-            if let Some(locals) = local_types
-                && let Some(&local_ty) = locals.get(name)
-            {
-                return local_ty;
-            }
-            if let Some(inst) = store.module_nominal_instance_by_name(name) {
-                return inst;
-            }
-            if let Some(&inst) = builtins.ctor_instances.get(name) {
-                return inst;
-            }
-            if let Some(inst) = crate::stdlib_bridge::resolve_stdlib_type_name(store, name) {
-                return inst;
-            }
-            TypeStore::DYNAMIC_DTS
-        }
+        TypeExpr::Named { name, args: _ } => resolve_named_type(
+            store,
+            name,
+            typedefs,
+            builtins,
+            local_types,
+            mode,
+            depth,
+            unsupported_count,
+        ),
         TypeExpr::UnsupportedDts => {
             *unsupported_count = unsupported_count.saturating_add(1);
             TypeStore::DYNAMIC_DTS
         }
-    }
-}
-
-fn eval_prop(
-    store: &mut TypeStore,
-    prop: &TypeExprProp,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
-    builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
-    depth: u8,
-    unsupported_count: &mut u32,
-) -> PropTy {
-    let raw_ty = eval_type_expr(
-        store,
-        &prop.ty,
-        typedefs,
-        builtins,
-        local_types,
-        depth,
-        unsupported_count,
-    );
-    let ty = if prop.optional {
-        store.union([raw_ty, TypeStore::UNDEFINED])
-    } else {
-        raw_ty
-    };
-    PropTy {
-        name: prop.name.clone(),
-        ty,
-        optional: prop.optional,
-        readonly: prop.readonly,
-        visibility: crate::ty::PropVisibility::Public,
-    }
-}
-
-fn eval_fn_sig(
-    store: &mut TypeStore,
-    sig: &TypeExprFnSig,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
-    builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
-    depth: u8,
-    unsupported_count: &mut u32,
-) -> FnSig {
-    let mut params = Vec::new();
-    let mut rest_param = None;
-    for p in &sig.params {
-        let ty = eval_type_expr(
-            store,
-            &p.ty,
-            typedefs,
-            builtins,
-            local_types,
-            depth,
-            unsupported_count,
-        );
-        if p.is_rest {
-            let elem = match store.get(ty) {
-                Ty::Array(e) => *e,
-                _ => ty,
-            };
-            rest_param = Some(elem);
-        } else {
-            params.push(ParamTy {
-                name: p.name.clone(),
-                ty,
-                optional: p.optional,
-            });
-        }
-    }
-    let ret = eval_type_expr(
-        store,
-        &sig.ret,
-        typedefs,
-        builtins,
-        local_types,
-        depth,
-        unsupported_count,
-    );
-    FnSig::simple(params, rest_param, ret)
-}
-
-fn eval_keyof(store: &mut TypeStore, target: TypeId) -> TypeId {
-    match store.get(target).clone() {
-        Ty::Object(obj) => {
-            if obj.properties.is_empty() {
-                return if obj.string_index.is_some() {
-                    TypeStore::STRING
-                } else {
-                    TypeStore::NEVER
-                };
-            }
-            let keys: Vec<TypeId> = obj
-                .properties
-                .iter()
-                .map(|p| store.string_lit(p.name.clone()))
-                .collect();
-            store.union(keys)
-        }
-        Ty::Any | Ty::Dynamic(_) => TypeStore::STRING,
-        _ => TypeStore::NEVER,
-    }
-}
-
-fn eval_indexed_access(
-    store: &mut TypeStore,
-    obj_ty: TypeId,
-    key_ty: TypeId,
-    unsupported_count: &mut u32,
-) -> TypeId {
-    match (store.get(obj_ty).clone(), store.get(key_ty).clone()) {
-        (Ty::Array(elem), Ty::Number | Ty::NumberLiteral(_)) => elem,
-        (Ty::Object(obj), Ty::StringLiteral(key)) => {
-            if let Some(prop) = obj.properties.iter().find(|p| p.name == key) {
-                prop.ty
-            } else if let Some(idx) = obj.string_index {
-                idx
-            } else {
-                *unsupported_count = unsupported_count.saturating_add(1);
-                TypeStore::DYNAMIC_DTS
-            }
-        }
-        (Ty::Object(obj), Ty::Union(members)) => {
-            let mut results = Vec::new();
-            for m in members {
-                results.push(eval_indexed_access(store, obj_ty, m, unsupported_count));
-            }
-            let _ = obj;
-            store.union(results)
-        }
-        (Ty::Object(obj), Ty::String) => obj.string_index.unwrap_or_else(|| {
-            *unsupported_count = unsupported_count.saturating_add(1);
-            TypeStore::DYNAMIC_DTS
-        }),
-        _ => {
-            *unsupported_count = unsupported_count.saturating_add(1);
-            TypeStore::DYNAMIC_DTS
-        }
-    }
-}
-
-fn transform_object_props(
-    store: &mut TypeStore,
-    ty: TypeId,
-    f: impl Fn(PropTy) -> PropTy,
-) -> TypeId {
-    if let Ty::Object(obj) = store.get(ty).clone() {
-        let props = obj.properties.into_iter().map(f).collect();
-        store.object_full(props, obj.string_index, None)
-    } else {
-        ty
-    }
-}
-
-fn collect_string_keys(store: &TypeStore, ty: TypeId) -> Option<Vec<Box<str>>> {
-    match store.get(ty) {
-        Ty::StringLiteral(s) => Some(vec![s.clone()]),
-        Ty::Union(members) => {
-            let mut out = Vec::with_capacity(members.len());
-            for &m in members {
-                if let Ty::StringLiteral(s) = store.get(m) {
-                    out.push(s.clone());
-                } else {
-                    return None;
-                }
-            }
-            Some(out)
-        }
-        _ => None,
     }
 }
 

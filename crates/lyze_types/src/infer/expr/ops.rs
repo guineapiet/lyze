@@ -448,7 +448,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
+    pub(in crate::infer) fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
             Ty::Number
             | Ty::NumberLiteral(_)
