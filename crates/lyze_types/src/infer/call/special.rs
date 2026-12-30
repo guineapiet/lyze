@@ -36,26 +36,166 @@ impl<'a> InferCtx<'a> {
         desc_expr: ExprId,
         target_ty: TypeId,
         env: &mut FlowEnv,
-    ) {
+    ) -> Option<(TypeId, bool)> {
         if let Expr::Object(props) = self.hir.exprs[desc_expr.0 as usize].clone() {
+            let mut val_ty: Option<TypeId> = None;
+            let mut has_get = false;
+            let mut has_set = false;
+            let mut writable: Option<bool> = None;
             for p in props {
                 if let lyze_hir::ObjectProp::Prop { key, value } = p {
                     if matches!(key.as_ref(), "get" | "set" | "value")
                         && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
                     {
                         self.this_stack.push(target_ty);
-                        let ft = self.infer_function(&func, env, None, None);
+                        let ft = self.infer_method(&func, env, None);
                         self.this_stack.pop();
-                        self.record_expr(value, ft);
+                        let rt = self.record_expr(value, ft);
+                        match key.as_ref() {
+                            "value" => val_ty = Some(rt),
+                            "get" => {
+                                has_get = true;
+                                if let Ty::Callable(c) = self.store.get(rt)
+                                    && let Some(sig) = c.call_sigs.first()
+                                {
+                                    val_ty = Some(sig.ret);
+                                }
+                            }
+                            "set" => has_set = true,
+                            _ => {}
+                        }
                     } else {
-                        let _ = self.infer_expr(value, env, None);
+                        let vt = self.infer_expr(value, env, None);
+                        match key.as_ref() {
+                            "value" => val_ty = Some(self.store.widen_union_literals(vt)),
+                            "get" => {
+                                has_get = true;
+                                if let Ty::Callable(c) = self.store.get(vt)
+                                    && let Some(sig) = c.call_sigs.first()
+                                {
+                                    val_ty = Some(sig.ret);
+                                }
+                            }
+                            "set" => has_set = true,
+                            "writable" => {
+                                if let Expr::Bool(b) = self.hir.exprs[value.0 as usize] {
+                                    writable = Some(b);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
             self.record_expr(desc_expr, TypeStore::DYNAMIC_OPEN_PROP);
+            let readonly = if has_get {
+                !has_set
+            } else {
+                writable != Some(true)
+            };
+            Some((val_ty.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED), readonly))
         } else {
             let _ = self.infer_expr(desc_expr, env, None);
+            None
         }
+    }
+
+    fn apply_defined_prop_to_target(
+        &mut self,
+        target_expr: ExprId,
+        target_ty: TypeId,
+        key: &str,
+        prop_ty: TypeId,
+        readonly: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if matches!(self.hir.exprs[target_expr.0 as usize], Expr::This)
+            && let Some(nom) = self.current_class_nominal.last().copied().or_else(|| {
+                match self.store.get(target_ty) {
+                    Ty::Object(o) => o.nominal,
+                    _ => None,
+                }
+            })
+            && let Some(inst_ty) = self.store.nominal_instance_ty(nom)
+            && let Ty::Object(mut obj) = self.store.get(inst_ty).clone()
+        {
+            if let Some(p) = obj.properties.iter_mut().find(|p| p.name.as_ref() == key) {
+                p.ty = prop_ty;
+                p.optional = false;
+                p.readonly = readonly;
+            } else {
+                obj.properties.push(crate::ty::PropTy {
+                    name: Box::from(key),
+                    ty: prop_ty,
+                    optional: false,
+                    readonly,
+                    visibility: crate::ty::PropVisibility::Public,
+                });
+            }
+            let updated = self.store.intern(Ty::Object(obj));
+            self.store.set_nominal_instance_ty(nom, updated);
+            if let Some(slot) = self.this_stack.last_mut() {
+                *slot = updated;
+            }
+            return updated;
+        }
+        if let Expr::Member {
+            object: fn_obj,
+            prop: proto_prop,
+            ..
+        } = self.hir.exprs[target_expr.0 as usize].clone()
+            && proto_prop.as_ref() == "prototype"
+            && let Expr::Ident { ref_id } = self.hir.exprs[fn_obj.0 as usize]
+            && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+        {
+            let nom = self.ensure_fn_prototype_nominal(fn_b, env);
+            let inst_ty = self
+                .store
+                .nominal_instance_ty(nom)
+                .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
+            if let Ty::Object(mut obj) = self.store.get(inst_ty).clone() {
+                if let Some(p) = obj.properties.iter_mut().find(|p| p.name.as_ref() == key) {
+                    p.ty = prop_ty;
+                    p.optional = false;
+                    p.readonly = readonly;
+                } else {
+                    obj.properties.push(crate::ty::PropTy {
+                        name: Box::from(key),
+                        ty: prop_ty,
+                        optional: false,
+                        readonly,
+                        visibility: crate::ty::PropVisibility::Public,
+                    });
+                }
+                let updated = self.store.intern(Ty::Object(obj));
+                self.store.set_nominal_instance_ty(nom, updated);
+                self.set_fn_prototype_ty(fn_b, updated, env);
+                return updated;
+            }
+        }
+        if let Expr::Ident { ref_id } = self.hir.exprs[target_expr.0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && let Ty::Object(mut obj) = self.store.get(target_ty).clone()
+        {
+            if let Some(p) = obj.properties.iter_mut().find(|p| p.name.as_ref() == key) {
+                p.ty = prop_ty;
+                p.optional = false;
+                p.readonly = readonly;
+            } else {
+                obj.properties.push(crate::ty::PropTy {
+                    name: Box::from(key),
+                    ty: prop_ty,
+                    optional: false,
+                    readonly,
+                    visibility: crate::ty::PropVisibility::Public,
+                });
+            }
+            let updated = self.store.intern(Ty::Object(obj));
+            self.define_binding_both(env, b, updated);
+            self.record_expr(target_expr, updated);
+            return updated;
+        }
+        target_ty
     }
 
     pub(super) fn try_infer_special_method(
@@ -147,12 +287,24 @@ impl<'a> InferCtx<'a> {
             && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
             && let Some(&target_expr) = arg_ids.first()
         {
-            let target_ty = self.infer_expr(target_expr, env, None);
+            let mut target_ty = self.infer_expr(target_expr, env, None);
             if prop == "defineProperty"
                 && let (Some(&key_expr), Some(&desc_expr)) = (arg_ids.get(1), arg_ids.get(2))
             {
-                let _ = self.infer_expr(key_expr, env, None);
-                self.infer_descriptor_with_this(desc_expr, target_ty, env);
+                let key_ty = self.infer_expr(key_expr, env, None);
+                if let Some((prop_ty, readonly)) =
+                    self.infer_descriptor_with_this(desc_expr, target_ty, env)
+                    && let Ty::StringLiteral(key_name) = self.store.get(key_ty).clone()
+                {
+                    target_ty = self.apply_defined_prop_to_target(
+                        target_expr,
+                        target_ty,
+                        &key_name,
+                        prop_ty,
+                        readonly,
+                        env,
+                    );
+                }
                 return Some(target_ty);
             }
             if prop == "defineProperties"
@@ -160,8 +312,18 @@ impl<'a> InferCtx<'a> {
             {
                 if let Expr::Object(entries) = self.hir.exprs[map_expr.0 as usize].clone() {
                     for p in entries {
-                        if let lyze_hir::ObjectProp::Prop { value, .. } = p {
-                            self.infer_descriptor_with_this(value, target_ty, env);
+                        if let lyze_hir::ObjectProp::Prop { key, value } = p
+                            && let Some((prop_ty, readonly)) =
+                                self.infer_descriptor_with_this(value, target_ty, env)
+                        {
+                            target_ty = self.apply_defined_prop_to_target(
+                                target_expr,
+                                target_ty,
+                                &key,
+                                prop_ty,
+                                readonly,
+                                env,
+                            );
                         }
                     }
                     self.record_expr(map_expr, TypeStore::DYNAMIC_OPEN_PROP);
@@ -272,8 +434,31 @@ impl<'a> InferCtx<'a> {
                 return Some(TypeStore::NUMBER);
             }
         }
+        let is_upgradeable_empty_arr_prop = if matches!(prop, "push" | "unshift" | "splice")
+            && matches!(self.store.get(recv_ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
+            && let Expr::Member {
+                object,
+                prop: mprop,
+                ..
+            } = &self.hir.exprs[receiver.0 as usize]
+        {
+            if matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                && let Some(&nom) = self.current_class_nominal.last()
+            {
+                self.empty_arr_fields.contains(&(nom, mprop.clone()))
+            } else if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            {
+                self.empty_arr_obj_props.contains(&(b, mprop.clone()))
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         if matches!(prop, "push" | "unshift" | "splice")
-            && matches!(self.store.get(recv_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+            && (matches!(self.store.get(recv_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                || is_upgradeable_empty_arr_prop)
         {
             let is_splice = prop == "splice";
             let item_start = if is_splice { 2 } else { 0 };
@@ -321,7 +506,7 @@ impl<'a> InferCtx<'a> {
                                 && let Some(inst_ty) = self.store.nominal_instance_ty(nom)
                                 && let Ty::Object(mut obj) = self.store.get(inst_ty).clone()
                                 && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
-                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
                             {
                                 p.ty = new_arr;
                                 let updated = self.store.intern(Ty::Object(obj));
@@ -329,17 +514,19 @@ impl<'a> InferCtx<'a> {
                                 if let Some(slot) = self.this_stack.last_mut() {
                                     *slot = updated;
                                 }
+                                self.empty_arr_fields.remove(&(nom, mprop));
                             } else if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                                 && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
                                 && let Ty::Object(mut obj) =
                                     self.store.get(env.get_binding(b)).clone()
                                 && obj.nominal.is_none()
                                 && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
-                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
                             {
                                 p.ty = new_arr;
                                 let updated = self.store.intern(Ty::Object(obj));
                                 self.define_binding_both(env, b, updated);
+                                self.empty_arr_obj_props.remove(&(b, mprop));
                             }
                             if let Some(recv_path) = self.extract_access_path(receiver) {
                                 env.narrow_path(recv_path, new_arr);

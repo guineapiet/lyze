@@ -21,6 +21,7 @@ impl<'a> InferCtx<'a> {
         annotated_fields: &mut HashSet<Box<str>>,
         annotated_nullable_fields: &mut HashSet<Box<str>>,
         placeholder_null_fields: &mut HashSet<Box<str>>,
+        uninit_declared_fields: &mut HashSet<Box<str>>,
         bound_own_methods: &mut HashSet<Box<str>>,
     ) -> (Vec<ParamTy>, Option<TypeId>) {
         let mut ctor_params = Vec::new();
@@ -134,6 +135,7 @@ impl<'a> InferCtx<'a> {
                 let widened = if let Some(a) = ann_ty {
                     a
                 } else if matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER) {
+                    self.empty_arr_fields.insert((nom, prop.clone()));
                     self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
                 } else {
                     self.store.widen_union_literals(val_ty)
@@ -144,10 +146,23 @@ impl<'a> InferCtx<'a> {
                     readonly: e_jsdoc.is_some_and(|j| j.readonly),
                     visibility: prop_visibility(&prop, e_jsdoc),
                 };
+                let replaced_uninit = uninit_declared_fields.remove(&prop);
+                if replaced_uninit && !self.store.is_nullable(widened) {
+                    placeholder_null_fields.remove(&prop);
+                }
                 instance_props
                     .entry(prop)
                     .and_modify(|existing| {
-                        existing.merge_from(new_entry.clone(), &mut self.store);
+                        if replaced_uninit {
+                            existing.ty = new_entry.ty;
+                            existing.optional = false;
+                            existing.readonly = existing.readonly || new_entry.readonly;
+                            if new_entry.visibility > existing.visibility {
+                                existing.visibility = new_entry.visibility;
+                            }
+                        } else {
+                            existing.merge_from(new_entry.clone(), &mut self.store);
+                        }
                     })
                     .or_insert(new_entry);
                 if !self.options.interface_only {
@@ -213,6 +228,67 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 self.infer_stmt(sid, &mut ctor_env);
+                if !uninit_declared_fields.is_empty()
+                    && let Stmt::If {
+                        consequent,
+                        alternate: Some(alt),
+                        ..
+                    } = self.hir.stmts[sid.0 as usize].clone()
+                {
+                    let candidates: Vec<Box<str>> =
+                        uninit_declared_fields.iter().cloned().collect();
+                    let mut branch_updated = false;
+                    for prop in candidates {
+                        if self.stmt_definitely_assigns_this_prop(consequent, &prop)
+                            && self.stmt_definitely_assigns_this_prop(alt, &prop)
+                        {
+                            let mut writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
+                            self.collect_this_writes_in_stmts(&[consequent, alt], &mut writes);
+                            if let Some(tys) = writes.get(&prop) {
+                                let valid: Vec<TypeId> = tys
+                                    .iter()
+                                    .copied()
+                                    .filter(|&t| t != TypeStore::UNKNOWN)
+                                    .collect();
+                                if !valid.is_empty() {
+                                    let widened: Vec<TypeId> = valid
+                                        .into_iter()
+                                        .map(|t| {
+                                            if matches!(self.store.get(t), Ty::Array(e) if *e == TypeStore::NEVER)
+                                            {
+                                                self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                                            } else {
+                                                self.store.widen_union_literals(t)
+                                            }
+                                        })
+                                        .collect();
+                                    let merged = self.store.union(widened);
+                                    if let Some(entry) = instance_props.get_mut(&prop) {
+                                        entry.ty = merged;
+                                        entry.optional = false;
+                                    }
+                                    uninit_declared_fields.remove(&prop);
+                                    if !self.store.is_nullable(merged) {
+                                        placeholder_null_fields.remove(&prop);
+                                    }
+                                    branch_updated = true;
+                                }
+                            }
+                        }
+                    }
+                    if branch_updated {
+                        let updated_inst = build_object_from_entries(
+                            &mut self.store,
+                            instance_props,
+                            Some(nom),
+                            true,
+                        );
+                        if let Some(slot) = self.this_stack.last_mut() {
+                            *slot = updated_inst;
+                        }
+                        self.store.set_nominal_instance_ty(nom, updated_inst);
+                    }
+                }
             }
         }
 
@@ -252,5 +328,29 @@ impl<'a> InferCtx<'a> {
         self.this_stack.pop();
 
         (ctor_params, ctor_rest)
+    }
+
+    fn stmt_definitely_assigns_this_prop(&self, sid: lyze_hir::StmtId, prop: &str) -> bool {
+        match &self.hir.stmts[sid.0 as usize] {
+            Stmt::Expr(eid) => matches!(
+                &self.hir.exprs[eid.0 as usize],
+                Expr::Assign {
+                    target: AssignTarget::Member { object, prop: p },
+                    ..
+                } if p.as_ref() == prop && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+            ),
+            Stmt::Block(stmts) => stmts
+                .iter()
+                .any(|&s| self.stmt_definitely_assigns_this_prop(s, prop)),
+            Stmt::If {
+                consequent,
+                alternate: Some(alt),
+                ..
+            } => {
+                self.stmt_definitely_assigns_this_prop(*consequent, prop)
+                    && self.stmt_definitely_assigns_this_prop(*alt, prop)
+            }
+            _ => false,
+        }
     }
 }

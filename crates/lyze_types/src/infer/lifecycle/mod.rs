@@ -345,6 +345,7 @@ impl<'a> InferCtx<'a> {
         };
         let jsdoc = self.jsdoc_map.get(&b).copied();
         let harvested = self.harvest_fn_this_props(&func);
+        let mut es5_nom = None;
         if !harvested.is_empty() {
             let nom = self.ensure_fn_prototype_nominal(b, env);
             let mut inst_ty = self
@@ -358,6 +359,8 @@ impl<'a> InferCtx<'a> {
             }
             self.store.set_nominal_instance_ty(nom, inst_ty);
             self.fn_ctor_bindings.insert(b);
+            self.this_stack.push(inst_ty);
+            es5_nom = Some(nom);
         }
 
         self.in_setup_fn_stack.insert(b);
@@ -369,6 +372,9 @@ impl<'a> InferCtx<'a> {
             self.setup_call_depth -= 1;
         }
         self.in_setup_fn_stack.remove(&b);
+        if es5_nom.is_some() {
+            self.this_stack.pop();
+        }
         if let Some(frame) = self.lifecycle_frames.get_mut(frame_idx) {
             frame.checked_fns.insert(b);
         }
@@ -384,10 +390,12 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 if new_c.prototype_ty.is_none() {
-                    new_c.prototype_ty = old_c.prototype_ty;
+                    new_c.prototype_ty = es5_nom
+                        .and_then(|nom| self.store.nominal_instance_ty(nom))
+                        .or(old_c.prototype_ty);
                 }
                 if new_c.nominal.is_none() {
-                    new_c.nominal = old_c.nominal;
+                    new_c.nominal = es5_nom.or(old_c.nominal);
                 }
                 self.store.callable(new_c)
             }

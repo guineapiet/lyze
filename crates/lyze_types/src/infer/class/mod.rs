@@ -148,6 +148,7 @@ impl<'a> InferCtx<'a> {
         let mut annotated_fields: HashSet<Box<str>> = HashSet::new();
         let mut annotated_nullable_fields: HashSet<Box<str>> = HashSet::new();
         let mut placeholder_null_fields: HashSet<Box<str>> = HashSet::new();
+        let mut uninit_declared_fields: HashSet<Box<str>> = HashSet::new();
         for field in &class.fields {
             let f_jsdoc = field.jsdoc.as_ref();
             let ann_ty = f_jsdoc
@@ -175,6 +176,9 @@ impl<'a> InferCtx<'a> {
                 if let Some(a) = ann_ty {
                     a
                 } else if matches!(self.store.get(raw), Ty::Array(e) if *e == TypeStore::NEVER) {
+                    if !field.is_static {
+                        self.empty_arr_fields.insert((nom, field.name.clone()));
+                    }
                     self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
                 } else {
                     self.store.widen_union_literals(raw)
@@ -182,6 +186,7 @@ impl<'a> InferCtx<'a> {
             } else {
                 if !field.is_static && ann_ty.is_none() {
                     placeholder_null_fields.insert(field.name.clone());
+                    uninit_declared_fields.insert(field.name.clone());
                 }
                 ann_ty.unwrap_or(TypeStore::UNDEFINED)
             };
@@ -280,8 +285,13 @@ impl<'a> InferCtx<'a> {
             &mut annotated_fields,
             &mut annotated_nullable_fields,
             &mut placeholder_null_fields,
+            &mut uninit_declared_fields,
             &mut bound_own_methods,
         );
+
+        for fname in &placeholder_null_fields {
+            self.store.mark_nullable_lifecycle_field(nom, fname.clone());
+        }
 
         let current_inst =
             build_object_from_entries(&mut self.store, &instance_props, Some(nom), true);
@@ -319,8 +329,12 @@ impl<'a> InferCtx<'a> {
             &mut instance_props,
         );
 
-        let final_inst_base =
-            build_object_from_entries(&mut self.store, &instance_props, Some(nom), true);
+        let final_inst_base = build_object_from_entries(
+            &mut self.store,
+            &instance_props,
+            Some(nom),
+            !self.options.strict,
+        );
         let final_inst = if let Some(b) = class.name
             && let Some(init_map) = self.class_init_fields.get(&b)
             && !init_map.is_empty()

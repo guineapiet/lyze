@@ -147,6 +147,29 @@ impl TypeStore {
             .map(|v| v.as_slice())
     }
 
+    pub fn mark_nullable_lifecycle_field(&mut self, id: NominalId, name: Box<str>) {
+        self.nullable_lifecycle_fields.insert((id, name));
+    }
+
+    pub fn is_nullable_lifecycle_field(&self, id: NominalId, name: &str) -> bool {
+        let mut cur = Some(id);
+        let mut steps = 0usize;
+        while let Some(nid) = cur {
+            if self
+                .nullable_lifecycle_fields
+                .contains(&(nid, Box::from(name)))
+            {
+                return true;
+            }
+            cur = self.nominal_parent(nid);
+            steps += 1;
+            if steps > 32 {
+                break;
+            }
+        }
+        false
+    }
+
     pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
         if let Some(def) = self.pending_nominals.remove(&id) {
             let properties: Vec<crate::ty::PropTy> = def

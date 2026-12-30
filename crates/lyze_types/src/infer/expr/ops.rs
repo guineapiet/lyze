@@ -535,7 +535,9 @@ impl<'a> InferCtx<'a> {
             }
             BinaryOp::StrictEq | BinaryOp::StrictNeq => {
                 self.check_typeof_typo(expr_id, left, right);
-                if self.store.is_disjoint(l_ty, r_ty) {
+                if self.store.is_disjoint(l_ty, r_ty)
+                    && !self.is_nullable_lifecycle_cmp(left, l_ty, right, r_ty)
+                {
                     self.emit(
                         TypeDiagCode::ImpossibleComparison,
                         expr_id,
@@ -560,6 +562,36 @@ impl<'a> InferCtx<'a> {
             | BinaryOp::In
             | BinaryOp::Instanceof => TypeStore::BOOLEAN,
         }
+    }
+
+    fn is_nullable_lifecycle_cmp(
+        &self,
+        left: ExprId,
+        l_ty: TypeId,
+        right: ExprId,
+        r_ty: TypeId,
+    ) -> bool {
+        let member = if matches!(self.store.get(r_ty), Ty::Null | Ty::Undefined) {
+            Some(left)
+        } else if matches!(self.store.get(l_ty), Ty::Null | Ty::Undefined) {
+            Some(right)
+        } else {
+            None
+        };
+        let Some(member_eid) = member else {
+            return false;
+        };
+        let Expr::Member { object, prop, .. } = &self.hir.exprs[member_eid.0 as usize] else {
+            return false;
+        };
+        let obj_ty = self.expr_types[object.0 as usize];
+        let Ty::Object(obj) = self.store.get(obj_ty) else {
+            return false;
+        };
+        let Some(nom) = obj.nominal else {
+            return false;
+        };
+        self.store.is_nullable_lifecycle_field(nom, prop)
     }
 
     fn check_typeof_typo(&mut self, expr_id: ExprId, left: ExprId, right: ExprId) {

@@ -459,7 +459,7 @@ impl<'a> InferCtx<'a> {
         let readonly = if has_get {
             !has_set
         } else {
-            writable == Some(false)
+            writable != Some(true)
         };
         let ty = val_ty.unwrap_or_else(|| self.placeholder_ty());
         instance_props.insert(

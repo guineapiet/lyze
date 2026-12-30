@@ -141,6 +141,12 @@ impl<'a> InferCtx<'a> {
                 return inst;
             }
         }
+        if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && self.is_fn_in_any_frame(b)
+        {
+            self.infer_frame_fn_decl(b, env, false);
+        }
         let callee_ty = self.infer_expr(callee, env, None);
         if self.store.is_gradual(callee_ty) {
             return callee_ty;

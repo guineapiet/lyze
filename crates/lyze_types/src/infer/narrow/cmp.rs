@@ -153,13 +153,19 @@ impl<'a> InferCtx<'a> {
             };
         }
         if let Ty::Union(members) = self.store.get(cur).clone() {
-            let kept: Vec<TypeId> = members
+            let has_gradual = members
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Unknown | Ty::Any | Ty::Dynamic(_)));
+            let mut kept: Vec<TypeId> = members
                 .into_iter()
                 .filter(|&m| {
                     let matches_tag = self.matches_typeof_tag(m, tag);
                     if eq { matches_tag } else { !matches_tag }
                 })
                 .collect();
+            if eq && has_gradual && tag != "object" && !kept.contains(&target_ty) {
+                kept.push(target_ty);
+            }
             return self.store.union(kept);
         }
         let matches_tag = self.matches_typeof_tag(cur, tag);

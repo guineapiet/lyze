@@ -132,6 +132,34 @@ impl<'a> InferCtx<'a> {
             None
         };
 
+        if !self.options.interface_only
+            && !self.options.strict
+            && !placeholder_null_fields.is_empty()
+        {
+            let saved_suppress = self.suppress_diagnostics;
+            self.suppress_diagnostics = true;
+            let saved_diags_len = self.diagnostics.len();
+            for &m_idx in &other_indices {
+                let method = instance_methods[m_idx];
+                if self.stmts_assign_this_prop_in_set(&method.func.body, placeholder_null_fields) {
+                    self.infer_one_class_method(
+                        method,
+                        nom,
+                        parent_nom,
+                        method_env,
+                        instance_setter_names,
+                        parent_writable_names,
+                        annotated_fields,
+                        placeholder_null_fields,
+                        bound_own_methods,
+                        None,
+                        instance_props,
+                    );
+                }
+            }
+            self.diagnostics.truncate(saved_diags_len);
+            self.suppress_diagnostics = saved_suppress;
+        }
         for m_idx in other_indices {
             let method = instance_methods[m_idx];
             let m_narrowed =
@@ -297,13 +325,20 @@ impl<'a> InferCtx<'a> {
                     continue;
                 }
                 let merged_non_null = self.store.union(non_null_tys);
-                if let Some(entry) = instance_props.get_mut(&prop_name)
-                    && (entry.ty == TypeStore::UNKNOWN
+                if let Some(entry) = instance_props.get_mut(&prop_name) {
+                    if entry.ty == TypeStore::UNKNOWN
                         || (is_placeholder
-                            && matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined)))
-                {
-                    entry.ty = merged_non_null;
-                    updated = true;
+                            && matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined))
+                    {
+                        entry.ty = merged_non_null;
+                        updated = true;
+                    } else if is_placeholder {
+                        let next = self.store.union([entry.ty, merged_non_null]);
+                        if next != entry.ty {
+                            entry.ty = next;
+                            updated = true;
+                        }
+                    }
                 }
             }
             if updated {
@@ -312,5 +347,60 @@ impl<'a> InferCtx<'a> {
                 self.store.set_nominal_instance_ty(nom, updated_inst);
             }
         }
+    }
+
+    fn stmts_assign_this_prop_in_set(
+        &self,
+        stmts: &[lyze_hir::StmtId],
+        names: &HashSet<Box<str>>,
+    ) -> bool {
+        stmts
+            .iter()
+            .any(|&sid| match &self.hir.stmts[sid.0 as usize] {
+                lyze_hir::Stmt::Expr(eid) => matches!(
+                    &self.hir.exprs[eid.0 as usize],
+                    lyze_hir::Expr::Assign {
+                        target: lyze_hir::AssignTarget::Member { object, prop },
+                        ..
+                    } if names.contains(prop)
+                        && matches!(self.hir.exprs[object.0 as usize], lyze_hir::Expr::This)
+                ),
+                lyze_hir::Stmt::Block(inner) => self.stmts_assign_this_prop_in_set(inner, names),
+                lyze_hir::Stmt::If {
+                    consequent,
+                    alternate,
+                    ..
+                } => {
+                    self.stmts_assign_this_prop_in_set(&[*consequent], names)
+                        || alternate
+                            .is_some_and(|a| self.stmts_assign_this_prop_in_set(&[a], names))
+                }
+                lyze_hir::Stmt::While { body, .. }
+                | lyze_hir::Stmt::DoWhile { body, .. }
+                | lyze_hir::Stmt::For { body, .. }
+                | lyze_hir::Stmt::ForIn { body, .. }
+                | lyze_hir::Stmt::ForOf { body, .. }
+                | lyze_hir::Stmt::Labeled { body, .. } => {
+                    self.stmts_assign_this_prop_in_set(&[*body], names)
+                }
+                lyze_hir::Stmt::Switch { cases, .. } => cases
+                    .iter()
+                    .any(|c| self.stmts_assign_this_prop_in_set(&c.stmts, names)),
+                lyze_hir::Stmt::Try {
+                    block,
+                    catch_body,
+                    finally_body,
+                    ..
+                } => {
+                    self.stmts_assign_this_prop_in_set(block, names)
+                        || catch_body
+                            .as_ref()
+                            .is_some_and(|cb| self.stmts_assign_this_prop_in_set(cb, names))
+                        || finally_body
+                            .as_ref()
+                            .is_some_and(|fb| self.stmts_assign_this_prop_in_set(fb, names))
+                }
+                _ => false,
+            })
     }
 }

@@ -403,6 +403,21 @@ impl<'a> InferCtx<'a> {
                 }
             }
         }
+        for (i, binding) in self.hir.bindings.iter().enumerate() {
+            if i >= env.bindings.len() {
+                break;
+            }
+            let b_id = BindingId(i as u32);
+            let is_immutable = binding.kind == lyze_hir::BindingKind::Const
+                || !self.reassigned_bindings.contains(&b_id);
+            if !is_immutable
+                && matches!(self.store.get(env.bindings[i]), crate::ty::Ty::Null)
+                && binding.scope != lyze_hir::ScopeId(0)
+            {
+                let cur = env.bindings[i];
+                env.bindings[i] = self.store.union([cur, TypeStore::DYNAMIC_UNRESOLVED]);
+            }
+        }
 
         env
     }

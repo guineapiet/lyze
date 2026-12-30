@@ -6,13 +6,13 @@ use lyze_hir::{
 };
 
 #[derive(Default)]
-pub(super) struct FnDeps {
+pub(in crate::infer) struct FnDeps {
     pub(super) reads: HashSet<BindingId>,
     pub(super) writes: HashSet<BindingId>,
-    pub(super) calls: HashSet<BindingId>,
+    pub(in crate::infer) calls: HashSet<BindingId>,
 }
 
-pub(super) fn collect_fn_deps(hir: &HirUnit, func: &FunctionData) -> FnDeps {
+pub(in crate::infer) fn collect_fn_deps(hir: &HirUnit, func: &FunctionData) -> FnDeps {
     let mut deps = FnDeps::default();
     if let Some(e) = func.expr_body {
         collect_expr_deps(hir, e, &mut deps);

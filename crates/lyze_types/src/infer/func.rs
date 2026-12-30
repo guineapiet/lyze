@@ -6,7 +6,7 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn closure_env(&self, env: &FlowEnv) -> FlowEnv {
+    pub(super) fn closure_env(&mut self, env: &FlowEnv) -> FlowEnv {
         let mut captured = env.clone();
         for (i, binding) in self.hir.bindings.iter().enumerate() {
             let b_id = lyze_hir::BindingId(i as u32);
@@ -29,6 +29,13 @@ impl<'a> InferCtx<'a> {
                 if should_refresh {
                     captured.bindings[i] = base_ty;
                 }
+            }
+            if !is_immutable
+                && matches!(self.store.get(captured.bindings[i]), Ty::Null)
+                && self.hir.bindings[i].scope != lyze_hir::ScopeId(0)
+            {
+                let cur = captured.bindings[i];
+                captured.bindings[i] = self.store.union([cur, TypeStore::DYNAMIC_UNRESOLVED]);
             }
         }
         captured.path_narrowings.retain(|p, _| match p.root {
@@ -344,6 +351,27 @@ impl<'a> InferCtx<'a> {
         self.in_fn_depth += 1;
         let prev_branch_depth = self.branch_depth;
         self.branch_depth = 0;
+        if let Some(fn_b) = func.name
+            && body_expected_ret.is_none()
+            && !func.body.is_empty()
+            && self.fn_calls_self(func, fn_b)
+            && let Some(seed_ret) = self.syntactic_recursive_return_ty(&func.body)
+        {
+            let seed_sig = FnSig {
+                params: params.clone(),
+                rest_param,
+                ret: seed_ret,
+                throws: Vec::new(),
+                rejects: Vec::new(),
+                summary: None,
+                arity: ArityMode::PlainJs,
+                call_kind: FnCallKind::Function,
+                this_ty: None,
+                returns_this: false,
+            };
+            let seed_fn_ty = self.store.function(seed_sig);
+            self.define_binding_both(&mut fn_env, fn_b, seed_fn_ty);
+        }
         if let Some(expr_body) = func.expr_body {
             let raw_ty = self.infer_expr(expr_body, &mut fn_env, None);
             let ty = if func.is_async {
@@ -502,7 +530,17 @@ impl<'a> InferCtx<'a> {
                 TypeStore::VOID
             }
         } else {
-            let widened: Vec<TypeId> = returns
+            let concrete: Vec<TypeId> = returns
+                .iter()
+                .copied()
+                .filter(|&r| r != TypeStore::UNKNOWN)
+                .collect();
+            let chosen = if concrete.is_empty() {
+                returns
+            } else {
+                concrete
+            };
+            let widened: Vec<TypeId> = chosen
                 .into_iter()
                 .map(|r| match self.store.get(r) {
                     Ty::RefinedNumber(nd)
@@ -574,5 +612,122 @@ impl<'a> InferCtx<'a> {
             this_ty,
             returns_this,
         })
+    }
+
+    fn fn_calls_self(&self, func: &FunctionData, fn_b: lyze_hir::BindingId) -> bool {
+        let d = super::lifecycle::deps::collect_fn_deps(self.hir, func);
+        d.calls.contains(&fn_b)
+    }
+
+    fn syntactic_recursive_return_ty(&mut self, stmts: &[lyze_hir::StmtId]) -> Option<TypeId> {
+        let mut shapes = Vec::new();
+        self.collect_syntactic_return_shapes(stmts, &mut shapes);
+        if shapes.is_empty() {
+            None
+        } else {
+            Some(self.store.union(shapes))
+        }
+    }
+
+    fn collect_syntactic_return_shapes(
+        &mut self,
+        stmts: &[lyze_hir::StmtId],
+        out: &mut Vec<TypeId>,
+    ) {
+        for &sid in stmts {
+            match self.hir.stmts[sid.0 as usize].clone() {
+                lyze_hir::Stmt::Return(Some(eid)) => {
+                    if let lyze_hir::Expr::Object(props) = self.hir.exprs[eid.0 as usize].clone() {
+                        let mut out_props = Vec::new();
+                        for p in props {
+                            if let lyze_hir::ObjectProp::Prop { key, value } = p {
+                                let pty = self.syntactic_expr_seed(value);
+                                out_props.push(crate::ty::PropTy {
+                                    name: key,
+                                    ty: pty,
+                                    optional: false,
+                                    readonly: false,
+                                    visibility: crate::ty::PropVisibility::Public,
+                                });
+                            }
+                        }
+                        if !out_props.is_empty() {
+                            let shape = if self.options.strict {
+                                self.store.object_full(out_props, None, None)
+                            } else {
+                                self.store.open_object(out_props, None, None)
+                            };
+                            out.push(shape);
+                        }
+                    }
+                }
+                lyze_hir::Stmt::Block(inner) => self.collect_syntactic_return_shapes(&inner, out),
+                lyze_hir::Stmt::If {
+                    consequent,
+                    alternate,
+                    ..
+                } => {
+                    self.collect_syntactic_return_shapes(&[consequent], out);
+                    if let Some(alt) = alternate {
+                        self.collect_syntactic_return_shapes(&[alt], out);
+                    }
+                }
+                lyze_hir::Stmt::While { body, .. }
+                | lyze_hir::Stmt::DoWhile { body, .. }
+                | lyze_hir::Stmt::For { body, .. }
+                | lyze_hir::Stmt::ForIn { body, .. }
+                | lyze_hir::Stmt::ForOf { body, .. }
+                | lyze_hir::Stmt::Labeled { body, .. } => {
+                    self.collect_syntactic_return_shapes(&[body], out);
+                }
+                lyze_hir::Stmt::Switch { cases, .. } => {
+                    for c in cases {
+                        self.collect_syntactic_return_shapes(&c.stmts, out);
+                    }
+                }
+                lyze_hir::Stmt::Try {
+                    block,
+                    catch_body,
+                    finally_body,
+                    ..
+                } => {
+                    self.collect_syntactic_return_shapes(&block, out);
+                    if let Some(cb) = catch_body {
+                        self.collect_syntactic_return_shapes(&cb, out);
+                    }
+                    if let Some(fb) = finally_body {
+                        self.collect_syntactic_return_shapes(&fb, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn syntactic_expr_seed(&mut self, eid: lyze_hir::ExprId) -> TypeId {
+        match &self.hir.exprs[eid.0 as usize] {
+            lyze_hir::Expr::Number(_) => TypeStore::NUMBER,
+            lyze_hir::Expr::Str(_) => TypeStore::STRING,
+            lyze_hir::Expr::Bool(_) => TypeStore::BOOLEAN,
+            lyze_hir::Expr::Null => TypeStore::NULL,
+            lyze_hir::Expr::Undefined => TypeStore::UNDEFINED,
+            lyze_hir::Expr::Array(_) => self.store.array(TypeStore::DYNAMIC_UNRESOLVED),
+            lyze_hir::Expr::Binary {
+                op:
+                    lyze_hir::BinaryOp::Sub
+                    | lyze_hir::BinaryOp::Mul
+                    | lyze_hir::BinaryOp::Div
+                    | lyze_hir::BinaryOp::Mod
+                    | lyze_hir::BinaryOp::Pow
+                    | lyze_hir::BinaryOp::BitAnd
+                    | lyze_hir::BinaryOp::BitOr
+                    | lyze_hir::BinaryOp::BitXor
+                    | lyze_hir::BinaryOp::Shl
+                    | lyze_hir::BinaryOp::Shr
+                    | lyze_hir::BinaryOp::Ushr,
+                ..
+            } => TypeStore::NUMBER,
+            _ => TypeStore::DYNAMIC_UNRESOLVED,
+        }
     }
 }

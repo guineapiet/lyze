@@ -178,7 +178,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Expr::Object(props) => {
-                let ty = self.infer_object_literal(props, env);
+                let ty = self.infer_object_literal_with_self(props, None, env);
                 self.pending_expr_fact = Some((
                     expr_id,
                     crate::heap::HeapFact::Shape(crate::heap::ShapeFact::default()),
@@ -364,7 +364,12 @@ impl<'a> InferCtx<'a> {
         self.record_expr(expr_id, ty)
     }
 
-    fn infer_object_literal(&mut self, props: &[ObjectProp], env: &mut FlowEnv) -> TypeId {
+    pub(super) fn infer_object_literal_with_self(
+        &mut self,
+        props: &[ObjectProp],
+        self_binding: Option<lyze_hir::BindingId>,
+        env: &mut FlowEnv,
+    ) -> TypeId {
         if props.is_empty() {
             return self.store.open_object(Vec::new(), None, None);
         }
@@ -463,6 +468,11 @@ impl<'a> InferCtx<'a> {
                 }
             }
             let partial_obj = self.store.object_full(seed_props, index_sig, None);
+            let prev_self = self_binding
+                .map(|b| (b, env.get_binding(b), self.base_binding_types[b.0 as usize]));
+            if let Some(b) = self_binding {
+                self.define_binding_both(env, b, partial_obj);
+            }
             for (key, value) in deferred_methods {
                 let is_arrow = matches!(
                     &self.hir.exprs[value.0 as usize],
@@ -488,6 +498,10 @@ impl<'a> InferCtx<'a> {
                     self.this_stack.pop();
                 }
                 map.insert(key, t);
+            }
+            if let Some((b, prev_env_ty, prev_base_ty)) = prev_self {
+                env.set_binding(b, prev_env_ty);
+                self.base_binding_types[b.0 as usize] = prev_base_ty;
             }
         }
 

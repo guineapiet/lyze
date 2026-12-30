@@ -531,6 +531,22 @@ impl<'a> InferCtx<'a> {
                             self.store.widen_union_literals(fn_ty)
                         }
                     }
+                } else if let Pattern::Ident(b) = decl.pattern
+                    && let Expr::Object(props) = self.hir.exprs[init_expr.0 as usize].clone()
+                    && props.iter().any(|p| {
+                        matches!(
+                            p,
+                            lyze_hir::ObjectProp::Prop { value, .. }
+                                if matches!(self.hir.exprs[value.0 as usize], Expr::Function(_))
+                        )
+                    })
+                {
+                    let obj_ty = self.infer_object_literal_with_self(&props, Some(b), env);
+                    self.pending_expr_fact = Some((
+                        init_expr,
+                        crate::heap::HeapFact::Shape(crate::heap::ShapeFact::default()),
+                    ));
+                    self.record_expr(init_expr, obj_ty)
                 } else {
                     let raw = self.infer_expr(init_expr, env, None);
                     if matches!(decl.pattern, Pattern::Ident(_)) {
@@ -595,6 +611,17 @@ impl<'a> InferCtx<'a> {
                 && items.is_empty()
             {
                 self.empty_arr_bindings.insert(*b, Vec::new());
+            }
+            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
+                && let Expr::Object(props) = &self.hir.exprs[init_expr.0 as usize]
+            {
+                for p in props {
+                    if let lyze_hir::ObjectProp::Prop { key, value } = p
+                        && matches!(&self.hir.exprs[value.0 as usize], Expr::Array(items) if items.is_empty())
+                    {
+                        self.empty_arr_obj_props.insert((*b, key.clone()));
+                    }
+                }
             }
 
             let final_ty = self.normalize_value_ty(final_ty);
