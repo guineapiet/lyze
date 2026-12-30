@@ -321,7 +321,7 @@ impl<'a> InferCtx<'a> {
                         );
                     }
                 }
-                env.member_narrowings.clear();
+                env.path_narrowings.clear();
                 self.store.awaited(t)
             }
             Expr::Function(func) => {

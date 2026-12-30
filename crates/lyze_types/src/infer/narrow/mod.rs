@@ -1,36 +1,60 @@
 mod cmp;
 
-use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
+use lyze_hir::{AssignTarget, BinaryOp, BindingId, Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::builtins::lookup_member_on_type;
 use crate::domain::CmpMask;
 use crate::summary::SymNode;
 use crate::ty::{Ty, TypeId};
 
+use super::flow::{AccessPath, AccessRoot};
 use super::{FlowEnv, InferCtx, StoredPredicate};
 
 const MAX_PREDICATE_DEPTH: u8 = 4;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum NarrowTarget {
     Binding(BindingId),
-    Member(BindingId, Box<str>),
+    Path(AccessPath),
 }
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn extract_binding_or_member(&self, expr_id: ExprId) -> Option<NarrowTarget> {
+    pub(super) fn extract_access_path(&self, expr_id: ExprId) -> Option<AccessPath> {
         match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::This => Some(AccessPath {
+                root: AccessRoot::This,
+                props: Vec::new(),
+            }),
             Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
                 .resolved
-                .map(NarrowTarget::Binding),
+                .map(AccessPath::binding),
             Expr::Member { object, prop, .. } => {
-                if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-                {
-                    return Some(NarrowTarget::Member(b, prop.clone()));
-                }
-                None
+                let base = self.extract_access_path(*object)?;
+                base.extend(prop.clone())
             }
+            Expr::Assign { target, .. } => match target {
+                AssignTarget::Binding {
+                    binding: Some(b), ..
+                } => Some(AccessPath::binding(*b)),
+                AssignTarget::Member { object, prop } => {
+                    let base = self.extract_access_path(*object)?;
+                    base.extend(prop.clone())
+                }
+                _ => None,
+            },
             _ => None,
+        }
+    }
+
+    pub(super) fn extract_binding_or_member(&self, expr_id: ExprId) -> Option<NarrowTarget> {
+        let path = self.extract_access_path(expr_id)?;
+        if path.props.is_empty() {
+            match path.root {
+                AccessRoot::Binding(b) => Some(NarrowTarget::Binding(b)),
+                AccessRoot::This => None,
+            }
+        } else {
+            Some(NarrowTarget::Path(path))
         }
     }
 
@@ -383,6 +407,14 @@ impl<'a> InferCtx<'a> {
                         self.store.keep_falsy(cur)
                     };
                     env.narrow_binding(b, next);
+                    if let Some(alias_path) = env.resolve_path_alias(b)
+                        && !alias_path.props.is_empty()
+                    {
+                        env.narrow_path(alias_path, next);
+                    }
+                    for (target_b, narrowed_ty) in env.fresh_flag_implications(b, truthy) {
+                        env.narrow_binding(target_b, narrowed_ty);
+                    }
                 }
             }
             _ => {
@@ -395,6 +427,70 @@ impl<'a> InferCtx<'a> {
                     };
                     self.set_target_type(&target, next, env);
                 }
+            }
+        }
+    }
+
+    pub(super) fn record_if_flag_implications(
+        &self,
+        test: ExprId,
+        then_env: &FlowEnv,
+        else_env: &FlowEnv,
+        env: &mut FlowEnv,
+    ) {
+        if then_env.terminated || else_env.terminated {
+            return;
+        }
+        let flag_info = match &self.hir.exprs[test.0 as usize] {
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .map(|b| (b, true)),
+            Expr::Unary {
+                op: UnaryOp::Not,
+                arg,
+            } => match &self.hir.exprs[arg.0 as usize] {
+                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                    .resolved
+                    .map(|b| (b, false)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((flag_b, is_pos)) = flag_info else {
+            return;
+        };
+        let f_rev = env.get_rev(flag_b);
+        let len = then_env.bindings.len().min(else_env.bindings.len());
+        for i in 0..len {
+            let target_b = BindingId(i as u32);
+            if target_b == flag_b {
+                continue;
+            }
+            let tt = then_env.bindings[i];
+            let et = else_env.bindings[i];
+            if tt == et {
+                continue;
+            }
+            let t_null = self.store.is_nullable(tt);
+            let e_null = self.store.is_nullable(et);
+            if !t_null && e_null && !matches!(self.store.get(tt), Ty::Never | Ty::Unknown) {
+                env.record_flag_implication(super::flow::FlagImplication {
+                    flag: flag_b,
+                    flag_rev: f_rev,
+                    polarity: is_pos,
+                    target: target_b,
+                    target_rev: env.get_rev(target_b),
+                    narrowed_ty: tt,
+                });
+            } else if !e_null && t_null && !matches!(self.store.get(et), Ty::Never | Ty::Unknown) {
+                env.record_flag_implication(super::flow::FlagImplication {
+                    flag: flag_b,
+                    flag_rev: f_rev,
+                    polarity: !is_pos,
+                    target: target_b,
+                    target_rev: env.get_rev(target_b),
+                    narrowed_ty: et,
+                });
             }
         }
     }

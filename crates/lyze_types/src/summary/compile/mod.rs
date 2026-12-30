@@ -403,7 +403,21 @@ impl<'a> SummaryCompiler<'a> {
                 }
                 if matches!(self.hir.exprs[object.0 as usize], Expr::This) {
                     self.this_field_syms.insert(prop.clone(), val);
-                    if let Some(SymNode::Const(exp_ty)) = self.nodes.get(val.0 as usize).cloned() {
+                    let delta_opt = match self.nodes.get(val.0 as usize).cloned() {
+                        Some(SymNode::Const(exp_ty))
+                            if !matches!(
+                                exp_ty,
+                                ExportedTy::Null
+                                    | ExportedTy::Undefined
+                                    | ExportedTy::Unknown
+                                    | ExportedTy::Never
+                            ) =>
+                        {
+                            Some(exp_ty)
+                        }
+                        _ => None,
+                    };
+                    if let Some(exp_ty) = delta_opt {
                         if let Some(slot) =
                             self.this_field_deltas.iter_mut().find(|(k, _)| k == &prop)
                         {

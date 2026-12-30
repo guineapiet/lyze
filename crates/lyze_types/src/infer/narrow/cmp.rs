@@ -6,6 +6,7 @@ use crate::summary::GuardAtom;
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
 use super::NarrowTarget;
+use crate::infer::flow::{AccessPath, AccessRoot};
 use crate::infer::{FlowEnv, InferCtx};
 
 impl<'a> InferCtx<'a> {
@@ -182,18 +183,20 @@ impl<'a> InferCtx<'a> {
         mask: CmpMask,
         env: &mut FlowEnv,
     ) {
-        if let NarrowTarget::Member(b, prop) = target
-            && &**prop == "length"
+        if let NarrowTarget::Path(path) = target
+            && path.props.len() == 1
+            && &*path.props[0] == "length"
+            && let AccessRoot::Binding(b) = path.root
             && let Some(c_bits) = self
                 .store
                 .as_num_domain(rhs)
                 .and_then(|d| d.singleton_f64())
         {
-            let cur_obj = env.get_binding(*b);
+            let cur_obj = env.get_binding(b);
             if let Some(sd) = self.store.as_str_domain(cur_obj) {
                 let next_sd = sd.narrow_length_cmp(mask, f64::from_bits(c_bits));
                 let next_str = self.store.refined_string(next_sd);
-                env.narrow_binding(*b, next_str);
+                env.narrow_binding(b, next_str);
             }
         }
         let cur = self.get_target_type(target, env);
@@ -232,8 +235,14 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
     ) {
         let rhs_is_unit = self.is_unit_type(rhs);
-        if let NarrowTarget::Member(b, prop) = target {
-            let base_ty = env.get_binding(*b);
+        if let NarrowTarget::Path(path) = target
+            && let Some(prop) = path.props.last()
+        {
+            let parent_path = AccessPath {
+                root: path.root.clone(),
+                props: path.props[..path.props.len() - 1].to_vec(),
+            };
+            let base_ty = self.resolve_path_type(&parent_path, env);
             if let Ty::Union(members) = self.store.get(base_ty).clone() {
                 let kept: Vec<TypeId> = members
                     .into_iter()
@@ -252,24 +261,30 @@ impl<'a> InferCtx<'a> {
                     .collect();
                 if !kept.is_empty() {
                     let narrowed_obj = self.store.union(kept);
-                    env.narrow_binding(*b, narrowed_obj);
+                    if let Some(b) = parent_path.as_binding() {
+                        env.narrow_binding(b, narrowed_obj);
+                    } else if !parent_path.props.is_empty() {
+                        env.narrow_path(parent_path, narrowed_obj);
+                    }
                 }
             }
         }
 
-        if let NarrowTarget::Member(b, prop) = target
-            && &**prop == "length"
+        if let NarrowTarget::Path(path) = target
+            && path.props.len() == 1
+            && &*path.props[0] == "length"
+            && let AccessRoot::Binding(b) = path.root
             && let Some(c_bits) = self
                 .store
                 .as_num_domain(rhs)
                 .and_then(|d| d.singleton_f64())
         {
-            let cur_obj = env.get_binding(*b);
+            let cur_obj = env.get_binding(b);
             if let Some(sd) = self.store.as_str_domain(cur_obj) {
                 let mask = if eq { CmpMask::eq() } else { CmpMask::neq() };
                 let next_sd = sd.narrow_length_cmp(mask, f64::from_bits(c_bits));
                 let next_str = self.store.refined_string(next_sd);
-                env.narrow_binding(*b, next_str);
+                env.narrow_binding(b, next_str);
             }
         }
 
@@ -367,16 +382,39 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    pub(super) fn resolve_path_type(&mut self, path: &AccessPath, env: &FlowEnv) -> TypeId {
+        if !path.props.is_empty()
+            && let Some(m) = env.get_path(path)
+        {
+            return m;
+        }
+        let mut cur = match path.root {
+            AccessRoot::Binding(b) => env.get_binding(b),
+            AccessRoot::This => self
+                .this_stack
+                .last()
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN),
+        };
+        let mut prefix = AccessPath {
+            root: path.root.clone(),
+            props: Vec::new(),
+        };
+        for p in &path.props {
+            prefix.props.push(p.clone());
+            if let Some(narrowed) = env.get_path(&prefix) {
+                cur = narrowed;
+                continue;
+            }
+            cur = lookup_member_on_type(&mut self.store, cur, p).unwrap_or(TypeStore::UNKNOWN);
+        }
+        cur
+    }
+
     pub(super) fn get_target_type(&mut self, target: &NarrowTarget, env: &FlowEnv) -> TypeId {
         match target {
             NarrowTarget::Binding(b) => env.get_binding(*b),
-            NarrowTarget::Member(b, prop) => {
-                if let Some(m) = env.get_member(*b, prop) {
-                    return m;
-                }
-                let obj = env.get_binding(*b);
-                lookup_member_on_type(&mut self.store, obj, prop).unwrap_or(TypeStore::UNKNOWN)
-            }
+            NarrowTarget::Path(path) => self.resolve_path_type(path, env),
         }
     }
 
@@ -397,21 +435,30 @@ impl<'a> InferCtx<'a> {
                     );
                 }
                 self.apply_tuple_correlation_narrowing(*b, ty, env);
+                if let Some(alias_path) = env.resolve_path_alias(*b)
+                    && !alias_path.props.is_empty()
+                {
+                    env.narrow_path(alias_path, ty);
+                }
             }
-            NarrowTarget::Member(b, prop) => {
-                env.narrow_member(*b, prop.clone(), ty);
+            NarrowTarget::Path(path) => {
+                env.narrow_path(path.clone(), ty);
                 if self.options.trace_flow {
                     let (expr, base_cond) = self
                         .current_narrow_cond
                         .clone()
                         .unwrap_or_else(|| (None, Box::from("guard")));
-                    let condition = format!("{base_cond} (.{prop})").into_boxed_str();
+                    let suffix = path.prop_suffix();
+                    let condition = format!("{base_cond} ({suffix})").into_boxed_str();
                     self.trace_event(
-                        Some(*b),
+                        path.root_binding(),
                         expr,
                         crate::trace::FlowEventKind::Narrow { condition },
                         ty,
                     );
+                }
+                for alias_b in env.alias_bindings_for_path(path) {
+                    env.narrow_binding(alias_b, ty);
                 }
             }
         }

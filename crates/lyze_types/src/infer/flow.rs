@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lyze_hir::{BindingId, ExprId};
 
@@ -7,18 +7,122 @@ use crate::ty::{TypeId, TypeStore};
 
 use super::{InferCtx, MAX_LIFECYCLE_LITERALS};
 
+pub(in crate::infer) const MAX_ACCESS_PATH_DEPTH: usize = 3;
+pub(in crate::infer) const MAX_FLAG_IMPLICATIONS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::infer) enum AccessRoot {
+    This,
+    Binding(BindingId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::infer) struct AccessPath {
+    pub(in crate::infer) root: AccessRoot,
+    pub(in crate::infer) props: Vec<Box<str>>,
+}
+
+impl AccessPath {
+    pub(in crate::infer) fn binding(id: BindingId) -> Self {
+        Self {
+            root: AccessRoot::Binding(id),
+            props: Vec::new(),
+        }
+    }
+
+    pub(in crate::infer) fn member(root: AccessRoot, prop: Box<str>) -> Self {
+        Self {
+            root,
+            props: vec![prop],
+        }
+    }
+
+    pub(in crate::infer) fn starts_with(&self, prefix: &AccessPath) -> bool {
+        self.root == prefix.root
+            && self.props.len() >= prefix.props.len()
+            && self
+                .props
+                .iter()
+                .zip(prefix.props.iter())
+                .all(|(a, b)| a == b)
+    }
+
+    pub(in crate::infer) fn is_strict_child_of(&self, prefix: &AccessPath) -> bool {
+        self.props.len() > prefix.props.len() && self.starts_with(prefix)
+    }
+
+    pub(in crate::infer) fn extend(&self, prop: Box<str>) -> Option<Self> {
+        if self.props.len() >= MAX_ACCESS_PATH_DEPTH {
+            return None;
+        }
+        let mut props = self.props.clone();
+        props.push(prop);
+        Some(Self {
+            root: self.root.clone(),
+            props,
+        })
+    }
+
+    pub(in crate::infer) fn as_binding(&self) -> Option<BindingId> {
+        if self.props.is_empty()
+            && let AccessRoot::Binding(id) = self.root
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::infer) fn root_binding(&self) -> Option<BindingId> {
+        match self.root {
+            AccessRoot::Binding(id) => Some(id),
+            AccessRoot::This => None,
+        }
+    }
+
+    pub(in crate::infer) fn prop_suffix(&self) -> String {
+        let mut out = String::new();
+        for p in &self.props {
+            out.push('.');
+            out.push_str(p);
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StoredPredicate {
     pub(super) expr_id: ExprId,
     pub(super) rev_stamps: Vec<(BindingId, u32)>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PathAlias {
+    pub(super) alias_rev: u32,
+    pub(super) target: AccessPath,
+    pub(super) root_rev: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FlagImplication {
+    pub(super) flag: BindingId,
+    pub(super) flag_rev: u32,
+    pub(super) polarity: bool,
+    pub(super) target: BindingId,
+    pub(super) target_rev: u32,
+    pub(super) narrowed_ty: TypeId,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct FlowEnv {
     pub(super) bindings: Vec<TypeId>,
     pub(super) bind_rev: Vec<u32>,
-    pub(super) member_narrowings: HashMap<(BindingId, Box<str>), TypeId>,
+    pub(super) this_rev: u32,
+    pub(super) path_narrowings: HashMap<AccessPath, TypeId>,
+    pub(super) path_aliases: HashMap<BindingId, PathAlias>,
+    pub(super) flag_implications: Vec<FlagImplication>,
     pub(super) predicate_aliases: HashMap<BindingId, StoredPredicate>,
+    pub(super) regex_last_index_set: HashSet<BindingId>,
     pub(super) heap: HeapOverlay,
     pub(super) terminated: bool,
     pub(super) super_initialized: Option<bool>,
@@ -29,8 +133,12 @@ impl FlowEnv {
         Self {
             bindings: vec![init; binding_count],
             bind_rev: vec![0; binding_count],
-            member_narrowings: HashMap::new(),
+            this_rev: 0,
+            path_narrowings: HashMap::new(),
+            path_aliases: HashMap::new(),
+            flag_implications: Vec::new(),
             predicate_aliases: HashMap::new(),
+            regex_last_index_set: HashSet::new(),
             heap: HeapOverlay::new(binding_count),
             terminated: false,
             super_initialized: None,
@@ -48,6 +156,17 @@ impl FlowEnv {
         self.bind_rev.get(id.0 as usize).copied().unwrap_or(0)
     }
 
+    pub(super) fn get_root_rev(&self, root: &AccessRoot) -> u32 {
+        match root {
+            AccessRoot::This => self.this_rev,
+            AccessRoot::Binding(id) => self.get_rev(*id),
+        }
+    }
+
+    pub(super) fn bump_this_rev(&mut self) {
+        self.this_rev = self.this_rev.wrapping_add(1);
+    }
+
     pub(super) fn set_binding(&mut self, id: BindingId, ty: TypeId) {
         let idx = id.0 as usize;
         if let Some(slot) = self.bindings.get_mut(idx) {
@@ -56,8 +175,10 @@ impl FlowEnv {
         if let Some(rev) = self.bind_rev.get_mut(idx) {
             *rev = rev.wrapping_add(1);
         }
-        self.member_narrowings.retain(|(b, _), _| *b != id);
+        self.invalidate_root(&AccessRoot::Binding(id));
         self.predicate_aliases.remove(&id);
+        self.path_aliases.remove(&id);
+        self.regex_last_index_set.remove(&id);
     }
 
     pub(super) fn narrow_binding(&mut self, id: BindingId, ty: TypeId) {
@@ -66,15 +187,102 @@ impl FlowEnv {
         }
     }
 
-    pub(super) fn narrow_member(&mut self, id: BindingId, prop: Box<str>, ty: TypeId) {
-        self.member_narrowings.insert((id, prop), ty);
+    pub(super) fn narrow_path(&mut self, path: AccessPath, ty: TypeId) {
+        self.path_narrowings.insert(path, ty);
     }
 
-    pub(super) fn get_member(&self, id: BindingId, prop: &str) -> Option<TypeId> {
-        self.member_narrowings
+    pub(super) fn get_path(&self, path: &AccessPath) -> Option<TypeId> {
+        self.path_narrowings.get(path).copied()
+    }
+
+    pub(super) fn invalidate_path_prefix(&mut self, prefix: &AccessPath) {
+        self.path_narrowings.retain(|k, _| !k.starts_with(prefix));
+    }
+
+    pub(super) fn invalidate_path_children(&mut self, prefix: &AccessPath) {
+        self.path_narrowings
+            .retain(|k, _| !k.is_strict_child_of(prefix));
+    }
+
+    pub(super) fn invalidate_root(&mut self, root: &AccessRoot) {
+        self.path_narrowings.retain(|k, _| &k.root != root);
+    }
+
+    pub(super) fn record_path_alias(&mut self, alias: BindingId, target: AccessPath) {
+        let alias_rev = self.get_rev(alias);
+        let root_rev = self.get_root_rev(&target.root);
+        self.path_aliases.insert(
+            alias,
+            PathAlias {
+                alias_rev,
+                target,
+                root_rev,
+            },
+        );
+    }
+
+    pub(super) fn resolve_path_alias(&self, alias: BindingId) -> Option<AccessPath> {
+        let entry = self.path_aliases.get(&alias)?;
+        if self.get_rev(alias) != entry.alias_rev {
+            return None;
+        }
+        if self.get_root_rev(&entry.target.root) != entry.root_rev {
+            return None;
+        }
+        Some(entry.target.clone())
+    }
+
+    pub(super) fn alias_bindings_for_path(&self, target: &AccessPath) -> Vec<BindingId> {
+        self.path_aliases
             .iter()
-            .find(|((b, p), _)| *b == id && &**p == prop)
-            .map(|(_, &ty)| ty)
+            .filter_map(|(&alias, entry)| {
+                if &entry.target == target
+                    && self.get_rev(alias) == entry.alias_rev
+                    && self.get_root_rev(&entry.target.root) == entry.root_rev
+                {
+                    Some(alias)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn record_flag_implication(&mut self, imp: FlagImplication) {
+        if let Some(existing) = self
+            .flag_implications
+            .iter_mut()
+            .find(|e| e.flag == imp.flag && e.polarity == imp.polarity && e.target == imp.target)
+        {
+            *existing = imp;
+            return;
+        }
+        if self.flag_implications.len() >= MAX_FLAG_IMPLICATIONS {
+            self.flag_implications.remove(0);
+        }
+        self.flag_implications.push(imp);
+    }
+
+    pub(super) fn fresh_flag_implications(
+        &self,
+        flag: BindingId,
+        polarity: bool,
+    ) -> Vec<(BindingId, TypeId)> {
+        let f_rev = self.get_rev(flag);
+        self.flag_implications
+            .iter()
+            .filter_map(|imp| {
+                if imp.flag == flag
+                    && imp.polarity == polarity
+                    && imp.flag_rev == f_rev
+                    && self.get_rev(imp.target) == imp.target_rev
+                {
+                    Some((imp.target, imp.narrowed_ty))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub(super) fn join(&self, other: &FlowEnv, store: &mut TypeStore) -> FlowEnv {
@@ -107,11 +315,25 @@ impl FlowEnv {
             let rb = other.bind_rev.get(i).copied().unwrap_or(0);
             bind_rev.push(ra.max(rb));
         }
-        let mut member_narrowings = HashMap::new();
-        for (k, &va) in &self.member_narrowings {
-            if let Some(&vb) = other.member_narrowings.get(k) {
+        let mut path_narrowings = HashMap::new();
+        for (k, &va) in &self.path_narrowings {
+            if let Some(&vb) = other.path_narrowings.get(k) {
                 let joined = if va == vb { va } else { store.union([va, vb]) };
-                member_narrowings.insert(k.clone(), joined);
+                path_narrowings.insert(k.clone(), joined);
+            }
+        }
+        let mut path_aliases = HashMap::new();
+        for (k, pa) in &self.path_aliases {
+            if let Some(pb) = other.path_aliases.get(k)
+                && pa == pb
+            {
+                path_aliases.insert(*k, pa.clone());
+            }
+        }
+        let mut flag_implications = Vec::new();
+        for imp in &self.flag_implications {
+            if other.flag_implications.contains(imp) {
+                flag_implications.push(imp.clone());
             }
         }
         let mut predicate_aliases = HashMap::new();
@@ -122,6 +344,11 @@ impl FlowEnv {
                 predicate_aliases.insert(*k, pa.clone());
             }
         }
+        let regex_last_index_set: HashSet<BindingId> = self
+            .regex_last_index_set
+            .intersection(&other.regex_last_index_set)
+            .copied()
+            .collect();
         let heap = self.heap.join(&other.heap, store);
         let super_initialized = match (self.super_initialized, other.super_initialized) {
             (Some(a), Some(b)) => Some(a && b),
@@ -132,8 +359,12 @@ impl FlowEnv {
         FlowEnv {
             bindings,
             bind_rev,
-            member_narrowings,
+            this_rev: self.this_rev.max(other.this_rev),
+            path_narrowings,
+            path_aliases,
+            flag_implications,
             predicate_aliases,
+            regex_last_index_set,
             heap,
             terminated,
             super_initialized,
@@ -197,15 +428,29 @@ impl<'a> InferCtx<'a> {
             let rb = back.bind_rev.get(i).copied().unwrap_or(0);
             bind_rev.push(ra.max(rb));
         }
-        let mut member_narrowings = HashMap::new();
-        for (k, &va) in &entry.member_narrowings {
-            if let Some(&vb) = back.member_narrowings.get(k) {
+        let mut path_narrowings = HashMap::new();
+        for (k, &va) in &entry.path_narrowings {
+            if let Some(&vb) = back.path_narrowings.get(k) {
                 let joined = if va == vb {
                     va
                 } else {
                     self.store.union([va, vb])
                 };
-                member_narrowings.insert(k.clone(), joined);
+                path_narrowings.insert(k.clone(), joined);
+            }
+        }
+        let mut path_aliases = HashMap::new();
+        for (k, pa) in &entry.path_aliases {
+            if let Some(pb) = back.path_aliases.get(k)
+                && pa == pb
+            {
+                path_aliases.insert(*k, pa.clone());
+            }
+        }
+        let mut flag_implications = Vec::new();
+        for imp in &entry.flag_implications {
+            if back.flag_implications.contains(imp) {
+                flag_implications.push(imp.clone());
             }
         }
         let mut predicate_aliases = HashMap::new();
@@ -216,6 +461,11 @@ impl<'a> InferCtx<'a> {
                 predicate_aliases.insert(*k, pa.clone());
             }
         }
+        let regex_last_index_set: HashSet<BindingId> = entry
+            .regex_last_index_set
+            .intersection(&back.regex_last_index_set)
+            .copied()
+            .collect();
         let heap =
             entry
                 .heap
@@ -223,8 +473,12 @@ impl<'a> InferCtx<'a> {
         FlowEnv {
             bindings,
             bind_rev,
-            member_narrowings,
+            this_rev: entry.this_rev.max(back.this_rev),
+            path_narrowings,
+            path_aliases,
+            flag_implications,
             predicate_aliases,
+            regex_last_index_set,
             heap,
             terminated: false,
             super_initialized: entry.super_initialized,

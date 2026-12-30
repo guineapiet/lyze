@@ -33,7 +33,7 @@ impl<'a> InferCtx<'a> {
                 match self.hir.exprs[arg.0 as usize].clone() {
                     Expr::Member { object, prop, .. } => {
                         let obj_ty = self.expr_types[object.0 as usize];
-                        self.check_readonly_write(expr_id, object, &prop, obj_ty);
+                        self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
                         if !self.check_frozen_mutation(
                             expr_id,
                             object,

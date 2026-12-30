@@ -110,6 +110,7 @@ impl<'a> InferCtx<'a> {
                 }
                 self.branch_depth -= 1;
                 *env = then_env.join(&else_env, &mut self.store);
+                self.record_if_flag_implications(test, &then_env, &else_env, env);
                 self.promote_after_if_join(&pre_uninit, env);
             }
             Stmt::Switch {
@@ -547,6 +548,15 @@ impl<'a> InferCtx<'a> {
                     self.binding_rejects.insert(*b, rejects);
                 }
                 self.capture_predicate_alias(*b, init_expr, env);
+                if let Expr::RegExp { pattern, flags } = &self.hir.exprs[init_expr.0 as usize] {
+                    self.binding_regex
+                        .insert(*b, (pattern.clone(), flags.clone()));
+                }
+                if let Some(target_path) = self.extract_access_path(init_expr)
+                    && target_path.as_binding() != Some(*b)
+                {
+                    env.record_path_alias(*b, target_path);
+                }
             } else if let (Pattern::Array { elements, rest }, Some(init_expr)) =
                 (&decl.pattern, decl.init)
             {

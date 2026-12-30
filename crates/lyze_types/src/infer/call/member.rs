@@ -3,7 +3,6 @@ use lyze_hir::{Expr, ExprId};
 use crate::builtins::lookup_member_on_type;
 use crate::ty::{PropVisibility, Ty, TypeId, TypeStore};
 
-use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
@@ -15,11 +14,12 @@ impl<'a> InferCtx<'a> {
         optional: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
-        if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(object)
-            && let Some(narrowed) = env.get_member(b, prop)
+        if let Some(obj_path) = self.extract_access_path(object)
+            && let Some(full_path) = obj_path.extend(prop.into())
+            && let Some(narrowed) = env.get_path(&full_path)
         {
             let _ = self.infer_expr(object, env, None);
-            return narrowed;
+            return self.record_expr(expr_id, narrowed);
         }
 
         let obj_ty = if matches!(self.hir.exprs[object.0 as usize], Expr::Super) {

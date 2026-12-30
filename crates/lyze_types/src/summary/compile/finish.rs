@@ -204,6 +204,7 @@ impl<'a> SummaryCompiler<'a> {
                 params: self.contracts,
                 inferred_params,
                 param_field_deltas: self.param_field_deltas,
+                this_field_deltas: self.this_field_deltas,
                 is_async: self.is_async,
             },
             throw_messages: self.throw_messages,

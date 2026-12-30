@@ -276,6 +276,13 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        if prop == "exec"
+            && !args.is_empty()
+            && let Some(ret) = self.try_infer_regex_exec(callee, receiver, recv_ty, prop, args, env)
+        {
+            return Some(ret);
+        }
+
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "Symbol"
             && prop == "for"

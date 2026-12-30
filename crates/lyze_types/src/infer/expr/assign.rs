@@ -2,6 +2,7 @@ use lyze_hir::{AssignOp, AssignTarget, BindingKind, Expr, ExprId};
 
 use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
+use crate::infer::flow::AccessRoot;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode, lifecycle};
 
 impl<'a> InferCtx<'a> {
@@ -11,8 +12,16 @@ impl<'a> InferCtx<'a> {
         object: ExprId,
         prop: &str,
         obj_ty: TypeId,
+        env: &FlowEnv,
     ) {
-        let is_this = matches!(self.hir.exprs[object.0 as usize], Expr::This);
+        let is_this = match &self.hir.exprs[object.0 as usize] {
+            Expr::This => true,
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .and_then(|b| env.resolve_path_alias(b))
+                .is_some_and(|p| p.root == AccessRoot::This && p.props.is_empty()),
+            _ => false,
+        };
         let (is_readonly, owner_nom) = match self.store.get(obj_ty).clone() {
             Ty::Object(obj) => {
                 if let Some(nom) = obj.nominal {
@@ -168,6 +177,17 @@ impl<'a> InferCtx<'a> {
                             env.heap.set_binding_alloc(b, None);
                         }
                         self.capture_predicate_alias(b, value, env);
+                        if let Expr::RegExp { pattern, flags } = &self.hir.exprs[value.0 as usize] {
+                            self.binding_regex
+                                .insert(b, (pattern.clone(), flags.clone()));
+                        } else {
+                            self.binding_regex.remove(&b);
+                        }
+                        if let Some(target_path) = self.extract_access_path(value)
+                            && target_path.as_binding() != Some(b)
+                        {
+                            env.record_path_alias(b, target_path);
+                        }
                         let rejects = self.lookup_expr_rejects(value);
                         if rejects.is_empty() {
                             self.binding_rejects.remove(&b);
@@ -312,7 +332,7 @@ impl<'a> InferCtx<'a> {
                     }
                     let obj_ty = env.get_binding(b);
                     self.check_member_visibility(expr_id, obj_ty, &prop);
-                    self.check_readonly_write(expr_id, object, &prop, obj_ty);
+                    self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
                     match self.store.get(obj_ty).clone() {
                         Ty::Object(obj) => {
                             let is_open_local = obj.open && obj.nominal.is_none();
@@ -374,11 +394,81 @@ impl<'a> InferCtx<'a> {
                         }
                         _ => {}
                     }
-                    env.member_narrowings.remove(&(b, prop));
+                    if prop.as_ref() == "lastIndex" {
+                        env.regex_last_index_set.insert(b);
+                    }
+                    let assigned_path = crate::infer::flow::AccessPath::member(
+                        AccessRoot::Binding(b),
+                        prop.clone(),
+                    );
+                    env.invalidate_path_children(&assigned_path);
+                    if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
+                        env.narrow_path(assigned_path.clone(), val_ty);
+                        if self.options.trace_flow {
+                            self.trace_event(
+                                Some(b),
+                                Some(expr_id),
+                                crate::trace::FlowEventKind::Narrow {
+                                    condition: format!("assign .{}", prop).into_boxed_str(),
+                                },
+                                val_ty,
+                            );
+                        }
+                    } else {
+                        env.invalidate_path_prefix(&assigned_path);
+                    }
                 } else {
                     let obj_ty = self.infer_expr(object, env, None);
                     self.check_member_visibility(expr_id, obj_ty, &prop);
-                    self.check_readonly_write(expr_id, object, &prop, obj_ty);
+                    self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
+                    if let Some(obj_path) = self.extract_access_path(object) {
+                        if let AccessRoot::Binding(b) = obj_path.root
+                            && obj_path.props.len() == 1
+                        {
+                            let p1 = &obj_path.props[0];
+                            let root_ty = env.get_binding(b);
+                            if let Ty::Object(root_obj) = self.store.get(root_ty).clone()
+                                && root_obj.nominal.is_none()
+                                && let Some(p1_ty) = root_obj
+                                    .properties
+                                    .iter()
+                                    .find(|p| p.name == *p1)
+                                    .map(|p| p.ty)
+                                && let Ty::Object(sub_obj) = self.store.get(p1_ty).clone()
+                                && sub_obj.open
+                                && sub_obj.nominal.is_none()
+                            {
+                                let updated_sub =
+                                    self.store.merge_object_prop(p1_ty, &prop, widened);
+                                let updated_root =
+                                    self.store.merge_object_prop(root_ty, p1, updated_sub);
+                                self.define_binding_both(env, b, updated_root);
+                            }
+                        }
+                        if obj_path.root == AccessRoot::This {
+                            env.bump_this_rev();
+                        }
+                        if let Some(full_path) = obj_path.extend(prop.clone()) {
+                            env.invalidate_path_children(&full_path);
+                            if !matches!(self.store.get(val_ty), Ty::Unknown | Ty::Error) {
+                                env.narrow_path(full_path.clone(), val_ty);
+                                if self.options.trace_flow {
+                                    let suffix = full_path.prop_suffix();
+                                    self.trace_event(
+                                        full_path.root_binding(),
+                                        Some(expr_id),
+                                        crate::trace::FlowEventKind::Narrow {
+                                            condition: format!("assign ({suffix})")
+                                                .into_boxed_str(),
+                                        },
+                                        val_ty,
+                                    );
+                                }
+                            } else {
+                                env.invalidate_path_prefix(&full_path);
+                            }
+                        }
+                    }
                 }
                 val_ty
             }

@@ -294,6 +294,7 @@ pub struct ExportedFnSummary {
     pub params: Vec<ParamContract>,
     pub inferred_params: Vec<Option<ExportedTy>>,
     pub param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
+    pub this_field_deltas: Vec<(Box<str>, ExportedTy)>,
     pub is_async: bool,
 }
 

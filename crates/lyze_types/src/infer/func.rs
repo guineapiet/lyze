@@ -22,11 +22,13 @@ impl<'a> InferCtx<'a> {
                 captured.bindings[i] = base_ty;
             }
         }
-        captured.member_narrowings.retain(|(b, _), _| {
-            self.hir
+        captured.path_narrowings.retain(|p, _| match p.root {
+            super::flow::AccessRoot::Binding(b) => self
+                .hir
                 .bindings
                 .get(b.0 as usize)
-                .is_some_and(|info| info.kind == BindingKind::Const)
+                .is_some_and(|info| info.kind == BindingKind::Const),
+            super::flow::AccessRoot::This => false,
         });
         captured.super_initialized = None;
         captured.terminated = false;
@@ -273,7 +275,9 @@ impl<'a> InferCtx<'a> {
         } else {
             (self.dedup_types_by_name(all_throws), Vec::new())
         };
-        let summary_box = Some(Box::new(compiled.summary));
+        let mut summary = compiled.summary;
+        self.enrich_this_field_deltas(&func.body, &mut summary.this_field_deltas);
+        let summary_box = Some(Box::new(summary));
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
         }
@@ -507,5 +511,54 @@ fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
         }),
         Expr::Template { exprs, .. } => exprs.iter().any(|&e| expr_uses_this_or_super(hir, e)),
         _ => false,
+    }
+}
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn enrich_this_field_deltas(
+        &self,
+        stmts: &[StmtId],
+        deltas: &mut Vec<(Box<str>, crate::ty::ExportedTy)>,
+    ) {
+        for &stmt_id in stmts {
+            if let Stmt::Expr(expr_id) = &self.hir.stmts[stmt_id.0 as usize]
+                && let Expr::Assign {
+                    target: lyze_hir::AssignTarget::Member { object, prop },
+                    op: lyze_hir::AssignOp::Assign,
+                    value,
+                } = &self.hir.exprs[expr_id.0 as usize]
+                && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+            {
+                let rhs_ty = self
+                    .expr_types
+                    .get(value.0 as usize)
+                    .copied()
+                    .unwrap_or(TypeStore::UNKNOWN);
+                if matches!(
+                    self.store.get(rhs_ty),
+                    Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Never | Ty::Error | Ty::Void
+                ) || self.store.is_nullable(rhs_ty)
+                {
+                    continue;
+                }
+                let exp_ty = crate::ty::export_ty(&self.store, rhs_ty);
+                if matches!(
+                    exp_ty,
+                    crate::ty::ExportedTy::Unknown
+                        | crate::ty::ExportedTy::Any
+                        | crate::ty::ExportedTy::Null
+                        | crate::ty::ExportedTy::Undefined
+                        | crate::ty::ExportedTy::Never
+                        | crate::ty::ExportedTy::Error
+                ) {
+                    continue;
+                }
+                if let Some(slot) = deltas.iter_mut().find(|(k, _)| k == prop) {
+                    slot.1 = exp_ty;
+                } else if deltas.len() < 8 {
+                    deltas.push((prop.clone(), exp_ty));
+                }
+            }
+        }
     }
 }

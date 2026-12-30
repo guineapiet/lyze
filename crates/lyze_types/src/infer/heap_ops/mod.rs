@@ -445,17 +445,35 @@ impl<'a> InferCtx<'a> {
             return;
         }
 
-        let is_known_pure_call = callee_sig
-            .and_then(|s| s.summary.as_ref())
-            .is_some_and(|sum| {
-                sum.param_field_deltas.is_empty()
-                    && sum.params.iter().all(|c| {
-                        matches!(c.mutation, crate::summary::ParamMutation::ReadOnly)
-                            && !c.calls_methods
-                    })
-            });
-        if !is_known_pure_call {
-            env.member_narrowings.clear();
+        if let Some(sum) = callee_sig.and_then(|s| s.summary.as_ref()) {
+            let calls_any_method = sum.params.iter().any(|c| c.calls_methods);
+            if calls_any_method {
+                env.path_narrowings.clear();
+            } else {
+                for (i, &arg) in args.iter().enumerate() {
+                    let is_mutated_param = sum.params.get(i).is_some_and(|c| {
+                        !matches!(c.mutation, crate::summary::ParamMutation::ReadOnly)
+                    }) || sum
+                        .param_field_deltas
+                        .iter()
+                        .any(|(pidx, _, _)| *pidx as usize == i);
+                    if is_mutated_param && let Some(path) = self.extract_access_path(arg) {
+                        env.invalidate_root(&path.root);
+                    }
+                }
+                if !sum.this_field_deltas.is_empty()
+                    && let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
+                    && let Some(recv_path) = self.extract_access_path(recv)
+                {
+                    for (prop, _) in &sum.this_field_deltas {
+                        if let Some(fp) = recv_path.extend(prop.clone()) {
+                            env.invalidate_path_prefix(&fp);
+                        }
+                    }
+                }
+            }
+        } else {
+            env.path_narrowings.clear();
         }
 
         for (i, &arg) in args.iter().enumerate() {

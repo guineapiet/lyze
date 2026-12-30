@@ -326,17 +326,46 @@ impl<'a> InferCtx<'a> {
                 continue;
             };
             let delta_ty = import_ty(&mut self.store, exp_ty);
-            if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(arg_expr) {
-                env.member_narrowings.remove(&(b, prop.clone()));
-                let cur_obj = env.get_binding(b);
-                let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
-                env.set_binding(b, updated);
-            } else if let Some(NarrowTarget::Member(b, outer_prop)) =
-                self.extract_binding_or_member(arg_expr)
-                && let Some(outer_ty) = env.get_member(b, &outer_prop)
-            {
-                let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
-                env.narrow_member(b, outer_prop, updated);
+            if let Some(target_path) = self.extract_access_path(arg_expr) {
+                if let Some(b) = target_path.as_binding() {
+                    let field_path = crate::infer::flow::AccessPath::member(
+                        crate::infer::flow::AccessRoot::Binding(b),
+                        prop.clone(),
+                    );
+                    env.invalidate_path_prefix(&field_path);
+                    let cur_obj = env.get_binding(b);
+                    let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
+                    env.set_binding(b, updated);
+                } else if !target_path.props.is_empty()
+                    && let Some(outer_ty) = env.get_path(&target_path)
+                {
+                    let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
+                    env.narrow_path(target_path, updated);
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_this_field_deltas(
+        &mut self,
+        sig: &FnSig,
+        recv_expr: ExprId,
+        env: &mut FlowEnv,
+    ) {
+        let Some(summary) = sig.summary.as_deref() else {
+            return;
+        };
+        if summary.this_field_deltas.is_empty() {
+            return;
+        }
+        let Some(recv_path) = self.extract_access_path(recv_expr) else {
+            return;
+        };
+        for (prop, exp_ty) in &summary.this_field_deltas {
+            let delta_ty = import_ty(&mut self.store, exp_ty);
+            if let Some(field_path) = recv_path.extend(prop.clone()) {
+                env.invalidate_path_children(&field_path);
+                env.narrow_path(field_path, delta_ty);
             }
         }
     }

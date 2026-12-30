@@ -1,6 +1,7 @@
 mod construct;
 mod hof;
 mod member;
+mod regex;
 mod sig;
 mod special;
 
@@ -9,7 +10,6 @@ use lyze_hir::{CallArg, Expr, ExprId};
 use crate::domain::{NumDomain, SymbolDomain};
 use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
-use super::narrow::NarrowTarget;
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
@@ -159,8 +159,9 @@ impl<'a> InferCtx<'a> {
         };
 
         let callee_ty = if let Some((receiver, recv_ty, prop, mem_opt)) = pre_member {
-            if let Some(NarrowTarget::Binding(b)) = self.extract_binding_or_member(receiver)
-                && let Some(narrowed) = env.get_member(b, &prop)
+            if let Some(obj_path) = self.extract_access_path(receiver)
+                && let Some(full_path) = obj_path.extend(prop.clone())
+                && let Some(narrowed) = env.get_path(&full_path)
             {
                 self.record_expr(callee, narrowed)
             } else {
@@ -525,6 +526,9 @@ impl<'a> InferCtx<'a> {
         self.check_call_sig(expr_id, sig, args, &arg_tys);
         self.apply_param_field_deltas(sig, &arg_ids, env);
         self.apply_reentrancy_widening_on_call(callee, &arg_ids, Some(sig), env);
+        if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize] {
+            self.apply_this_field_deltas(sig, recv, env);
+        }
         if !sig.rejects.is_empty() {
             if let Some(refined) = self.refine_fetch_rejects(callee, &arg_tys) {
                 let names: Vec<Box<str>> = self
