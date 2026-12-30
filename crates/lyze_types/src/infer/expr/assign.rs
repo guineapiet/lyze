@@ -53,9 +53,7 @@ impl<'a> InferCtx<'a> {
         if !is_readonly {
             return;
         }
-        if is_this
-            && let Some(cur_nom) = self.current_class_nominal.last().copied()
-        {
+        if is_this && let Some(cur_nom) = self.current_class_nominal.last().copied() {
             if let Some(def_nom) = owner_nom {
                 if self.store.is_nominal_subtype(cur_nom, def_nom) {
                     return;

@@ -140,7 +140,10 @@ fn p2_const_and_import_reassign_variants() {
             .any(|d| d.code == TypeDiagCode::ConstReassign)
     );
 
-    let for_of_decl = infer_js("for (const item of [1, 2, 3]) {}\n", InferOptions::default());
+    let for_of_decl = infer_js(
+        "for (const item of [1, 2, 3]) {}\n",
+        InferOptions::default(),
+    );
     assert!(
         !for_of_decl
             .diagnostics

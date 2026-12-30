@@ -515,9 +515,7 @@ impl<'a> InferCtx<'a> {
                     self.emit(
                         TypeDiagCode::UnboundMethod,
                         cb_expr,
-                        format!(
-                            "Passing method requiring `this` to `.{prop}()` drops `this`"
-                        ),
+                        format!("Passing method requiring `this` to `.{prop}()` drops `this`"),
                         Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
                     );
                 }

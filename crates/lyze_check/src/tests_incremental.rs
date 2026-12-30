@@ -114,7 +114,8 @@ fn early_cutoff_skips_other_script_when_editing_one_script() {
 #[test]
 fn early_cutoff_skips_importmap_reparse_on_markup_edit() {
     let mut db = EventDb::new();
-    let html_v1 = r#"<div>a</div><script type="importmap">{ "imports": { "a": "./a.js" } }</script>"#;
+    let html_v1 =
+        r#"<div>a</div><script type="importmap">{ "imports": { "a": "./a.js" } }</script>"#;
     let file = SourceFile::new(&db, "map.html".into(), FileKind::Html, Arc::from(html_v1));
 
     assert!(check_file(&db, file).is_empty());

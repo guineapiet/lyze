@@ -409,8 +409,9 @@ impl<'a> InferCtx<'a> {
                                 .iter()
                                 .find(|sig| self.sig_matches_args(sig, &arg_tys))
                                 .or_else(|| sigs.last());
-                            let ret = matched
-                                .map_or(TypeStore::UNKNOWN, |s| self.instantiate_sig_ret(s, &arg_tys));
+                            let ret = matched.map_or(TypeStore::UNKNOWN, |s| {
+                                self.instantiate_sig_ret(s, &arg_tys)
+                            });
                             return_types.push(ret);
                         }
                         Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown => {

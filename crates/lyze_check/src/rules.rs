@@ -143,9 +143,11 @@ fn is_guarded_by_typeof(
     name: &str,
     span: TextSpan,
 ) -> bool {
-    guards
-        .get(name)
-        .is_some_and(|spans| spans.iter().any(|s| span.start >= s.start && span.end <= s.end))
+    guards.get(name).is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|s| span.start >= s.start && span.end <= s.end)
+    })
 }
 
 pub(crate) fn check_unit_hir(

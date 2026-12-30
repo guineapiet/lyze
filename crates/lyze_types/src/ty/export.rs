@@ -203,7 +203,12 @@ fn export_ty_inner(
                 init_fields: obj
                     .init_fields
                     .iter()
-                    .map(|(k, v)| (k.clone(), export_ty_inner(store, *v, depth + 1, seen_nominals)))
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            export_ty_inner(store, *v, depth + 1, seen_nominals),
+                        )
+                    })
                     .collect(),
                 open: obj.open,
             })
@@ -216,9 +221,12 @@ fn export_ty_inner(
                 .map(|s| export_fn_sig(store, s, depth + 1, seen_nominals))
                 .collect(),
         ),
-        Ty::Array(e) => {
-            ExportedTy::Array(Box::new(export_ty_inner(store, *e, depth + 1, seen_nominals)))
-        }
+        Ty::Array(e) => ExportedTy::Array(Box::new(export_ty_inner(
+            store,
+            *e,
+            depth + 1,
+            seen_nominals,
+        ))),
         Ty::Tuple(items) => ExportedTy::Tuple(
             items
                 .iter()
@@ -235,9 +243,12 @@ fn export_ty_inner(
             Box::new(export_ty_inner(store, *k, depth + 1, seen_nominals)),
             Box::new(export_ty_inner(store, *v, depth + 1, seen_nominals)),
         ),
-        Ty::Set(v) => {
-            ExportedTy::Set(Box::new(export_ty_inner(store, *v, depth + 1, seen_nominals)))
-        }
+        Ty::Set(v) => ExportedTy::Set(Box::new(export_ty_inner(
+            store,
+            *v,
+            depth + 1,
+            seen_nominals,
+        ))),
         Ty::TypeParam(_) => ExportedTy::Dynamic(DynamicReason::Unresolved),
     }
 }

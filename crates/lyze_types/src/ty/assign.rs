@@ -232,10 +232,16 @@ impl TypeStore {
         let s = self.get(src);
         let d = self.get(dst);
 
-        if matches!(s, Ty::Never | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)) {
+        if matches!(
+            s,
+            Ty::Never | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)
+        ) {
             return true;
         }
-        if matches!(d, Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)) {
+        if matches!(
+            d,
+            Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)
+        ) {
             return true;
         }
         if matches!(d, Ty::Never) {
@@ -451,9 +457,13 @@ impl TypeStore {
         if matches!(ta, Ty::Never) || matches!(tb, Ty::Never) {
             return true;
         }
-        if matches!(ta, Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_))
-            || matches!(tb, Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_))
-        {
+        if matches!(
+            ta,
+            Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_)
+        ) || matches!(
+            tb,
+            Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_)
+        ) {
             return false;
         }
         if let Ty::Union(ma) = ta {

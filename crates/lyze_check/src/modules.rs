@@ -403,10 +403,8 @@ pub(crate) fn resolve_unit_requires<'db>(
                         ));
                     }
                     ResolutionResult::Unresolved => {
-                        requires.push((
-                            spec.clone(),
-                            ExportedTy::Dynamic(DynamicReason::Unresolved),
-                        ));
+                        requires
+                            .push((spec.clone(), ExportedTy::Dynamic(DynamicReason::Unresolved)));
                     }
                 }
             } else {

@@ -30,8 +30,8 @@ fn main() {
     if force_bundle || !dts_dir.is_dir() {
         let compressed = fs::read(&sources_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", sources_path.display()));
-        let bundle = decode_sources_compressed(&compressed)
-            .expect("failed to decode stdlib_sources.bin.z");
+        let bundle =
+            decode_sources_compressed(&compressed).expect("failed to decode stdlib_sources.bin.z");
         for f in bundle.files {
             if f.name.as_ref() == "lyze.es.docs.d.ts" || f.name.as_ref() == "lyze.es.modern.d.ts" {
                 continue;
@@ -62,8 +62,8 @@ fn main() {
 
         source_files.reserve(entries.len() + 1);
         for (name, path) in entries {
-            let bytes =
-                fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let bytes = fs::read(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
             let text = String::from_utf8_lossy(&bytes).into_owned();
             let pack = if name.starts_with("lib.dom") {
                 StdlibPack::Dom

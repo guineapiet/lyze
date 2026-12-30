@@ -280,8 +280,7 @@ impl<'a> InferCtx<'a> {
                 {
                     return p.ty;
                 }
-                obj.index_signature
-                    .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
+                obj.index_signature.unwrap_or(TypeStore::DYNAMIC_UNRESOLVED)
             }
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
             _ => TypeStore::DYNAMIC_UNRESOLVED,

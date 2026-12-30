@@ -220,13 +220,9 @@ fn p3b_html_early_cutoff_on_non_id_markup_edit() {
     let mut db = RootDatabase::default();
     let v1 = "<html><body><p>hello</p><script>const x = 1; console.log(x);</script></body></html>";
     let v2 = "<html><body><p>hello world changed markup!</p><script>const x = 1; console.log(x);</script></body></html>";
-    let file = SourceFile::builder(
-        PathBuf::from("/cutoff.html"),
-        FileKind::Html,
-        Arc::from(v1),
-    )
-    .durability(Durability::LOW)
-    .new(&db);
+    let file = SourceFile::builder(PathBuf::from("/cutoff.html"), FileKind::Html, Arc::from(v1))
+        .durability(Durability::LOW)
+        .new(&db);
 
     let s1 = lyze_hir::html_structure(&db, file).clone();
     file.set_text(&mut db).to(Arc::from(v2));

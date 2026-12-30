@@ -1,4 +1,7 @@
-use lyze_hir::{ArrayItem, BindingKind, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, ObjectProp, Stmt, StmtId};
+use lyze_hir::{
+    ArrayItem, BindingKind, Expr, ExprId, FunctionData, HirUnit, JsDocInfo, ObjectProp, Stmt,
+    StmtId,
+};
 
 use crate::summary::compile_fn_summary;
 use crate::ty::{ArityMode, FnCallKind, FnSig, ParamTy, Ty, TypeId, TypeStore};
@@ -145,10 +148,14 @@ impl<'a> InferCtx<'a> {
             let is_optional = p.default.is_some() || doc_param.is_some_and(|dp| dp.optional);
             let param_ty = if let Some(def_expr) = p.default {
                 let def_ty = self.infer_expr(def_expr, &mut fn_env, None);
-                let widened = self.store.widen_union_literals(def_ty);
                 if matches!(self.store.get(base_ty), Ty::Unknown | Ty::Dynamic(_)) {
-                    widened
+                    if matches!(self.store.get(def_ty), Ty::Array(e) if *e == TypeStore::NEVER) {
+                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                    } else {
+                        self.store.widen_union_literals(def_ty)
+                    }
                 } else {
+                    let widened = self.store.widen_union_literals(def_ty);
                     self.store.union([base_ty, widened])
                 }
             } else if is_optional && !is_rest {
@@ -391,7 +398,10 @@ fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
         Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
             expr_uses_this_or_super(hir, *right) || stmt_uses_this_or_super(hir, *body)
         }
-        Stmt::Switch { discriminant, cases } => {
+        Stmt::Switch {
+            discriminant,
+            cases,
+        } => {
             expr_uses_this_or_super(hir, *discriminant)
                 || cases.iter().any(|c| {
                     c.test.is_some_and(|t| expr_uses_this_or_super(hir, t))
@@ -405,8 +415,12 @@ fn stmt_uses_this_or_super(hir: &HirUnit, sid: StmtId) -> bool {
             ..
         } => {
             stmts_use_this_or_super(hir, block)
-                || catch_body.as_deref().is_some_and(|cb| stmts_use_this_or_super(hir, cb))
-                || finally_body.as_deref().is_some_and(|fb| stmts_use_this_or_super(hir, fb))
+                || catch_body
+                    .as_deref()
+                    .is_some_and(|cb| stmts_use_this_or_super(hir, cb))
+                || finally_body
+                    .as_deref()
+                    .is_some_and(|fb| stmts_use_this_or_super(hir, fb))
         }
         Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
             stmt_uses_this_or_super(hir, *d)

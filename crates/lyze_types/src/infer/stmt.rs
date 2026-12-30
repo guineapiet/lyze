@@ -377,7 +377,31 @@ impl<'a> InferCtx<'a> {
                         None,
                     );
                 }
-                expected_ty
+                let is_broad_empty_object = matches!(
+                    self.store.get(expected_ty),
+                    Ty::Object(obj)
+                        if obj.properties.is_empty()
+                            && obj.index_signature.is_none()
+                            && obj.nominal.is_none()
+                            && obj.call_sig.is_none()
+                            && obj.ctor_sig.is_none()
+                );
+                let init_is_more_specific = matches!(
+                    self.store.get(init_ty),
+                    Ty::Object(obj) if !obj.properties.is_empty()
+                        || obj.index_signature.is_some()
+                        || obj.nominal.is_some()
+                        || obj.call_sig.is_some()
+                        || obj.ctor_sig.is_some()
+                ) || matches!(
+                    self.store.get(init_ty),
+                    Ty::Array(_) | Ty::Tuple(_) | Ty::Function(_) | Ty::Map(_, _) | Ty::Set(_)
+                );
+                if is_broad_empty_object && init_is_more_specific {
+                    init_ty
+                } else {
+                    expected_ty
+                }
             } else {
                 init_ty
             };

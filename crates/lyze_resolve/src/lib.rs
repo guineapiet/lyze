@@ -267,7 +267,13 @@ fn try_self_package_fallback(
                     return Some(found);
                 }
             }
-            for fallback in ["src/index.js", "src/index.mjs", "index.js", "index.mjs", "index.cjs"] {
+            for fallback in [
+                "src/index.js",
+                "src/index.mjs",
+                "index.js",
+                "index.mjs",
+                "index.cjs",
+            ] {
                 if let Some(found) = try_candidate_file(db, &dir.join(fallback)) {
                     return Some(found);
                 }

@@ -89,8 +89,7 @@ impl<'a> InferCtx<'a> {
                     self.emit(
                         TypeDiagCode::UnboundMethod,
                         arg_expr,
-                        "Passing method requiring `this` to callback that drops `this`"
-                            .to_string(),
+                        "Passing method requiring `this` to callback that drops `this`".to_string(),
                         Some("Bind with `.bind(obj)` or wrap in an arrow function".to_string()),
                     );
                 }

@@ -21,11 +21,11 @@ use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
 use crate::builtins::{is_builtin_global, is_node_cjs_global};
 use crate::html::{check_html_file, infer_html_units};
 use crate::invariants::verify_file_invariants;
-use crate::modules::{resolve_unit_imports, resolve_unit_requires};
 pub use crate::modules::{
     ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
     host_context_for_file, module_summary,
 };
+use crate::modules::{resolve_unit_imports, resolve_unit_requires};
 pub(crate) use crate::rules::{check_unit_hir, push_type_diagnostics};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]

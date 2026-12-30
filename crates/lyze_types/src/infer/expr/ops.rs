@@ -1,9 +1,7 @@
 use lyze_hir::{BinaryOp, Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::domain::{NumDomain, StrDomain};
-use crate::summary::{
-    SymBinOp, ThrowState, eval_inline_add_throw, eval_inline_bigint_op_throw,
-};
+use crate::summary::{SymBinOp, ThrowState, eval_inline_add_throw, eval_inline_bigint_op_throw};
 use crate::ty::{Ty, TypeId, TypeStore};
 
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};

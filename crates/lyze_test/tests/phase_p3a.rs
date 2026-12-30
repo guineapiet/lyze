@@ -42,7 +42,11 @@ fn check_js_pair(a_name: &str, a_src: &str, b_name: &str, b_src: &str) -> Vec<(S
     let hir_b = lyze_hir::unit_hir(&db, JsUnit::Standalone(b_file));
     let mut imported_types = Vec::new();
     for (i, b) in hir_b.bindings.iter().enumerate() {
-        if let Some((_, exp)) = res_a.exports.iter().find(|(k, _)| k.as_ref() == b.name.as_ref()) {
+        if let Some((_, exp)) = res_a
+            .exports
+            .iter()
+            .find(|(k, _)| k.as_ref() == b.name.as_ref())
+        {
             imported_types.push((lyze_hir::BindingId(i as u32), exp.clone()));
         }
     }
@@ -275,7 +279,9 @@ fn param_field_deltas_and_narrowing_invalidation() {
         false,
     );
     assert!(
-        await_invalidation.iter().any(|(c, _)| c == "nullable-access"),
+        await_invalidation
+            .iter()
+            .any(|(c, _)| c == "nullable-access"),
         "expected nullable-access after await teardown: {await_invalidation:?}"
     );
 }

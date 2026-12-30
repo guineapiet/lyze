@@ -243,11 +243,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         .iter()
         .map(|(b, info)| (*b, info))
         .collect();
-    let expr_jsdoc: HashMap<ExprId, &JsDocInfo> = hir
-        .expr_jsdoc
-        .iter()
-        .map(|(e, info)| (*e, info))
-        .collect();
+    let expr_jsdoc: HashMap<ExprId, &JsDocInfo> =
+        hir.expr_jsdoc.iter().map(|(e, info)| (*e, info)).collect();
 
     let reassigned_bindings = collect_reassigned_bindings(hir);
     let loop_thresholds = collect_loop_thresholds(hir);

@@ -1765,9 +1765,22 @@ mod tests {
             InferOptions::default(),
         );
         assert!(
-            res_obj.diagnostics.is_empty(),
-            "expected @type {{object}} to be open without PropertyNotFound, got {:?}",
+            res_obj
+                .diagnostics
+                .iter()
+                .any(|d| d.code == TypeDiagCode::PropertyNotFound),
+            "expected @type {{object}} with concrete initializer to preserve PropertyNotFound, got {:?}",
             res_obj.diagnostics
+        );
+
+        let (_, res_param_obj) = infer_js(
+            "/** @param {object} obj */ function f(obj) { return obj.missing; }\n",
+            InferOptions::default(),
+        );
+        assert!(
+            res_param_obj.diagnostics.is_empty(),
+            "expected @param {{object}} to be open without PropertyNotFound, got {:?}",
+            res_param_obj.diagnostics
         );
 
         let (_, res_closed) = infer_js(

@@ -114,7 +114,10 @@ impl<'a> InferCtx<'a> {
                 format!(
                     "Passing method requiring `this` to `.{prop}()` without `thisArg` drops `this`"
                 ),
-                Some("Pass `thisArg`, bind with `.bind(obj)`, or wrap in an arrow function".to_string()),
+                Some(
+                    "Pass `thisArg`, bind with `.bind(obj)`, or wrap in an arrow function"
+                        .to_string(),
+                ),
             );
         }
         let cb_ret = match self.store.get(cb_ty) {

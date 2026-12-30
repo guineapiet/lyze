@@ -102,7 +102,8 @@ fn html_classic_vs_module_top_level_await_and_span_remapping() {
         classic_diags[0].span
     );
 
-    let module = r#"<script type="module">export const x = await fetch('/api').catch(() => null);</script>"#;
+    let module =
+        r#"<script type="module">export const x = await fetch('/api').catch(() => null);</script>"#;
     let module_file = db
         .set_file_from_path("module.html", module, Durability::LOW)
         .unwrap();
@@ -383,8 +384,7 @@ fn html_two_phase_blocking_vs_defer_and_module_and_external_suppression() {
     let _lib = db
         .set_file_from_path("/lib.js", "var fromLib = 1;", Durability::LOW)
         .unwrap();
-    let with_external =
-        r#"<script src="./lib.js"></script><script>console.log(fromLib);</script>"#;
+    let with_external = r#"<script src="./lib.js"></script><script>console.log(fromLib);</script>"#;
     let with_external_file = db
         .set_file_from_path("/ext.html", with_external, Durability::LOW)
         .unwrap();

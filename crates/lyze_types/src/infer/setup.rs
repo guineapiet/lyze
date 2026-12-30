@@ -33,11 +33,7 @@ fn intersect_write_maps(
     let mut out = HashMap::new();
     for (&k, &va) in a {
         if let Some(&vb) = b.get(&k) {
-            let merged = if va == vb {
-                va
-            } else {
-                store.union([va, vb])
-            };
+            let merged = if va == vb { va } else { store.union([va, vb]) };
             out.insert(k, merged);
         }
     }
@@ -59,8 +55,7 @@ impl<'a> InferCtx<'a> {
                     self.top_level_fn_order.push(b);
                 }
             }
-            Stmt::ExportNamed { decl: Some(d), .. }
-            | Stmt::ExportDefault { decl: Some(d), .. } => {
+            Stmt::ExportNamed { decl: Some(d), .. } | Stmt::ExportDefault { decl: Some(d), .. } => {
                 self.collect_top_level_fn_decl(d);
             }
             _ => {}
@@ -79,9 +74,9 @@ impl<'a> InferCtx<'a> {
                     }
                     self.infer_stmt(stmt_id, env);
                 }
-                Stmt::ExportNamed {
-                    decl: Some(d), ..
-                } if matches!(self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(_)) => {
+                Stmt::ExportNamed { decl: Some(d), .. }
+                    if matches!(self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(_)) =>
+                {
                     if let Stmt::FunctionDecl(func) = &self.hir.stmts[d.0 as usize]
                         && func.name.is_some()
                     {
@@ -89,9 +84,9 @@ impl<'a> InferCtx<'a> {
                     }
                     self.infer_stmt(stmt_id, env);
                 }
-                Stmt::ExportDefault {
-                    decl: Some(d), ..
-                } if matches!(self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(_)) => {
+                Stmt::ExportDefault { decl: Some(d), .. }
+                    if matches!(self.hir.stmts[d.0 as usize], Stmt::FunctionDecl(_)) =>
+                {
                     if let Stmt::FunctionDecl(func) = &self.hir.stmts[d.0 as usize]
                         && func.name.is_some()
                     {
@@ -134,9 +129,9 @@ impl<'a> InferCtx<'a> {
                 .nominal_instance_ty(nom)
                 .unwrap_or_else(|| self.store.open_object(Vec::new(), None, Some(nom)));
             for prop in &harvested {
-                inst_ty =
-                    self.store
-                        .merge_object_prop(inst_ty, prop, TypeStore::DYNAMIC_OPEN_PROP);
+                inst_ty = self
+                    .store
+                    .merge_object_prop(inst_ty, prop, TypeStore::DYNAMIC_OPEN_PROP);
             }
             self.store.set_nominal_instance_ty(nom, inst_ty);
             self.fn_ctor_bindings.insert(b);
@@ -211,9 +206,7 @@ impl<'a> InferCtx<'a> {
             self.infer_top_level_fn_decl(b, env, apply_writes);
         }
 
-        if apply_writes
-            && let Some(writes) = self.setup_fn_writes.get(&b).cloned()
-        {
+        if apply_writes && let Some(writes) = self.setup_fn_writes.get(&b).cloned() {
             for (wb, written_ty) in writes {
                 if !self.uninit_or_placeholder_bindings.contains(&wb) {
                     continue;
@@ -322,11 +315,8 @@ impl<'a> InferCtx<'a> {
                         analysis.current = then_a.current;
                     }
                     (false, false) => {
-                        analysis.current = intersect_write_maps(
-                            &mut self.store,
-                            &then_a.current,
-                            &else_a.current,
-                        );
+                        analysis.current =
+                            intersect_write_maps(&mut self.store, &then_a.current, &else_a.current);
                     }
                 }
             }
@@ -360,6 +350,9 @@ impl<'a> InferCtx<'a> {
                 }
                 self.analyze_expr_writes(value, depth, visited, writes);
             }
+            Expr::Await(inner) => {
+                self.analyze_expr_writes(inner, depth, visited, writes);
+            }
             Expr::Call { callee, .. } => {
                 if depth < MAX_SETUP_CALL_DEPTH
                     && let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
@@ -372,7 +365,8 @@ impl<'a> InferCtx<'a> {
                         }
                     } else if let Some(func) = self.top_level_fn_decls.get(&b).cloned() {
                         visited.insert(b);
-                        let inner = self.compute_fn_definite_outer_writes(&func, depth + 1, visited);
+                        let inner =
+                            self.compute_fn_definite_outer_writes(&func, depth + 1, visited);
                         visited.remove(&b);
                         for (k, v) in inner {
                             writes.insert(k, v);

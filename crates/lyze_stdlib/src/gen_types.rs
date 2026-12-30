@@ -50,10 +50,7 @@ pub(crate) fn extend_type_params(
     out
 }
 
-pub(crate) fn lower_function_sig(
-    pool: &mut StringPool,
-    func: &Function<'_>,
-) -> StdlibFnSig {
+pub(crate) fn lower_function_sig(pool: &mut StringPool, func: &Function<'_>) -> StdlibFnSig {
     let tps = extend_type_params(&[], func.type_parameters.as_deref());
     let params = lower_formal_params(pool, &func.params, &tps);
     let ret = func
@@ -130,11 +127,7 @@ pub(crate) fn lower_formal_params(
     out
 }
 
-pub(crate) fn lower_ts_type(
-    pool: &mut StringPool,
-    ty: &TSType<'_>,
-    tps: &[String],
-) -> StdlibType {
+pub(crate) fn lower_ts_type(pool: &mut StringPool, ty: &TSType<'_>, tps: &[String]) -> StdlibType {
     lower_ts_type_with_ctx(pool, ty, None, tps)
 }
 
@@ -220,9 +213,7 @@ pub(crate) fn lower_ts_type_with_ctx(
                             let ty = p
                                 .type_annotation
                                 .as_ref()
-                                .map(|a| {
-                                    lower_ts_type_with_ctx(pool, &a.type_annotation, ctx, tps)
-                                })
+                                .map(|a| lower_ts_type_with_ctx(pool, &a.type_annotation, ctx, tps))
                                 .unwrap_or(StdlibType::Any);
                             let (doc, def) = match ctx {
                                 Some((source, file_idx)) => (

@@ -5,7 +5,9 @@ use lyze_hir::{
     Stmt, StmtId,
 };
 
-use crate::ty::{ArityMode, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore};
+use crate::ty::{
+    ArityMode, FnCallKind, FnSig, NominalId, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore,
+};
 
 use super::{FlowEnv, InferCtx};
 
@@ -353,8 +355,7 @@ impl<'a> InferCtx<'a> {
         let mut method_env = env.clone();
         if let Some(b) = class.name {
             self.class_instances.insert(b, current_inst);
-            let mut prelim_ctor_sig =
-                FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
+            let mut prelim_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
             prelim_ctor_sig.arity = ArityMode::PlainJs;
             prelim_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let prelim_ctor_ty = self.build_ctor_ty(&static_props, prelim_ctor_sig);
@@ -665,11 +666,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn collect_this_writes_in_stmt(
-        &self,
-        sid: StmtId,
-        out: &mut BTreeMap<Box<str>, Vec<TypeId>>,
-    ) {
+    fn collect_this_writes_in_stmt(&self, sid: StmtId, out: &mut BTreeMap<Box<str>, Vec<TypeId>>) {
         match &self.hir.stmts[sid.0 as usize] {
             Stmt::Expr(eid) => {
                 if let Expr::Assign {

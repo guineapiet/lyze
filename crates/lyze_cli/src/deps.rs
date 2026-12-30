@@ -80,7 +80,8 @@ pub(crate) fn load_reachable_dependencies(db: &mut RootDatabase, targets: &[Sour
                     continue;
                 }
                 if let Some(src) = &script.src
-                    && let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, file, src)
+                    && let ResolutionResult::LocalFile(path) =
+                        resolve_html_script_src(db, file, src)
                 {
                     let next_host = if script.kind == ScriptKind::Module {
                         Some(file)
