@@ -652,7 +652,7 @@ impl NumDomain {
             .all(|iv| iv.lo.val.is_finite() && iv.hi.val.is_finite())
     }
 
-    fn is_pure_nan(&self) -> bool {
+    pub fn is_pure_nan(&self) -> bool {
         self.intervals.is_empty() && self.nan != NanState::Absent
     }
 

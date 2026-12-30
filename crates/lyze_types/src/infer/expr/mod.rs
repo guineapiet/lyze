@@ -40,16 +40,19 @@ impl<'a> InferCtx<'a> {
                 for (i, &p) in exprs.iter().enumerate() {
                     let pt = self.infer_expr(p, env, None);
                     if let Some(err) = eval_inline_template_throw(&self.store, pt) {
-                        self.emit(
-                            TypeDiagCode::AlwaysThrows,
-                            p,
-                            format!(
-                                "Template interpolation of `{}` always throws {}",
-                                self.store.display(pt),
-                                err.display_name()
-                            ),
-                            None,
-                        );
+                        self.record_thrown_error_names(&[err.display_name()]);
+                        if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+                            self.emit(
+                                TypeDiagCode::AlwaysThrows,
+                                p,
+                                format!(
+                                    "Template interpolation of `{}` always throws {}",
+                                    self.store.display(pt),
+                                    err.display_name()
+                                ),
+                                None,
+                            );
+                        }
                     }
                     let part_sd = self.expr_to_str_domain(pt);
                     acc = acc.concat(&part_sd);

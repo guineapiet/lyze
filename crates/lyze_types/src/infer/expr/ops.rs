@@ -147,6 +147,53 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn to_arith_num_domain(&self, ty: TypeId) -> Option<NumDomain> {
+        if self.store.is_gradual(ty)
+            || matches!(self.store.get(ty), Ty::Never | Ty::Error | Ty::Unknown)
+        {
+            return None;
+        }
+        if let Some(nd) = self.store.as_num_domain(ty) {
+            return Some(nd);
+        }
+        if let Some(sd) = self.store.as_str_domain(ty) {
+            return Some(sd.to_number_domain());
+        }
+        if matches!(self.store.get(ty), Ty::Undefined) {
+            return Some(NumDomain::explicit_nan());
+        }
+        None
+    }
+
+    fn is_already_pure_nan(&self, ty: TypeId) -> bool {
+        self.store
+            .as_num_domain(ty)
+            .is_some_and(|nd| nd.is_pure_nan())
+    }
+
+    fn check_nan_arith(
+        &mut self,
+        expr_id: ExprId,
+        op_str: &str,
+        l_ty: TypeId,
+        r_ty: TypeId,
+        out: &NumDomain,
+    ) {
+        if out.is_pure_nan() && !self.is_already_pure_nan(l_ty) && !self.is_already_pure_nan(r_ty) {
+            self.emit(
+                TypeDiagCode::NanArithmetic,
+                expr_id,
+                format!(
+                    "Arithmetic operation `{}` {} `{}` always produces NaN",
+                    self.store.display(l_ty),
+                    op_str,
+                    self.store.display(r_ty)
+                ),
+                Some("Convert operands to valid numbers or guard against zero/NaN".to_string()),
+            );
+        }
+    }
+
     pub(super) fn infer_binary(
         &mut self,
         expr_id: ExprId,
@@ -160,7 +207,8 @@ impl<'a> InferCtx<'a> {
         match op {
             BinaryOp::Add => {
                 if let Some(err) = eval_inline_add_throw(&self.store, l_ty, r_ty) {
-                    if !self.in_expected_throw {
+                    self.record_thrown_error_names(&[err.display_name()]);
+                    if self.in_try_catch_depth == 0 && !self.in_expected_throw {
                         self.emit(
                             TypeDiagCode::AlwaysThrows,
                             expr_id,
@@ -184,10 +232,12 @@ impl<'a> InferCtx<'a> {
                 ) {
                     self.store.refined_bigint(lb.sub(&rb))
                 } else if let (Some(ln), Some(rn)) = (
-                    self.store.as_num_domain(l_ty),
-                    self.store.as_num_domain(r_ty),
+                    self.to_arith_num_domain(l_ty),
+                    self.to_arith_num_domain(r_ty),
                 ) {
-                    self.store.refined_number(ln.sub(&rn))
+                    let out = ln.sub(&rn);
+                    self.check_nan_arith(expr_id, "-", l_ty, r_ty, &out);
+                    self.store.refined_number(out)
                 } else {
                     TypeStore::NUMBER
                 }
@@ -199,10 +249,12 @@ impl<'a> InferCtx<'a> {
                 ) {
                     self.store.refined_bigint(lb.mul(&rb))
                 } else if let (Some(ln), Some(rn)) = (
-                    self.store.as_num_domain(l_ty),
-                    self.store.as_num_domain(r_ty),
+                    self.to_arith_num_domain(l_ty),
+                    self.to_arith_num_domain(r_ty),
                 ) {
-                    self.store.refined_number(ln.mul(&rn))
+                    let out = ln.mul(&rn);
+                    self.check_nan_arith(expr_id, "*", l_ty, r_ty, &out);
+                    self.store.refined_number(out)
                 } else {
                     TypeStore::NUMBER
                 }
@@ -211,14 +263,13 @@ impl<'a> InferCtx<'a> {
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Div, l_ty, r_ty)
                 {
-                    if !self.in_expected_throw {
+                    let err_name = errs[0].display_name();
+                    self.record_thrown_error_names(&[err_name]);
+                    if self.in_try_catch_depth == 0 && !self.in_expected_throw {
                         self.emit(
                             TypeDiagCode::AlwaysThrows,
                             expr_id,
-                            format!(
-                                "BigInt division by zero always throws {}",
-                                errs[0].display_name()
-                            ),
+                            format!("BigInt division by zero always throws {err_name}"),
                             None,
                         );
                     }
@@ -230,10 +281,12 @@ impl<'a> InferCtx<'a> {
                 ) {
                     self.store.refined_bigint(lb.div(&rb))
                 } else if let (Some(ln), Some(rn)) = (
-                    self.store.as_num_domain(l_ty),
-                    self.store.as_num_domain(r_ty),
+                    self.to_arith_num_domain(l_ty),
+                    self.to_arith_num_domain(r_ty),
                 ) {
-                    self.store.refined_number(ln.div(&rn))
+                    let out = ln.div(&rn);
+                    self.check_nan_arith(expr_id, "/", l_ty, r_ty, &out);
+                    self.store.refined_number(out)
                 } else {
                     TypeStore::NUMBER
                 }
@@ -242,24 +295,25 @@ impl<'a> InferCtx<'a> {
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Mod, l_ty, r_ty)
                 {
-                    if !self.in_expected_throw {
+                    let err_name = errs[0].display_name();
+                    self.record_thrown_error_names(&[err_name]);
+                    if self.in_try_catch_depth == 0 && !self.in_expected_throw {
                         self.emit(
                             TypeDiagCode::AlwaysThrows,
                             expr_id,
-                            format!(
-                                "BigInt remainder by zero always throws {}",
-                                errs[0].display_name()
-                            ),
+                            format!("BigInt remainder by zero always throws {err_name}"),
                             None,
                         );
                     }
                     return TypeStore::NEVER;
                 }
                 if let (Some(ln), Some(rn)) = (
-                    self.store.as_num_domain(l_ty),
-                    self.store.as_num_domain(r_ty),
+                    self.to_arith_num_domain(l_ty),
+                    self.to_arith_num_domain(r_ty),
                 ) {
-                    self.store.refined_number(ln.rem(&rn))
+                    let out = ln.rem(&rn);
+                    self.check_nan_arith(expr_id, "%", l_ty, r_ty, &out);
+                    self.store.refined_number(out)
                 } else {
                     TypeStore::NUMBER
                 }
@@ -268,24 +322,25 @@ impl<'a> InferCtx<'a> {
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Pow, l_ty, r_ty)
                 {
-                    if !self.in_expected_throw {
+                    let err_name = errs[0].display_name();
+                    self.record_thrown_error_names(&[err_name]);
+                    if self.in_try_catch_depth == 0 && !self.in_expected_throw {
                         self.emit(
                             TypeDiagCode::AlwaysThrows,
                             expr_id,
-                            format!(
-                                "BigInt negative exponent always throws {}",
-                                errs[0].display_name()
-                            ),
+                            format!("BigInt negative exponent always throws {err_name}"),
                             None,
                         );
                     }
                     return TypeStore::NEVER;
                 }
                 if let (Some(ln), Some(rn)) = (
-                    self.store.as_num_domain(l_ty),
-                    self.store.as_num_domain(r_ty),
+                    self.to_arith_num_domain(l_ty),
+                    self.to_arith_num_domain(r_ty),
                 ) {
-                    self.store.refined_number(ln.pow(&rn))
+                    let out = ln.pow(&rn);
+                    self.check_nan_arith(expr_id, "**", l_ty, r_ty, &out);
+                    self.store.refined_number(out)
                 } else {
                     TypeStore::NUMBER
                 }

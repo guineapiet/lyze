@@ -458,6 +458,9 @@ impl StrDomain {
     }
 
     pub fn to_number_domain(&self) -> NumDomain {
+        if let Some(s) = self.singleton_str() {
+            return super::str_num::str_literal_to_number_domain(s);
+        }
         if self.charset == CHAR_DIGIT
             && let (Some(lo_b), Some(hi_b)) = (self.len.min_bound(), self.len.max_bound())
             && lo_b.val.is_finite()

@@ -135,6 +135,18 @@ impl<'a> InferCtx<'a> {
         false
     }
 
+    pub(in crate::infer) fn record_thrown_error_names(&mut self, names: &[&str]) {
+        if let Some((frame, _)) = self.throws_stack.last_mut() {
+            for name in names {
+                if let Some(nom) = self.store.nominal_by_name(name)
+                    && let Some(inst) = self.store.nominal_instance_ty(nom)
+                {
+                    frame.push(inst);
+                }
+            }
+        }
+    }
+
     pub(in crate::infer) fn record_declared_sync_throws(
         &mut self,
         expr_id: ExprId,

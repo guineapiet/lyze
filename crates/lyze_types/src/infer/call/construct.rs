@@ -243,9 +243,10 @@ impl<'a> InferCtx<'a> {
                 }
             }
             RangeCheckResult::AlwaysThrows { err_name, msg } => {
+                self.record_thrown_error_names(&[err_name]);
                 self.call_throws
                     .insert(expr_id, CallThrowInfo::Always(vec![Box::from(err_name)]));
-                if !self.in_expected_throw {
+                if self.in_try_catch_depth == 0 && !self.in_expected_throw {
                     self.emit(
                         TypeDiagCode::AlwaysThrows,
                         expr_id,
@@ -329,8 +330,13 @@ impl<'a> InferCtx<'a> {
         match &eval_res.throw_state {
             ThrowState::Always(errs) => {
                 let err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                self.record_thrown_error_names(&err_names);
+                let is_unconditional_helper = summary.can_return == crate::summary::GuardId::FALSE;
                 let msg_hint = self.lookup_throw_message(expr_id, err_names.first().copied());
-                if !self.in_expected_throw {
+                if self.in_try_catch_depth == 0
+                    && !self.in_expected_throw
+                    && !is_unconditional_helper
+                {
                     let label = if let Some(m) = msg_hint {
                         format!("Call always throws {} (\"{}\")", err_names.join(" | "), m)
                     } else {

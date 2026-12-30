@@ -266,11 +266,11 @@ impl<'a> InferCtx<'a> {
                 all_throws.push(inst);
             }
         }
+        all_throws.extend(collected_throws);
         let (throws, rejects) = if func.is_async {
-            all_throws.extend(collected_throws);
             (Vec::new(), self.dedup_types_by_name(all_throws))
         } else {
-            (all_throws, Vec::new())
+            (self.dedup_types_by_name(all_throws), Vec::new())
         };
         let summary_box = Some(Box::new(compiled.summary));
         if let Some(b) = func.name {

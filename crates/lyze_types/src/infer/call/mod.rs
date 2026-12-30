@@ -123,7 +123,10 @@ impl<'a> InferCtx<'a> {
                         let _ = self.infer_expr(extra, env, None);
                     }
                     if let Some(sd) = self.store.as_str_domain(arg_ty) {
-                        return self.store.refined_number(sd.to_number_domain());
+                        if &*name == "Number" {
+                            return self.store.refined_number(sd.to_number_domain());
+                        }
+                        return self.store.refined_number(NumDomain::top_explicit_nan());
                     }
                     if let Some(nd) = self.store.as_num_domain(arg_ty) {
                         return self.store.refined_number(nd);
@@ -495,8 +498,6 @@ impl<'a> InferCtx<'a> {
             } else {
                 self.expr_rejects.insert(expr_id, sig.rejects.clone());
             }
-        } else if !sig.throws.is_empty() && sig.summary.is_none() {
-            self.record_declared_sync_throws(expr_id, &sig.throws);
         }
         if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
             && let Some(ret) =
@@ -504,9 +505,41 @@ impl<'a> InferCtx<'a> {
         {
             return ret;
         }
+        let summary_ret = if sig.rejects.is_empty() {
+            self.eval_fn_summary_call(expr_id, sig, args, &arg_tys, env)
+        } else {
+            None
+        };
         if sig.rejects.is_empty()
-            && let Some(ret) = self.eval_fn_summary_call(expr_id, sig, args, &arg_tys, env)
+            && !sig.throws.is_empty()
+            && !matches!(
+                self.call_throws.get(&expr_id),
+                Some(crate::summary::CallThrowInfo::Always(_))
+            )
         {
+            if let Some(summary) = sig.summary.as_deref() {
+                let unmodeled: Vec<TypeId> = sig
+                    .throws
+                    .iter()
+                    .copied()
+                    .filter(|&t| {
+                        let names = self.type_display_names(&[t]);
+                        !names.iter().any(|n| {
+                            summary
+                                .throws
+                                .iter()
+                                .any(|gt| gt.err_shape.display_name() == n.as_str())
+                        })
+                    })
+                    .collect();
+                if !unmodeled.is_empty() {
+                    self.record_declared_sync_throws(expr_id, &unmodeled);
+                }
+            } else {
+                self.record_declared_sync_throws(expr_id, &sig.throws);
+            }
+        }
+        if let Some(ret) = summary_ret {
             return ret;
         }
         self.instantiate_sig_ret(sig, &arg_tys)

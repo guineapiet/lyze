@@ -47,12 +47,18 @@ impl<'a> InferCtx<'a> {
             return false;
         };
         if env.heap.is_frozen(alloc) {
-            self.emit(
-                TypeDiagCode::AlwaysThrows,
-                expr_id,
-                format!("Cannot {action} on frozen object (always throws TypeError)"),
-                Some("Remove `Object.freeze(...)` or clone the object before mutating".to_string()),
-            );
+            self.record_thrown_error_names(&["TypeError"]);
+            if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+                self.emit(
+                    TypeDiagCode::AlwaysThrows,
+                    expr_id,
+                    format!("Cannot {action} on frozen object (always throws TypeError)"),
+                    Some(
+                        "Remove `Object.freeze(...)` or clone the object before mutating"
+                            .to_string(),
+                    ),
+                );
+            }
             return true;
         }
         false
@@ -490,14 +496,17 @@ impl<'a> InferCtx<'a> {
         };
         match arr_fact.reduce_no_init_throw() {
             ReduceThrow::Always(err) => {
+                self.record_thrown_error_names(&[&*err]);
                 self.call_throws
                     .insert(expr_id, CallThrowInfo::Always(vec![err.clone()]));
-                self.emit(
-                    TypeDiagCode::AlwaysThrows,
-                    expr_id,
-                    format!("Calling `.reduce()` without an initial value on an empty array always throws {err}"),
-                    Some("Provide an initial value or guard with `arr.length > 0`".to_string()),
-                );
+                if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+                    self.emit(
+                        TypeDiagCode::AlwaysThrows,
+                        expr_id,
+                        format!("Calling `.reduce()` without an initial value on an empty array always throws {err}"),
+                        Some("Provide an initial value or guard with `arr.length > 0`".to_string()),
+                    );
+                }
             }
             ReduceThrow::Never => {
                 self.call_throws.insert(expr_id, CallThrowInfo::Never);
@@ -550,7 +559,12 @@ impl<'a> InferCtx<'a> {
         match &eval_res.throw_state {
             ThrowState::Always(errs) => {
                 let names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
-                if !self.in_expected_throw {
+                self.record_thrown_error_names(&names);
+                let is_unconditional_helper = summary.can_return == crate::summary::GuardId::FALSE;
+                if self.in_try_catch_depth == 0
+                    && !self.in_expected_throw
+                    && !is_unconditional_helper
+                {
                     self.emit(
                         TypeDiagCode::AlwaysThrows,
                         expr_id,

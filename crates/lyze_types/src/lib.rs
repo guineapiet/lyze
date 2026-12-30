@@ -709,7 +709,7 @@ mod tests {
                 .any(|c| matches!(c, CallThrowInfo::Never))
         );
         assert!(
-            res_fail
+            !res_fail
                 .diagnostics
                 .iter()
                 .any(|d| d.code == TypeDiagCode::AlwaysThrows)
