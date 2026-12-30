@@ -101,19 +101,29 @@ impl<'a> SummaryCompiler<'a> {
 
         let mut kept: Vec<SymId> = reachable.into_iter().collect();
         kept.sort_by_key(|s| s.0);
-        if kept.len() > MAX_SYM_NODES {
+        let was_truncated = kept.len() > MAX_SYM_NODES;
+        if was_truncated {
             kept.truncate(MAX_SYM_NODES);
         }
 
         let mut sym_map: HashMap<SymId, SymId> = HashMap::new();
-        let mut new_nodes: Vec<SymNode> = Vec::with_capacity(kept.len());
+        let mut new_nodes: Vec<SymNode> =
+            Vec::with_capacity(kept.len() + usize::from(was_truncated || self.capped));
         for old_id in kept {
             let new_id = SymId(new_nodes.len() as u16);
             sym_map.insert(old_id, new_id);
             new_nodes.push(self.nodes[old_id.0 as usize].clone());
         }
 
-        let remap_sym = |s: SymId| sym_map.get(&s).copied().unwrap_or(SymId(0));
+        let fallback_sym = if was_truncated || self.capped {
+            let id = SymId(new_nodes.len() as u16);
+            new_nodes.push(SymNode::Const(ExportedTy::Unknown));
+            id
+        } else {
+            SymId(0)
+        };
+
+        let remap_sym = |s: SymId| sym_map.get(&s).copied().unwrap_or(fallback_sym);
 
         let (new_bdd, guard_map) = self.bdd.rebuild_canonical(&roots, remap_sym);
         let remap_g = |g: GuardId| guard_map.get(&g).copied().unwrap_or(GuardId::TRUE);
@@ -147,12 +157,15 @@ impl<'a> SummaryCompiler<'a> {
             }
         }
 
-        let returns = self
+        let mut returns: Vec<(GuardId, SymId, _)> = self
             .returns
             .into_iter()
             .map(|(g, s, delta)| (remap_g(g), remap_sym(s), delta))
             .collect();
         let can_return = remap_g(self.can_return);
+        if (was_truncated || self.capped) && self.can_return != GuardId::FALSE {
+            returns.push((GuardId::TRUE, fallback_sym, Vec::new()));
+        }
         let post_guard = remap_g(post_guard);
         let throws: Vec<GuardedThrow> = self
             .throws

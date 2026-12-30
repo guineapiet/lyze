@@ -707,6 +707,13 @@ pub(crate) fn eval_type_expr_full(
 }
 
 pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
+    infer_dts_exports_with_imports(hir, &[])
+}
+
+pub fn infer_dts_exports_with_imports(
+    hir: &HirUnit,
+    imports: &[(Box<str>, ExportedTy)],
+) -> Vec<(Box<str>, ExportedTy)> {
     let mut store = TypeStore::new();
     let builtins = populate_builtins(&mut store, EnvKind::Universal);
     let typedefs: FxHashMap<Box<str>, TypeExpr> = hir
@@ -714,6 +721,11 @@ pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
         .iter()
         .map(|td| (td.name.clone(), td.ty.clone()))
         .collect();
+    let local_types: FxHashMap<Box<str>, TypeId> = imports
+        .iter()
+        .map(|(name, exp)| (name.clone(), import_ty(&mut store, exp)))
+        .collect();
+    let local_ref = (!local_types.is_empty()).then_some(&local_types);
     let mut unsupported_count = 0u32;
 
     hir.dts_exports
@@ -724,7 +736,7 @@ pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
                 &exp.ty,
                 &typedefs,
                 &builtins,
-                None,
+                local_ref,
                 0,
                 &mut unsupported_count,
             );

@@ -12,6 +12,8 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
     let unknown = TypeStore::UNKNOWN;
     let any = TypeStore::ANY;
     let uint8_ty = ensure_stdlib_nominal(store, "Uint8Array");
+    let url_ty = ensure_stdlib_nominal(store, "URL");
+    let path_like = store.union([str_, uint8_ty, url_ty]);
     let buf_ty = build_buffer_instance_ty(store, uint8_ty, num, str_, bool_);
     let p_str = store.promise(str_);
     let p_buf = store.promise(buf_ty);
@@ -32,23 +34,23 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
     let true_lit = store.bool_lit(true);
     let with_types_opts = store.object(vec![prop("withFileTypes", true_lit)]);
     let read_file_str = FnSig::simple(
-        vec![param("path", unknown), param("encoding", enc_or_opts)],
+        vec![param("path", path_like), param("encoding", enc_or_opts)],
         None,
         p_str,
     );
     let read_file_buf = FnSig::simple(
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         None,
         p_buf,
     );
     let read_file = store.overloaded(vec![read_file_str, read_file_buf]);
     let readdir_dirent = FnSig::simple(
-        vec![param("path", unknown), param("options", with_types_opts)],
+        vec![param("path", path_like), param("options", with_types_opts)],
         None,
         p_dirent_arr,
     );
     let readdir_str = FnSig::simple(
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         None,
         p_str_arr,
     );
@@ -56,7 +58,7 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
     let write_file = fn_ty(
         store,
         vec![
-            param("path", unknown),
+            param("path", path_like),
             param("data", unknown),
             opt_param("options", unknown),
         ],
@@ -66,12 +68,12 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
     let p_str_or_undef = store.promise(str_or_undef);
     let mkdir = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         p_str_or_undef,
     );
     let rm_fn = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         p_void,
     );
     let stat_ty = store.object(vec![
@@ -84,17 +86,17 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
     let p_stat = store.promise(stat_ty);
     let stat_fn = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         p_stat,
     );
     let copy_or_rename = fn_ty(
         store,
-        vec![param("src", unknown), param("dest", unknown)],
+        vec![param("src", path_like), param("dest", path_like)],
         p_void,
     );
     let realpath = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         p_str,
     );
     let default_obj = store.object(vec![
@@ -150,17 +152,19 @@ pub(super) fn build_fs_entries(store: &mut TypeStore) -> Vec<(Box<str>, TypeId)>
         .find(|(k, _)| &**k == "default")
         .map_or(any, |(_, v)| *v);
     let uint8_ty = ensure_stdlib_nominal(store, "Uint8Array");
+    let url_ty = ensure_stdlib_nominal(store, "URL");
+    let path_like = store.union([str_, uint8_ty, url_ty]);
     let buf_ty = build_buffer_instance_ty(store, uint8_ty, num, str_, bool_);
     let enc_opts = store.object(vec![prop("encoding", str_)]);
     let enc_or_opts = store.union([str_, enc_opts]);
     let read_sync = store.overloaded(vec![
         FnSig::simple(
-            vec![param("path", unknown), param("encoding", enc_or_opts)],
+            vec![param("path", path_like), param("encoding", enc_or_opts)],
             None,
             str_,
         ),
         FnSig::simple(
-            vec![param("path", unknown), opt_param("options", unknown)],
+            vec![param("path", path_like), opt_param("options", unknown)],
             None,
             buf_ty,
         ),
@@ -168,27 +172,27 @@ pub(super) fn build_fs_entries(store: &mut TypeStore) -> Vec<(Box<str>, TypeId)>
     let write_sync = fn_ty(
         store,
         vec![
-            param("path", unknown),
+            param("path", path_like),
             param("data", unknown),
             opt_param("options", unknown),
         ],
         void,
     );
-    let exists_sync = fn_ty(store, vec![param("path", unknown)], bool_);
+    let exists_sync = fn_ty(store, vec![param("path", path_like)], bool_);
     let readdir_sync = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         str_arr,
     );
     let str_or_undef = store.union([str_, TypeStore::UNDEFINED]);
     let mkdir_sync = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         str_or_undef,
     );
     let rm_sync = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         void,
     );
     let stat_ty = store.object(vec![
@@ -200,12 +204,12 @@ pub(super) fn build_fs_entries(store: &mut TypeStore) -> Vec<(Box<str>, TypeId)>
     ]);
     let stat_sync = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         stat_ty,
     );
     let stream_fn = fn_ty(
         store,
-        vec![param("path", unknown), opt_param("options", unknown)],
+        vec![param("path", path_like), opt_param("options", unknown)],
         any,
     );
     let default_obj = store.object(vec![

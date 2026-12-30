@@ -25,6 +25,11 @@ pub struct CompiledSummary {
     pub declared_throws: Vec<Box<str>>,
 }
 
+pub(super) enum BreakFrame {
+    Switch(GuardId),
+    Loop,
+}
+
 pub(super) struct SummaryCompiler<'a> {
     hir: &'a lyze_hir::HirUnit,
     store: &'a TypeStore,
@@ -48,6 +53,8 @@ pub(super) struct SummaryCompiler<'a> {
     throw_frames: Vec<Vec<GuardedThrow>>,
     is_async: bool,
     capped: bool,
+    capped_sym: Option<SymId>,
+    pub(super) break_frames: Vec<BreakFrame>,
     pub(super) in_typeof_branch: bool,
 }
 
@@ -97,6 +104,8 @@ impl<'a> SummaryCompiler<'a> {
             throw_frames: Vec::new(),
             is_async: func.is_async,
             capped: false,
+            capped_sym: None,
+            break_frames: Vec::new(),
             in_typeof_branch: false,
         }
     }
@@ -116,9 +125,32 @@ impl<'a> SummaryCompiler<'a> {
     }
 
     fn intern_const(&mut self, ty: ExportedTy) -> SymId {
+        let is_opaque = matches!(
+            ty,
+            ExportedTy::Unknown | ExportedTy::Any | ExportedTy::Dynamic(_)
+        );
+        if is_opaque {
+            if self.nodes.len() >= MAX_SYM_NODES * 4 {
+                self.capped = true;
+                if let Some(id) = self.capped_sym {
+                    return id;
+                }
+                let id = SymId(self.nodes.len() as u16);
+                self.nodes.push(SymNode::Const(ExportedTy::Unknown));
+                self.capped_sym = Some(id);
+                return id;
+            }
+            let id = SymId(self.nodes.len() as u16);
+            self.nodes.push(SymNode::Const(ty));
+            return id;
+        }
         let node = SymNode::Const(ty);
         if let Some(&id) = self.node_map.get(&node) {
             return id;
+        }
+        if self.nodes.len() >= MAX_SYM_NODES * 4 {
+            self.capped = true;
+            return self.intern_const(ExportedTy::Unknown);
         }
         let id = SymId(self.nodes.len() as u16);
         self.nodes.push(node.clone());

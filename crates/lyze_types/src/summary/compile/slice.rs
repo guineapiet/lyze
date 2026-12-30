@@ -11,6 +11,7 @@ use super::super::ir::{
     BddArena, ErrShape, EscapeKind, GuardAtom, GuardId, GuardedThrow, SymBinOp, SymId, SymNode,
     SymUnaryOp, ThrowKind,
 };
+use super::BreakFrame;
 use super::SummaryCompiler;
 use super::finish::union_exported_ty;
 
@@ -305,12 +306,16 @@ impl<'a> SummaryCompiler<'a> {
                 if let Some(u) = update {
                     self.havoc_written_in_expr(u);
                 }
+                self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
+                self.break_frames.pop();
                 path_guard
             }
             Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
                 self.havoc_written_in_expr(right);
+                self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
+                self.break_frames.pop();
                 path_guard
             }
             Stmt::Labeled { body, .. } => {
@@ -319,23 +324,91 @@ impl<'a> SummaryCompiler<'a> {
             }
             Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
                 self.havoc_written_in_expr(test);
+                self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
+                self.break_frames.pop();
                 path_guard
+            }
+            Stmt::Break(None) => {
+                if let Some(BreakFrame::Switch(exit)) = self.break_frames.last_mut() {
+                    *exit = self.bdd.or(*exit, path_guard);
+                    GuardId::FALSE
+                } else {
+                    path_guard
+                }
             }
             Stmt::Switch {
                 discriminant,
                 cases,
             } => {
-                self.havoc_written_in_expr(discriminant);
-                for case in cases {
+                let disc_sym = self.compile_expr(discriminant, path_guard);
+                let mut remaining_guard = path_guard;
+                let mut fallthrough_guard = GuardId::FALSE;
+                let mut has_default = false;
+                self.break_frames.push(BreakFrame::Switch(GuardId::FALSE));
+
+                let mut default_idx = None;
+                let mut case_match_guards: Vec<GuardId> = Vec::with_capacity(cases.len());
+                for (i, case) in cases.iter().enumerate() {
                     if let Some(t) = case.test {
-                        self.havoc_written_in_expr(t);
-                    }
-                    for s in case.stmts {
-                        self.havoc_written_in_stmt(s);
+                        let test_sym = self.compile_expr(t, path_guard);
+                        let eq_atom = self.bdd.atom(GuardAtom::RelCmp {
+                            mask: CmpMask::eq(),
+                            lhs: disc_sym,
+                            rhs: test_sym,
+                        });
+                        let match_g = self.bdd.and(remaining_guard, eq_atom);
+                        let not_eq = self.bdd.not(eq_atom);
+                        remaining_guard = self.bdd.and(remaining_guard, not_eq);
+                        case_match_guards.push(match_g);
+                    } else {
+                        has_default = true;
+                        default_idx = Some(i);
+                        case_match_guards.push(GuardId::FALSE);
                     }
                 }
-                path_guard
+                if let Some(di) = default_idx {
+                    case_match_guards[di] = remaining_guard;
+                }
+
+                let saved_locals = self.local_syms.clone();
+                let saved_field_syms = self.this_field_syms.clone();
+                let saved_field_deltas = self.this_field_deltas.clone();
+                let saved_branch_deltas = self.branch_field_deltas.clone();
+
+                let mut exit_guard = GuardId::FALSE;
+                for (i, case) in cases.iter().enumerate() {
+                    let entry_g = self.bdd.or(case_match_guards[i], fallthrough_guard);
+                    if self.bdd.is_false(entry_g) {
+                        fallthrough_guard = GuardId::FALSE;
+                        continue;
+                    }
+                    let case_out = self.compile_stmt_list(&case.stmts, entry_g);
+                    fallthrough_guard = case_out;
+                    let case_locals = self.local_syms.clone();
+                    for (b, s) in &saved_locals {
+                        if let Some(&cs) = case_locals.get(b)
+                            && cs != *s
+                        {
+                            self.local_syms.insert(*b, s.to_owned());
+                        }
+                    }
+                    self.this_field_syms = saved_field_syms.clone();
+                    self.this_field_deltas = saved_field_deltas.clone();
+                    self.branch_field_deltas = saved_branch_deltas.clone();
+                }
+                if let Some(BreakFrame::Switch(brk)) = self.break_frames.pop() {
+                    exit_guard = self.bdd.or(exit_guard, brk);
+                }
+                exit_guard = self.bdd.or(exit_guard, fallthrough_guard);
+                if !has_default {
+                    exit_guard = self.bdd.or(exit_guard, remaining_guard);
+                }
+                self.local_syms = saved_locals;
+                self.this_field_syms = saved_field_syms;
+                self.this_field_deltas = saved_field_deltas;
+                self.branch_field_deltas = saved_branch_deltas;
+                exit_guard
             }
             _ => path_guard,
         }

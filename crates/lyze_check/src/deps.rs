@@ -122,7 +122,7 @@ pub fn hydrate_reachable_dependencies(db: &mut RootDatabase, seeds: &[SourceFile
                     }
                 }
             }
-        } else if file.kind(db).is_js_like() {
+        } else if matches!(file.kind(db), FileKind::Js | FileKind::Jsx | FileKind::Dts) {
             let hir = unit_hir(db, JsUnit::Standalone(file));
             let (esm, cjs) = collect_unit_specifiers(&hir);
             for spec in esm {
@@ -170,7 +170,7 @@ pub fn hydrate_reachable_dependencies(db: &mut RootDatabase, seeds: &[SourceFile
             let Some(kind) = FileKind::from_path(&path) else {
                 continue;
             };
-            if !kind.is_js_like() {
+            if !matches!(kind, FileKind::Js | FileKind::Jsx | FileKind::Dts) {
                 continue;
             }
             let Ok(meta) = std::fs::metadata(&path) else {

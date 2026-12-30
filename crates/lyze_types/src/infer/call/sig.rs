@@ -383,4 +383,50 @@ impl<'a> InferCtx<'a> {
         }
         self.throw_messages.get(err).map(|s| s.as_ref())
     }
+
+    pub(super) fn check_overload_fallback(
+        &mut self,
+        sigs: &[FnSig],
+        arg_ids: &[ExprId],
+        arg_tys: &[TypeId],
+    ) {
+        for (idx, &arg_ty) in arg_tys.iter().enumerate() {
+            if matches!(self.store.get(arg_ty), Ty::Any | Ty::Dynamic(_) | Ty::Error) {
+                continue;
+            }
+            let mut param_tys: Vec<TypeId> = Vec::new();
+            let mut open_at_idx = false;
+            for sig in sigs {
+                if let Some(p) = sig.params.get(idx) {
+                    if matches!(
+                        self.store.get(p.ty),
+                        Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown
+                    ) {
+                        open_at_idx = true;
+                        break;
+                    }
+                    param_tys.push(p.ty);
+                } else if sig.rest_param.is_some() {
+                    open_at_idx = true;
+                    break;
+                }
+            }
+            if !open_at_idx && !param_tys.is_empty() {
+                let expected = self.store.union(param_tys);
+                if !self.store.is_assignable(arg_ty, expected) {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        arg_ids[idx],
+                        format!(
+                            "Argument of type `{}` is not assignable to parameter of type `{}`",
+                            self.store.display(arg_ty),
+                            self.store.display(expected)
+                        ),
+                        None,
+                    );
+                    break;
+                }
+            }
+        }
+    }
 }

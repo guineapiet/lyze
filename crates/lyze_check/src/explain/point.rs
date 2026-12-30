@@ -17,6 +17,7 @@ use super::{
 enum LineSnapTarget<'a> {
     Expr(&'a InferredUnit, ExprId, TextSpan),
     Binding(&'a InferredUnit, BindingId, TextSpan),
+    ClassMember(TextSpan),
 }
 
 pub(super) fn find_point_explain(
@@ -71,7 +72,7 @@ pub(super) fn find_point_explain(
             && let Some(snapped) =
                 find_nearest_on_line(units, target_offset, target_line, text, idx)
         {
-            return Some(build_snapped_point(snapped, text, idx, all_diags));
+            return Some(build_snapped_point(snapped, units, text, idx, all_diags));
         }
         return Some(build_expr_point(unit, expr_id, span, text, idx, all_diags));
     }
@@ -88,7 +89,7 @@ pub(super) fn find_point_explain(
     }
 
     find_nearest_on_line(units, target_offset, target_line, text, idx)
-        .map(|snapped| build_snapped_point(snapped, text, idx, all_diags))
+        .map(|snapped| build_snapped_point(snapped, units, text, idx, all_diags))
 }
 
 fn find_class_member_point(
@@ -227,6 +228,7 @@ fn lookup_class_member_ty(
 
 fn build_snapped_point(
     target: LineSnapTarget<'_>,
+    units: &[InferredUnit],
     text: &str,
     idx: &lyze_db::SourceLineIndex,
     all_diags: &[crate::Diagnostic],
@@ -237,6 +239,28 @@ fn build_snapped_point(
         }
         LineSnapTarget::Binding(unit, binding_id, span) => {
             build_binding_point(unit, binding_id, span, text, idx, all_diags)
+        }
+        LineSnapTarget::ClassMember(span) => {
+            find_class_member_point(units, span.start, text, idx, all_diags).unwrap_or_else(|| {
+                let (sl, sc, el, ec) = span_line_cols(idx, span, text);
+                let store = TypeStore::new();
+                PointExplain {
+                    snippet: slice_snippet(text, span),
+                    hir_kind: "ClassMember".to_string(),
+                    span_line: sl,
+                    span_col: sc,
+                    span_end_line: el,
+                    span_end_col: ec,
+                    flow_type: store.display(TypeStore::UNKNOWN),
+                    init_type: None,
+                    lifecycle_type: None,
+                    binding_kind: None,
+                    type_anatomy: build_type_anatomy(&store, TypeStore::UNKNOWN),
+                    summary_detail: None,
+                    flow_timeline: Vec::new(),
+                    diagnostics: matching_diags(all_diags, span, text, idx),
+                }
+            })
         }
     }
 }
@@ -256,47 +280,65 @@ fn find_nearest_on_line<'a>(
     text: &str,
     idx: &lyze_db::SourceLineIndex,
 ) -> Option<LineSnapTarget<'a>> {
-    let mut best: Option<((u8, u32, u32), LineSnapTarget<'a>)> = None;
+    let find_in_range = |line_start: u32, line_end: u32| -> Option<LineSnapTarget<'a>> {
+        let mut best: Option<((u32, u8, u32, u32), LineSnapTarget<'a>)> = None;
 
-    let mut consider = |key: (u8, u32, u32), cand: LineSnapTarget<'a>| {
-        if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
-            best = Some((key, cand));
+        let mut consider = |key: (u32, u8, u32, u32), cand: LineSnapTarget<'a>| {
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, cand));
+            }
+        };
+
+        for unit in units {
+            for (i, raw_span) in unit.source_map.binding_spans.iter().enumerate() {
+                let span = raw_span.offset_by(unit.base_offset);
+                let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+                if s.line < line_start || s.line > line_end {
+                    continue;
+                }
+                let line_dist = s.line.abs_diff(target_line);
+                let dist = span_distance(target_offset, span);
+                let len = span.end.saturating_sub(span.start);
+                consider(
+                    (line_dist, 0, dist, len),
+                    LineSnapTarget::Binding(unit, BindingId(i as u32), span),
+                );
+            }
+            for raw_span in &unit.source_map.class_member_spans {
+                let span = raw_span.offset_by(unit.base_offset);
+                let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+                if s.line < line_start || s.line > line_end {
+                    continue;
+                }
+                let line_dist = s.line.abs_diff(target_line);
+                let dist = span_distance(target_offset, span);
+                let len = span.end.saturating_sub(span.start);
+                consider((line_dist, 1, dist, len), LineSnapTarget::ClassMember(span));
+            }
+            for (i, raw_span) in unit.source_map.expr_spans.iter().enumerate() {
+                if matches!(unit.hir.exprs[i], Expr::Function(_) | Expr::Class(_)) {
+                    continue;
+                }
+                let span = raw_span.offset_by(unit.base_offset);
+                let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+                if s.line < line_start || s.line > line_end {
+                    continue;
+                }
+                let line_dist = s.line.abs_diff(target_line);
+                let dist = span_distance(target_offset, span);
+                let len = span.end.saturating_sub(span.start);
+                consider(
+                    (line_dist, 2, dist, len),
+                    LineSnapTarget::Expr(unit, ExprId(i as u32), span),
+                );
+            }
         }
+
+        best.map(|(_, target)| target)
     };
 
-    for unit in units {
-        for (i, raw_span) in unit.source_map.binding_spans.iter().enumerate() {
-            let span = raw_span.offset_by(unit.base_offset);
-            let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
-            if s.line != target_line {
-                continue;
-            }
-            let dist = span_distance(target_offset, span);
-            let len = span.end.saturating_sub(span.start);
-            consider(
-                (0, dist, len),
-                LineSnapTarget::Binding(unit, BindingId(i as u32), span),
-            );
-        }
-        for (i, raw_span) in unit.source_map.expr_spans.iter().enumerate() {
-            if matches!(unit.hir.exprs[i], Expr::Function(_) | Expr::Class(_)) {
-                continue;
-            }
-            let span = raw_span.offset_by(unit.base_offset);
-            let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
-            if s.line != target_line {
-                continue;
-            }
-            let dist = span_distance(target_offset, span);
-            let len = span.end.saturating_sub(span.start);
-            consider(
-                (1, dist, len),
-                LineSnapTarget::Expr(unit, ExprId(i as u32), span),
-            );
-        }
-    }
-
-    best.map(|(_, target)| target)
+    find_in_range(target_line, target_line)
+        .or_else(|| find_in_range(target_line.saturating_sub(1), target_line.saturating_add(1)))
 }
 
 fn build_expr_point(

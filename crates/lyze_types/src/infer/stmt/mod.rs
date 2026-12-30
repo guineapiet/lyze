@@ -449,6 +449,7 @@ impl<'a> InferCtx<'a> {
             Stmt::FunctionDecl(func) => {
                 let jsdoc = func.name.and_then(|b| self.jsdoc_map.get(&b).copied());
                 let harvested = self.harvest_fn_this_props(&func);
+                let mut pushed_ctor = false;
                 if let Some(b) = func.name
                     && !harvested.is_empty()
                 {
@@ -466,8 +467,15 @@ impl<'a> InferCtx<'a> {
                     }
                     self.store.set_nominal_instance_ty(nom, inst_ty);
                     self.fn_ctor_bindings.insert(b);
+                    self.this_stack.push(inst_ty);
+                    self.current_class_nominal.push(nom);
+                    pushed_ctor = true;
                 }
                 let ty = self.infer_function(&func, env, None, jsdoc);
+                if pushed_ctor {
+                    self.current_class_nominal.pop();
+                    self.this_stack.pop();
+                }
                 if let Some(b) = func.name {
                     let final_ty = match (
                         self.store.get(env.get_binding(b)).clone(),

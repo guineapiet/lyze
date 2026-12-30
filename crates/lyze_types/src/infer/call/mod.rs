@@ -390,6 +390,10 @@ impl<'a> InferCtx<'a> {
                             return self.instantiate_sig_ret(sig, &arg_tys);
                         }
                     }
+                    let has_spread = args.iter().any(|a| a.is_spread());
+                    if !has_spread {
+                        self.check_overload_fallback(&c.call_sigs, &arg_ids, &arg_tys);
+                    }
                     if let Some(last) = c.call_sigs.last() {
                         self.instantiate_sig_ret(last, &arg_tys)
                     } else {

@@ -449,17 +449,43 @@ fn resolve_options(mode: ResolveMode) -> ResolveOptions {
         ],
     };
 
+    let (main_fields, extensions) = match mode {
+        ResolveMode::Types => (
+            vec![
+                "types".into(),
+                "typings".into(),
+                "module".into(),
+                "main".into(),
+            ],
+            vec![
+                ".d.ts".into(),
+                ".d.mts".into(),
+                ".d.cts".into(),
+                ".js".into(),
+                ".mjs".into(),
+                ".cjs".into(),
+                ".jsx".into(),
+                ".json".into(),
+            ],
+        ),
+        ResolveMode::Esm | ResolveMode::Cjs => (
+            vec!["module".into(), "main".into()],
+            vec![
+                ".js".into(),
+                ".mjs".into(),
+                ".cjs".into(),
+                ".jsx".into(),
+                ".d.ts".into(),
+                ".json".into(),
+            ],
+        ),
+    };
+
     ResolveOptions {
         tsconfig: Some(TsconfigDiscovery::Auto),
         condition_names,
-        extensions: vec![
-            ".js".into(),
-            ".mjs".into(),
-            ".cjs".into(),
-            ".jsx".into(),
-            ".d.ts".into(),
-            ".json".into(),
-        ],
+        main_fields,
+        extensions,
         ..ResolveOptions::default()
     }
 }

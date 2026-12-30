@@ -338,11 +338,48 @@ fn fix_wrap_try_catch(text: &str, span: TextSpan) -> Option<TextEdit> {
     }
     let indent_len = line.len() - line.trim_start().len();
     let indent = &line[..indent_len];
-    let new_text = format!("{indent}try {{\n{indent}  {trimmed}\n{indent}}} catch (_err) {{}}");
+    let new_text = if let Some((ident, rhs)) = split_simple_decl_init(trimmed) {
+        format!(
+            "{indent}let {ident};\n{indent}try {{\n{indent}  {ident} = {rhs}\n{indent}}} catch (_err) {{}}"
+        )
+    } else {
+        format!("{indent}try {{\n{indent}  {trimmed}\n{indent}}} catch (_err) {{}}")
+    };
     Some(TextEdit {
         span: TextSpan::new(line_start as u32, line_end as u32),
         new_text,
     })
+}
+
+fn split_simple_decl_init(trimmed: &str) -> Option<(&str, &str)> {
+    let rest = trimmed
+        .strip_prefix("const ")
+        .or_else(|| trimmed.strip_prefix("let "))?;
+    let rest = rest.trim_start();
+    let mut chars = rest.char_indices();
+    let (_, first) = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return None;
+    }
+    let mut ident_end = first.len_utf8();
+    for (idx, ch) in chars {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            ident_end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let ident = &rest[..ident_end];
+    let after_ident = rest[ident_end..].trim_start();
+    let after_eq = after_ident.strip_prefix('=')?;
+    if after_eq.starts_with('=') || after_eq.starts_with('>') {
+        return None;
+    }
+    let rhs = after_eq.trim_start();
+    if rhs.is_empty() {
+        return None;
+    }
+    Some((ident, rhs))
 }
 
 fn extract_did_you_mean(help: Option<&str>) -> Option<String> {

@@ -6,7 +6,7 @@ use lyze_hir::{BindingKind, HirSourceMap, Stmt, TextSpan, unit_hir};
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{
     DynamicReason, EnvKind, ExportedNamespace, ExportedNominalDef, ExportedTy, InferOptions,
-    infer_dts_exports, infer_unit,
+    infer_dts_exports_with_imports, infer_unit,
 };
 
 use crate::{path_file_hash, standalone_env_kind};
@@ -216,8 +216,35 @@ pub fn module_summary<'db>(
     let hir = unit_hir(db, unit);
     if file.kind(db) == FileKind::Dts {
         let html_host = html_host_of(db, host_ctx);
+        let mut dts_imports: Vec<(Box<str>, ExportedTy)> = Vec::new();
+        for &stmt_id in &hir.root_stmts {
+            if let Stmt::ImportDecl {
+                source, specifiers, ..
+            } = &hir.stmts[stmt_id.0 as usize]
+                && let ResolutionResult::LocalFile(path) =
+                    resolve_module_target(db, file, source, html_host)
+                && let Some(target) = target_file_preferring_dts(db, &path)
+                && target != file
+            {
+                let target_summary = module_summary(db, target, host_ctx);
+                for spec in specifiers {
+                    let local_name = hir.bindings[spec.local.0 as usize].name.clone();
+                    let ty = if spec.imported.as_ref() == "*" {
+                        Some(build_namespace_export(&target_summary.exports))
+                    } else {
+                        lookup_export(&target_summary.exports, &spec.imported)
+                            .map(|ty| (**ty).clone())
+                    };
+                    if let Some(ty) = ty {
+                        dts_imports.push((local_name, ty));
+                    }
+                }
+            }
+        }
         let mut export_map: BTreeMap<Box<str>, ExportedTy> =
-            infer_dts_exports(&hir).into_iter().collect();
+            infer_dts_exports_with_imports(&hir, &dts_imports)
+                .into_iter()
+                .collect();
         for &stmt_id in &hir.root_stmts {
             match &hir.stmts[stmt_id.0 as usize] {
                 Stmt::ExportNamed {
