@@ -1,6 +1,5 @@
-use std::collections::{HashMap, HashSet};
-
 use lyze_hir::{BindingId, ExprId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::heap::HeapOverlay;
 use crate::ty::{TypeId, TypeStore};
@@ -120,11 +119,11 @@ pub(super) struct FlowEnv {
     pub(super) bindings: Vec<TypeId>,
     pub(super) bind_rev: Vec<u32>,
     pub(super) this_rev: u32,
-    pub(super) path_narrowings: HashMap<AccessPath, TypeId>,
-    pub(super) path_aliases: HashMap<BindingId, PathAlias>,
+    pub(super) path_narrowings: FxHashMap<AccessPath, TypeId>,
+    pub(super) path_aliases: FxHashMap<BindingId, PathAlias>,
     pub(super) flag_implications: Vec<FlagImplication>,
-    pub(super) predicate_aliases: HashMap<BindingId, StoredPredicate>,
-    pub(super) regex_last_index_set: HashSet<BindingId>,
+    pub(super) predicate_aliases: FxHashMap<BindingId, StoredPredicate>,
+    pub(super) regex_last_index_set: FxHashSet<BindingId>,
     pub(super) heap: HeapOverlay,
     pub(super) terminated: bool,
     pub(super) super_initialized: Option<bool>,
@@ -136,11 +135,11 @@ impl FlowEnv {
             bindings: vec![init; binding_count],
             bind_rev: vec![0; binding_count],
             this_rev: 0,
-            path_narrowings: HashMap::new(),
-            path_aliases: HashMap::new(),
+            path_narrowings: FxHashMap::default(),
+            path_aliases: FxHashMap::default(),
             flag_implications: Vec::new(),
-            predicate_aliases: HashMap::new(),
-            regex_last_index_set: HashSet::new(),
+            predicate_aliases: FxHashMap::default(),
+            regex_last_index_set: FxHashSet::default(),
             heap: HeapOverlay::new(binding_count),
             terminated: false,
             super_initialized: None,
@@ -358,40 +357,52 @@ impl FlowEnv {
             let rb = other.bind_rev.get(i).copied().unwrap_or(0);
             bind_rev.push(ra.max(rb));
         }
-        let mut path_narrowings = HashMap::new();
-        for (k, &va) in &self.path_narrowings {
-            if let Some(&vb) = other.path_narrowings.get(k) {
-                let joined = if va == vb { va } else { store.union([va, vb]) };
-                path_narrowings.insert(k.clone(), joined);
+        let mut path_narrowings = FxHashMap::default();
+        if !self.path_narrowings.is_empty() && !other.path_narrowings.is_empty() {
+            for (k, &va) in &self.path_narrowings {
+                if let Some(&vb) = other.path_narrowings.get(k) {
+                    let joined = if va == vb { va } else { store.union([va, vb]) };
+                    path_narrowings.insert(k.clone(), joined);
+                }
             }
         }
-        let mut path_aliases = HashMap::new();
-        for (k, pa) in &self.path_aliases {
-            if let Some(pb) = other.path_aliases.get(k)
-                && pa == pb
-            {
-                path_aliases.insert(*k, pa.clone());
+        let mut path_aliases = FxHashMap::default();
+        if !self.path_aliases.is_empty() && !other.path_aliases.is_empty() {
+            for (k, pa) in &self.path_aliases {
+                if let Some(pb) = other.path_aliases.get(k)
+                    && pa == pb
+                {
+                    path_aliases.insert(*k, pa.clone());
+                }
             }
         }
         let mut flag_implications = Vec::new();
-        for imp in &self.flag_implications {
-            if other.flag_implications.contains(imp) {
-                flag_implications.push(imp.clone());
+        if !self.flag_implications.is_empty() && !other.flag_implications.is_empty() {
+            for imp in &self.flag_implications {
+                if other.flag_implications.contains(imp) {
+                    flag_implications.push(imp.clone());
+                }
             }
         }
-        let mut predicate_aliases = HashMap::new();
-        for (k, pa) in &self.predicate_aliases {
-            if let Some(pb) = other.predicate_aliases.get(k)
-                && pa == pb
-            {
-                predicate_aliases.insert(*k, pa.clone());
+        let mut predicate_aliases = FxHashMap::default();
+        if !self.predicate_aliases.is_empty() && !other.predicate_aliases.is_empty() {
+            for (k, pa) in &self.predicate_aliases {
+                if let Some(pb) = other.predicate_aliases.get(k)
+                    && pa == pb
+                {
+                    predicate_aliases.insert(*k, pa.clone());
+                }
             }
         }
-        let regex_last_index_set: HashSet<BindingId> = self
-            .regex_last_index_set
-            .intersection(&other.regex_last_index_set)
-            .copied()
-            .collect();
+        let regex_last_index_set: FxHashSet<BindingId> =
+            if self.regex_last_index_set.is_empty() || other.regex_last_index_set.is_empty() {
+                FxHashSet::default()
+            } else {
+                self.regex_last_index_set
+                    .intersection(&other.regex_last_index_set)
+                    .copied()
+                    .collect()
+            };
         let heap = self.heap.join(&other.heap, store);
         let super_initialized = match (self.super_initialized, other.super_initialized) {
             (Some(a), Some(b)) => Some(a && b),
@@ -471,44 +482,57 @@ impl<'a> InferCtx<'a> {
             let rb = back.bind_rev.get(i).copied().unwrap_or(0);
             bind_rev.push(ra.max(rb));
         }
-        let mut path_narrowings = HashMap::new();
-        for (k, &va) in &entry.path_narrowings {
-            if let Some(&vb) = back.path_narrowings.get(k) {
-                let joined = if va == vb {
-                    va
-                } else {
-                    self.store.union([va, vb])
-                };
-                path_narrowings.insert(k.clone(), joined);
+        let mut path_narrowings = FxHashMap::default();
+        if !entry.path_narrowings.is_empty() && !back.path_narrowings.is_empty() {
+            for (k, &va) in &entry.path_narrowings {
+                if let Some(&vb) = back.path_narrowings.get(k) {
+                    let joined = if va == vb {
+                        va
+                    } else {
+                        self.store.union([va, vb])
+                    };
+                    path_narrowings.insert(k.clone(), joined);
+                }
             }
         }
-        let mut path_aliases = HashMap::new();
-        for (k, pa) in &entry.path_aliases {
-            if let Some(pb) = back.path_aliases.get(k)
-                && pa == pb
-            {
-                path_aliases.insert(*k, pa.clone());
+        let mut path_aliases = FxHashMap::default();
+        if !entry.path_aliases.is_empty() && !back.path_aliases.is_empty() {
+            for (k, pa) in &entry.path_aliases {
+                if let Some(pb) = back.path_aliases.get(k)
+                    && pa == pb
+                {
+                    path_aliases.insert(*k, pa.clone());
+                }
             }
         }
         let mut flag_implications = Vec::new();
-        for imp in &entry.flag_implications {
-            if back.flag_implications.contains(imp) {
-                flag_implications.push(imp.clone());
+        if !entry.flag_implications.is_empty() && !back.flag_implications.is_empty() {
+            for imp in &entry.flag_implications {
+                if back.flag_implications.contains(imp) {
+                    flag_implications.push(imp.clone());
+                }
             }
         }
-        let mut predicate_aliases = HashMap::new();
-        for (k, pa) in &entry.predicate_aliases {
-            if let Some(pb) = back.predicate_aliases.get(k)
-                && pa == pb
-            {
-                predicate_aliases.insert(*k, pa.clone());
+        let mut predicate_aliases = FxHashMap::default();
+        if !entry.predicate_aliases.is_empty() && !back.predicate_aliases.is_empty() {
+            for (k, pa) in &entry.predicate_aliases {
+                if let Some(pb) = back.predicate_aliases.get(k)
+                    && pa == pb
+                {
+                    predicate_aliases.insert(*k, pa.clone());
+                }
             }
         }
-        let regex_last_index_set: HashSet<BindingId> = entry
-            .regex_last_index_set
-            .intersection(&back.regex_last_index_set)
-            .copied()
-            .collect();
+        let regex_last_index_set: FxHashSet<BindingId> =
+            if entry.regex_last_index_set.is_empty() || back.regex_last_index_set.is_empty() {
+                FxHashSet::default()
+            } else {
+                entry
+                    .regex_last_index_set
+                    .intersection(&back.regex_last_index_set)
+                    .copied()
+                    .collect()
+            };
         let heap =
             entry
                 .heap

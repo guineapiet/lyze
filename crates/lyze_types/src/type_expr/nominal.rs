@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use lyze_hir::{TypeExpr, TypeExprFnSig, TypeExprProp};
 
@@ -11,9 +11,9 @@ use super::eval_type_expr_with_mode;
 pub(super) fn resolve_named_type(
     store: &mut TypeStore,
     name: &str,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -57,9 +57,9 @@ pub(super) fn resolve_named_type(
 pub(super) fn eval_prop(
     store: &mut TypeStore,
     prop: &TypeExprProp,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -92,9 +92,9 @@ pub(super) fn eval_prop(
 pub(super) fn eval_fn_sig(
     store: &mut TypeStore,
     sig: &TypeExprFnSig,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,

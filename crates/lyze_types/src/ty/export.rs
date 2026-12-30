@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
@@ -107,7 +107,7 @@ pub enum ExportedTy {
 #[derive(Clone, Debug, Default)]
 pub struct ExportArena {
     pub nominals: Vec<std::sync::Arc<ExportedNominalDef>>,
-    seen: HashMap<NominalKey, usize>,
+    seen: FxHashMap<NominalKey, usize>,
 }
 
 const EXPORT_MAX_DEPTH: usize = 10;

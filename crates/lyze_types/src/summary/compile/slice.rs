@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+
+use rustc_hash::FxHashMap;
 
 use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, Pattern, Stmt, StmtId};
 
@@ -84,7 +86,7 @@ impl<'a> SummaryCompiler<'a> {
                 let else_field_deltas = self.this_field_deltas.clone();
                 let else_branch_deltas = self.branch_field_deltas.clone();
 
-                let mut merged = HashMap::new();
+                let mut merged = FxHashMap::default();
                 for (b, &es) in &else_locals {
                     if let Some(&ts) = then_locals.get(b) {
                         if ts == es || self.bdd.is_false(then_out) {

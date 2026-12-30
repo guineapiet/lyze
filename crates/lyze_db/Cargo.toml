@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 line-index.workspace = true
+rustc-hash.workspace = true
 salsa.workspace = true
 text-size.workspace = true
 

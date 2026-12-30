@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use lyze_hir::{AssignTarget, BindingId, Expr, HirUnit, Pattern, Stmt};
 
@@ -17,8 +19,8 @@ pub(super) fn contains_unsupported_dts(store: &TypeStore, id: TypeId) -> bool {
     }
 }
 
-pub(super) fn collect_reassigned_bindings(hir: &HirUnit) -> HashSet<BindingId> {
-    let mut reassigned = HashSet::new();
+pub(super) fn collect_reassigned_bindings(hir: &HirUnit) -> FxHashSet<BindingId> {
+    let mut reassigned = FxHashSet::default();
     for expr in &hir.exprs {
         match expr {
             Expr::Assign {
@@ -97,8 +99,8 @@ fn collect_pattern_exports(
 pub(super) struct CjsExports {
     pub(super) default_ty: Option<TypeId>,
     pub(super) default_binding: Option<BindingId>,
-    pub(super) named_tys: HashMap<Box<str>, TypeId>,
-    pub(super) named_bindings: HashMap<Box<str>, BindingId>,
+    pub(super) named_tys: FxHashMap<Box<str>, TypeId>,
+    pub(super) named_bindings: FxHashMap<Box<str>, BindingId>,
 }
 
 pub(super) fn collect_unit_exports(
@@ -291,7 +293,7 @@ pub(super) fn collect_unit_exports(
 
 pub(super) fn collect_regex_exports(
     hir: &HirUnit,
-    binding_regex: &HashMap<BindingId, (Box<str>, Box<str>)>,
+    binding_regex: &FxHashMap<BindingId, (Box<str>, Box<str>)>,
 ) -> Vec<(Box<str>, Box<str>, Box<str>)> {
     if binding_regex.is_empty() {
         return Vec::new();

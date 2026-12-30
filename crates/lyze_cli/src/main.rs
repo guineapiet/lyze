@@ -20,6 +20,9 @@ use rayon::prelude::*;
 
 use crate::args::{CheckArgs, Cli, Command, OutputFormat};
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const EXIT_CLEAN: u8 = 0;
 const EXIT_DIAGNOSTICS: u8 = 1;
 const EXIT_FATAL: u8 = 2;

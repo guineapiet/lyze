@@ -1,6 +1,6 @@
 mod importmap;
 
-use std::collections::{HashMap, HashSet};
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
@@ -10,6 +10,7 @@ use lyze_hir::html_structure;
 use oxc_resolver::{
     FileMetadata, FileSystem, ResolveError, ResolveOptions, ResolverGeneric, TsconfigDiscovery,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use url::Url;
 
 pub use crate::importmap::{
@@ -37,16 +38,16 @@ pub enum ResolutionResult {
 
 #[derive(Clone, Debug, Default)]
 pub struct OverlayFs {
-    files: Arc<HashMap<PathBuf, Arc<str>>>,
-    known_files: Arc<HashSet<PathBuf>>,
-    dirs: Arc<HashSet<PathBuf>>,
+    files: Arc<FxHashMap<PathBuf, Arc<str>>>,
+    known_files: Arc<FxHashSet<PathBuf>>,
+    dirs: Arc<FxHashSet<PathBuf>>,
 }
 
 impl OverlayFs {
     pub fn from_db(db: &dyn Db) -> Self {
-        let mut files = HashMap::new();
-        let mut known_files = HashSet::new();
-        let mut dirs = HashSet::new();
+        let mut files = FxHashMap::default();
+        let mut known_files = FxHashSet::default();
+        let mut dirs = FxHashSet::default();
         let mut record_dirs = |norm: &Path| {
             let mut ancestor = norm.parent();
             while let Some(dir) = ancestor {
@@ -388,10 +389,55 @@ pub fn resolve_specifier(
         specifier
     };
 
-    if from_file.path(db).parent().is_none() {
+    let Some(parent) = from_file.path(db).parent() else {
         return ResolutionResult::Unresolved;
+    };
+
+    if (cleaned.starts_with("./") || cleaned.starts_with("../"))
+        && has_known_file_extension(cleaned)
+    {
+        let candidate = normalize_path(&parent.join(cleaned));
+        if db.has_normalized_file(&candidate) {
+            return ResolutionResult::LocalFile(candidate);
+        }
     }
 
+    let resolved = if let Some(version) = db.file_set_version() {
+        let bundle = db
+            .cached_resolver()
+            .filter(|(v, _)| *v == version)
+            .and_then(|(_, any)| any.downcast::<ResolverBundle>().ok())
+            .unwrap_or_else(|| {
+                let built = Arc::new(ResolverBundle::build(OverlayFs::from_db(db)));
+                db.store_cached_resolver(version, Arc::clone(&built) as Arc<dyn Any + Send + Sync>);
+                built
+            });
+        bundle.get(mode).resolve_file(from_file.path(db), cleaned)
+    } else {
+        let resolver =
+            ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), resolve_options(mode));
+        resolver.resolve_file(from_file.path(db), cleaned)
+    };
+    match resolved {
+        Ok(resolution) => ResolutionResult::LocalFile(canonicalize_or_normalize(resolution.path())),
+        Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),
+        Err(_) => match try_self_package_fallback(db, from_file, cleaned, mode) {
+            Some(path) => ResolutionResult::LocalFile(path),
+            None => ResolutionResult::Unresolved,
+        },
+    }
+}
+
+fn has_known_file_extension(specifier: &str) -> bool {
+    specifier.ends_with(".js")
+        || specifier.ends_with(".mjs")
+        || specifier.ends_with(".cjs")
+        || specifier.ends_with(".jsx")
+        || specifier.ends_with(".d.ts")
+        || specifier.ends_with(".json")
+}
+
+fn resolve_options(mode: ResolveMode) -> ResolveOptions {
     let condition_names = match mode {
         ResolveMode::Esm => vec!["node".into(), "import".into()],
         ResolveMode::Cjs => vec!["node".into(), "require".into()],
@@ -403,7 +449,7 @@ pub fn resolve_specifier(
         ],
     };
 
-    let options = ResolveOptions {
+    ResolveOptions {
         tsconfig: Some(TsconfigDiscovery::Auto),
         condition_names,
         extensions: vec![
@@ -415,16 +461,36 @@ pub fn resolve_specifier(
             ".json".into(),
         ],
         ..ResolveOptions::default()
-    };
+    }
+}
 
-    let resolver = ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), options);
-    match resolver.resolve_file(from_file.path(db), cleaned) {
-        Ok(resolution) => ResolutionResult::LocalFile(canonicalize_or_normalize(resolution.path())),
-        Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),
-        Err(_) => match try_self_package_fallback(db, from_file, cleaned, mode) {
-            Some(path) => ResolutionResult::LocalFile(path),
-            None => ResolutionResult::Unresolved,
-        },
+struct ResolverBundle {
+    esm: ResolverGeneric<OverlayFs>,
+    cjs: ResolverGeneric<OverlayFs>,
+    types: ResolverGeneric<OverlayFs>,
+}
+
+impl ResolverBundle {
+    fn build(fs: OverlayFs) -> Self {
+        Self {
+            esm: ResolverGeneric::new_with_file_system(
+                fs.clone(),
+                resolve_options(ResolveMode::Esm),
+            ),
+            cjs: ResolverGeneric::new_with_file_system(
+                fs.clone(),
+                resolve_options(ResolveMode::Cjs),
+            ),
+            types: ResolverGeneric::new_with_file_system(fs, resolve_options(ResolveMode::Types)),
+        }
+    }
+
+    fn get(&self, mode: ResolveMode) -> &ResolverGeneric<OverlayFs> {
+        match mode {
+            ResolveMode::Esm => &self.esm,
+            ResolveMode::Cjs => &self.cjs,
+            ResolveMode::Types => &self.types,
+        }
     }
 }
 

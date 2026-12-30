@@ -1,7 +1,9 @@
-use std::collections::HashMap;
+use std::any::Any;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use rustc_hash::FxHashMap;
 use salsa::{Durability, Setter};
 
 use crate::file::{FileKind, SourceFile};
@@ -55,15 +57,33 @@ pub trait Db: salsa::Database {
     fn all_files(&self) -> Vec<SourceFile> {
         Vec::new()
     }
+
+    fn file_set_version(&self) -> Option<u64> {
+        None
+    }
+
+    fn cached_resolver(&self) -> Option<(u64, Arc<dyn Any + Send + Sync>)> {
+        None
+    }
+
+    fn store_cached_resolver(&self, _version: u64, _cache: Arc<dyn Any + Send + Sync>) {}
+
+    fn has_normalized_file(&self, path: &Path) -> bool {
+        self.file_for_path(path).is_some()
+    }
 }
+
+type ResolverCacheSlot = Option<(u64, Arc<dyn Any + Send + Sync>)>;
 
 #[salsa::db]
 #[derive(Clone, Default)]
 pub struct RootDatabase {
     storage: salsa::Storage<Self>,
-    files: Arc<RwLock<HashMap<PathBuf, SourceFile>>>,
-    virtual_files: Arc<RwLock<HashMap<PathBuf, Arc<str>>>>,
+    files: Arc<RwLock<FxHashMap<PathBuf, SourceFile>>>,
+    virtual_files: Arc<RwLock<FxHashMap<PathBuf, Arc<str>>>>,
     workspace_root: Arc<RwLock<Option<PathBuf>>>,
+    file_set_version: Arc<AtomicU64>,
+    resolver_cache: Arc<RwLock<ResolverCacheSlot>>,
 }
 
 #[salsa::db]
@@ -122,6 +142,34 @@ impl Db for RootDatabase {
             .copied()
             .collect()
     }
+
+    fn file_set_version(&self) -> Option<u64> {
+        Some(self.file_set_version.load(Ordering::Acquire))
+    }
+
+    fn cached_resolver(&self) -> Option<(u64, Arc<dyn Any + Send + Sync>)> {
+        self.resolver_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn store_cached_resolver(&self, version: u64, cache: Arc<dyn Any + Send + Sync>) {
+        let mut slot = self
+            .resolver_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_none_or(|(v, _)| *v <= version) {
+            *slot = Some((version, cache));
+        }
+    }
+
+    fn has_normalized_file(&self, path: &Path) -> bool {
+        self.files
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(path)
+    }
 }
 
 impl RootDatabase {
@@ -143,6 +191,7 @@ impl RootDatabase {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path, text.into());
+        self.file_set_version.fetch_add(1, Ordering::Release);
     }
 
     pub fn set_file(
@@ -173,6 +222,7 @@ impl RootDatabase {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path, file);
+        self.file_set_version.fetch_add(1, Ordering::Release);
 
         file
     }
@@ -202,6 +252,7 @@ impl RootDatabase {
         let Some(file) = removed else {
             return false;
         };
+        self.file_set_version.fetch_add(1, Ordering::Release);
         file.set_text(self)
             .with_durability(Durability::LOW)
             .to(Arc::from(""));

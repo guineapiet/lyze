@@ -1,5 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
@@ -12,13 +14,14 @@ use super::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeStore {
     types: Vec<Ty>,
-    intern_map: HashMap<Ty, TypeId>,
+    pub(super) has_type_param: Vec<bool>,
+    intern_map: FxHashMap<Ty, TypeId>,
     pub(super) nominal_keys: Vec<NominalKey>,
     pub(super) nominal_parents: Vec<Option<NominalId>>,
-    pub(super) nominal_by_key: HashMap<NominalKey, NominalId>,
+    pub(super) nominal_by_key: FxHashMap<NominalKey, NominalId>,
     pub(super) nominal_instance_tys: Vec<Option<TypeId>>,
-    pub(super) pending_nominals: HashMap<NominalId, Arc<ExportedNominalDef>>,
-    pub(super) nominal_param_truthy_non_null_fields: HashMap<NominalId, Vec<(u8, Box<str>)>>,
+    pub(super) pending_nominals: FxHashMap<NominalId, Arc<ExportedNominalDef>>,
+    pub(super) nominal_param_truthy_non_null_fields: FxHashMap<NominalId, Vec<(u8, Box<str>)>>,
 }
 
 impl Default for TypeStore {
@@ -49,13 +52,14 @@ impl TypeStore {
     pub fn new() -> Self {
         let mut store = Self {
             types: Vec::with_capacity(64),
-            intern_map: HashMap::with_capacity(64),
+            has_type_param: Vec::with_capacity(64),
+            intern_map: FxHashMap::with_capacity_and_hasher(64, Default::default()),
             nominal_keys: Vec::new(),
             nominal_parents: Vec::new(),
-            nominal_by_key: HashMap::new(),
+            nominal_by_key: FxHashMap::default(),
             nominal_instance_tys: Vec::new(),
-            pending_nominals: HashMap::new(),
-            nominal_param_truthy_non_null_fields: HashMap::new(),
+            pending_nominals: FxHashMap::default(),
+            nominal_param_truthy_non_null_fields: FxHashMap::default(),
         };
         let pre = [
             Ty::Number,
@@ -87,10 +91,43 @@ impl TypeStore {
         if let Some(&id) = self.intern_map.get(&ty) {
             return id;
         }
+        let has_tp = self.ty_has_type_param(&ty);
         let id = TypeId(self.types.len() as u32);
         self.intern_map.insert(ty.clone(), id);
         self.types.push(ty);
+        self.has_type_param.push(has_tp);
         id
+    }
+
+    fn ty_has_type_param(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::TypeParam(_) => true,
+            Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => self.contains_type_param(*e),
+            Ty::Map(k, v) => self.contains_type_param(*k) || self.contains_type_param(*v),
+            Ty::Tuple(items) | Ty::Union(items) => {
+                items.iter().any(|&i| self.contains_type_param(i))
+            }
+            Ty::Callable(c) => {
+                c.call_sigs.iter().any(|s| self.sig_has_type_param(s))
+                    || c.ctor_sigs.iter().any(|s| self.sig_has_type_param(s))
+                    || c.static_props
+                        .iter()
+                        .any(|p| self.contains_type_param(p.ty))
+                    || c.prototype_ty.is_some_and(|t| self.contains_type_param(t))
+            }
+            Ty::Object(obj) => {
+                obj.properties
+                    .iter()
+                    .any(|p| self.contains_type_param(p.ty))
+                    || obj
+                        .string_index
+                        .is_some_and(|i| self.contains_type_param(i))
+                    || obj
+                        .number_index
+                        .is_some_and(|i| self.contains_type_param(i))
+            }
+            _ => false,
+        }
     }
 
     #[inline]

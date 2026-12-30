@@ -1,65 +1,15 @@
 use super::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 impl TypeStore {
+    #[inline]
     pub fn contains_type_param(&self, id: TypeId) -> bool {
-        self.contains_type_param_inner(id, 0)
+        self.has_type_param[id.0 as usize]
     }
 
-    fn contains_type_param_inner(&self, id: TypeId, depth: usize) -> bool {
-        if depth > 12 {
-            return false;
-        }
-        match self.get(id) {
-            Ty::TypeParam(_) => true,
-            Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => {
-                self.contains_type_param_inner(*e, depth + 1)
-            }
-            Ty::Map(k, v) => {
-                self.contains_type_param_inner(*k, depth + 1)
-                    || self.contains_type_param_inner(*v, depth + 1)
-            }
-            Ty::Tuple(items) | Ty::Union(items) => items
-                .iter()
-                .any(|&i| self.contains_type_param_inner(i, depth + 1)),
-            Ty::Callable(c) => {
-                c.call_sigs
-                    .iter()
-                    .any(|s| self.sig_has_type_param(s, depth + 1))
-                    || c.ctor_sigs
-                        .iter()
-                        .any(|s| self.sig_has_type_param(s, depth + 1))
-                    || c.static_props
-                        .iter()
-                        .any(|p| self.contains_type_param_inner(p.ty, depth + 1))
-                    || c.prototype_ty
-                        .is_some_and(|t| self.contains_type_param_inner(t, depth + 1))
-            }
-            Ty::Object(obj) => {
-                obj.properties
-                    .iter()
-                    .any(|p| self.contains_type_param_inner(p.ty, depth + 1))
-                    || obj
-                        .string_index
-                        .is_some_and(|i| self.contains_type_param_inner(i, depth + 1))
-                    || obj
-                        .number_index
-                        .is_some_and(|i| self.contains_type_param_inner(i, depth + 1))
-            }
-            _ => false,
-        }
-    }
-
-    pub fn sig_has_type_param(&self, sig: &FnSig, depth: usize) -> bool {
-        if depth > 12 {
-            return false;
-        }
-        sig.params
-            .iter()
-            .any(|p| self.contains_type_param_inner(p.ty, depth + 1))
-            || sig
-                .rest_param
-                .is_some_and(|r| self.contains_type_param_inner(r, depth + 1))
-            || self.contains_type_param_inner(sig.ret, depth + 1)
+    pub fn sig_has_type_param(&self, sig: &FnSig) -> bool {
+        sig.params.iter().any(|p| self.contains_type_param(p.ty))
+            || sig.rest_param.is_some_and(|r| self.contains_type_param(r))
+            || self.contains_type_param(sig.ret)
     }
 
     pub fn unify_type_param(
@@ -109,6 +59,9 @@ impl TypeStore {
     }
 
     pub fn substitute_type_params(&mut self, id: TypeId, subst: &[Option<TypeId>]) -> TypeId {
+        if !self.contains_type_param(id) {
+            return id;
+        }
         self.substitute_type_params_inner(id, subst, 0)
     }
 
@@ -120,6 +73,9 @@ impl TypeStore {
     ) -> TypeId {
         if depth > 12 {
             return Self::DYNAMIC_UNRESOLVED;
+        }
+        if !self.contains_type_param(id) {
+            return id;
         }
         match self.get(id).clone() {
             Ty::TypeParam(i) => subst

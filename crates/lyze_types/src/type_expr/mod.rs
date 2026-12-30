@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use lyze_hir::{HirUnit, TypeExpr};
 
@@ -18,9 +18,9 @@ const MAX_TYPE_EVAL_DEPTH: u8 = 16;
 pub(crate) fn eval_type_expr(
     store: &mut TypeStore,
     expr: &TypeExpr,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     depth: u8,
     unsupported_count: &mut u32,
 ) -> TypeId {
@@ -40,9 +40,9 @@ pub(crate) fn eval_type_expr(
 pub(crate) fn eval_type_expr_with_mode(
     store: &mut TypeStore,
     expr: &TypeExpr,
-    typedefs: &HashMap<Box<str>, TypeExpr>,
+    typedefs: &FxHashMap<Box<str>, TypeExpr>,
     builtins: &Builtins,
-    local_types: Option<&HashMap<Box<str>, TypeId>>,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
@@ -499,7 +499,7 @@ pub(crate) fn eval_type_expr_with_mode(
 pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
     let mut store = TypeStore::new();
     let builtins = populate_builtins(&mut store, EnvKind::Universal);
-    let typedefs: HashMap<Box<str>, TypeExpr> = hir
+    let typedefs: FxHashMap<Box<str>, TypeExpr> = hir
         .typedefs
         .iter()
         .map(|td| (td.name.clone(), td.ty.clone()))

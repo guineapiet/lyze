@@ -90,16 +90,18 @@ pub struct HeapOverlay {
 }
 
 impl HeapOverlay {
-    pub fn new(binding_count: usize) -> Self {
-        Self {
-            facts: Vec::new(),
-            revs: Vec::new(),
-            binding_allocs: vec![None; binding_count],
-            upper_bounds: Vec::new(),
-            has_keys: Vec::new(),
-            tuple_corrs: Vec::new(),
-            frozen_allocs: Vec::new(),
-        }
+    pub fn new(_binding_count: usize) -> Self {
+        Self::default()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty()
+            && self.binding_allocs.is_empty()
+            && self.upper_bounds.is_empty()
+            && self.has_keys.is_empty()
+            && self.tuple_corrs.is_empty()
+            && self.frozen_allocs.is_empty()
     }
 
     pub fn alloc(&mut self, fact: HeapFact) -> AllocId {
@@ -149,9 +151,14 @@ impl HeapOverlay {
     }
 
     pub fn set_binding_alloc(&mut self, b: BindingId, alloc: Option<AllocId>) {
-        if let Some(slot) = self.binding_allocs.get_mut(b.0 as usize) {
-            *slot = alloc;
+        let idx = b.0 as usize;
+        if alloc.is_none() && idx >= self.binding_allocs.len() {
+            return;
         }
+        if alloc.is_some() && idx >= self.binding_allocs.len() {
+            self.binding_allocs.resize(idx + 1, None);
+        }
+        self.binding_allocs[idx] = alloc;
     }
 
     pub fn record_upper_bound(&mut self, var: BindingId, var_rev: u32, alloc: AllocId) {
@@ -225,6 +232,9 @@ impl HeapOverlay {
         store: &mut TypeStore,
         loop_thresholds: Option<&[f64]>,
     ) -> Self {
+        if self.is_empty() && other.is_empty() {
+            return Self::default();
+        }
         let fact_len = self.facts.len().max(other.facts.len());
         let mut facts = Vec::with_capacity(fact_len);
         let mut revs = Vec::with_capacity(fact_len);
@@ -253,34 +263,55 @@ impl HeapOverlay {
             let b = other.binding_allocs[i];
             binding_allocs.push(if a == b { a } else { None });
         }
-
-        let upper_bounds = self
-            .upper_bounds
-            .iter()
-            .filter(|e| other.upper_bounds.contains(e))
-            .cloned()
-            .collect();
-
-        let has_keys = self
-            .has_keys
-            .iter()
-            .filter(|w| other.has_keys.contains(w))
-            .cloned()
-            .collect();
-
-        let tuple_corrs = self
-            .tuple_corrs
-            .iter()
-            .filter(|c| other.tuple_corrs.contains(c))
-            .cloned()
-            .collect();
-
-        let mut frozen_allocs = self.frozen_allocs.clone();
-        for &id in &other.frozen_allocs {
-            if !frozen_allocs.contains(&id) {
-                frozen_allocs.push(id);
-            }
+        while binding_allocs.last().copied() == Some(None) {
+            binding_allocs.pop();
         }
+
+        let upper_bounds = if self.upper_bounds.is_empty() || other.upper_bounds.is_empty() {
+            Vec::new()
+        } else {
+            self.upper_bounds
+                .iter()
+                .filter(|e| other.upper_bounds.contains(e))
+                .cloned()
+                .collect()
+        };
+
+        let has_keys = if self.has_keys.is_empty() || other.has_keys.is_empty() {
+            Vec::new()
+        } else {
+            self.has_keys
+                .iter()
+                .filter(|w| other.has_keys.contains(w))
+                .cloned()
+                .collect()
+        };
+
+        let tuple_corrs = if self.tuple_corrs.is_empty() || other.tuple_corrs.is_empty() {
+            Vec::new()
+        } else {
+            self.tuple_corrs
+                .iter()
+                .filter(|c| other.tuple_corrs.contains(c))
+                .cloned()
+                .collect()
+        };
+
+        let frozen_allocs = if self.frozen_allocs.is_empty() && other.frozen_allocs.is_empty() {
+            Vec::new()
+        } else if self.frozen_allocs.is_empty() {
+            other.frozen_allocs.clone()
+        } else if other.frozen_allocs.is_empty() {
+            self.frozen_allocs.clone()
+        } else {
+            let mut merged = self.frozen_allocs.clone();
+            for &id in &other.frozen_allocs {
+                if !merged.contains(&id) {
+                    merged.push(id);
+                }
+            }
+            merged
+        };
 
         Self {
             facts,

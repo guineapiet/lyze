@@ -3,7 +3,9 @@ mod finish;
 mod havoc;
 mod slice;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashMap;
 
 use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, FunctionData, LogicalOp, UnaryOp};
 
@@ -26,13 +28,13 @@ pub(super) struct SummaryCompiler<'a> {
     hir: &'a lyze_hir::HirUnit,
     store: &'a TypeStore,
     expr_types: &'a [TypeId],
-    known_summaries: &'a HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    known_summaries: &'a FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     fn_name: &'a str,
     nodes: Vec<SymNode>,
-    node_map: HashMap<SymNode, SymId>,
+    node_map: FxHashMap<SymNode, SymId>,
     bdd: BddArena,
-    param_bindings: HashMap<BindingId, u16>,
-    local_syms: HashMap<BindingId, SymId>,
+    param_bindings: FxHashMap<BindingId, u16>,
+    local_syms: FxHashMap<BindingId, SymId>,
     this_field_syms: BTreeMap<Box<str>, SymId>,
     this_field_deltas: HeapDelta,
     param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
@@ -53,14 +55,14 @@ impl<'a> SummaryCompiler<'a> {
         hir: &'a lyze_hir::HirUnit,
         store: &'a TypeStore,
         expr_types: &'a [TypeId],
-        known_summaries: &'a HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+        known_summaries: &'a FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
         fn_name: &'a str,
         func: &FunctionData,
     ) -> Self {
-        let mut param_bindings = HashMap::new();
-        let mut local_syms = HashMap::new();
+        let mut param_bindings = FxHashMap::default();
+        let mut local_syms = FxHashMap::default();
         let mut nodes = Vec::new();
-        let mut node_map = HashMap::new();
+        let mut node_map = FxHashMap::default();
         for (i, p) in func.params.iter().enumerate() {
             let node = SymNode::Param(i as u16);
             let sid = SymId(nodes.len() as u16);
@@ -536,7 +538,7 @@ pub fn compile_fn_summary(
     hir: &lyze_hir::HirUnit,
     store: &TypeStore,
     expr_types: &[TypeId],
-    known_summaries: &HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    known_summaries: &FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     fn_name: &str,
     func: &FunctionData,
     jsdoc_throws: &[TypeId],
