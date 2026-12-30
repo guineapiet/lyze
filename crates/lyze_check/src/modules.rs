@@ -5,8 +5,8 @@ use lyze_db::{Db, FileKind, JsUnit, SourceFile};
 use lyze_hir::{BindingKind, HirSourceMap, Stmt, TextSpan, unit_hir};
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{
-    DynamicReason, EnvKind, ExportedNominalDef, ExportedObjectTy, ExportedPropTy, ExportedTy,
-    InferOptions, infer_dts_exports, infer_unit,
+    DynamicReason, EnvKind, ExportedNamespace, ExportedNominalDef, ExportedTy, InferOptions,
+    infer_dts_exports, infer_unit,
 };
 
 use crate::{path_file_hash, standalone_env_kind};
@@ -32,11 +32,21 @@ pub struct HostContext<'db> {
     pub kind: HostContextKind,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModuleSummary {
-    pub exports: Vec<(Box<str>, ExportedTy)>,
+    pub exports: ExportedNamespace,
     pub nominals: Vec<Arc<ExportedNominalDef>>,
     pub regex_exports: Vec<(Box<str>, Box<str>, Box<str>)>,
+}
+
+impl Default for ModuleSummary {
+    fn default() -> Self {
+        Self {
+            exports: Arc::from(Vec::new()),
+            nominals: Vec::new(),
+            regex_exports: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -44,32 +54,15 @@ pub struct ClassicScriptSummary {
     pub top_level_decls: Vec<(Box<str>, BindingKind, ExportedTy)>,
 }
 
-fn build_namespace_export(exports: &[(Box<str>, ExportedTy)]) -> ExportedTy {
-    let properties = exports
-        .iter()
-        .map(|(name, ty)| ExportedPropTy {
-            name: name.clone(),
-            ty: ty.clone(),
-            optional: false,
-            readonly: true,
-            visibility: lyze_types::PropVisibility::Public,
-        })
-        .collect();
-    ExportedTy::Object(ExportedObjectTy {
-        properties,
-        string_index: None,
-        number_index: None,
-        nominal: None,
-        init_fields: Vec::new(),
-        open: false,
-    })
+fn build_namespace_export(exports: &ExportedNamespace) -> ExportedTy {
+    ExportedTy::Namespace(Arc::clone(exports))
 }
 
-fn lookup_export<'a>(exports: &'a [(Box<str>, ExportedTy)], name: &str) -> Option<&'a ExportedTy> {
-    exports
-        .iter()
-        .find(|(export_name, _)| export_name.as_ref() == name)
-        .map(|(_, ty)| ty)
+fn lookup_export<'a>(exports: &'a ExportedNamespace, name: &str) -> Option<&'a Arc<ExportedTy>> {
+    let idx = exports
+        .binary_search_by(|(export_name, _)| export_name.as_ref().cmp(name))
+        .ok()?;
+    Some(&exports[idx].1)
 }
 
 fn html_host_of<'db>(db: &'db dyn Db, host_ctx: HostContext<'db>) -> Option<SourceFile> {
@@ -221,6 +214,11 @@ pub fn module_summary<'db>(
     if file.kind(db) == FileKind::Dts {
         let mut exports = infer_dts_exports(&hir);
         exports.sort_by(|a, b| a.0.cmp(&b.0));
+        let exports: ExportedNamespace = exports
+            .into_iter()
+            .map(|(n, ty)| (n, Arc::new(ty)))
+            .collect::<Vec<_>>()
+            .into();
         return Arc::new(ModuleSummary {
             exports,
             nominals: Vec::new(),
@@ -264,13 +262,19 @@ pub fn module_summary<'db>(
             html_dom: None,
             trace_flow: false,
             interface_only,
+            export_top_level: false,
+            export_module: true,
         },
     );
 
     let mut nominals = imported_nominals;
     merge_nominals(&mut nominals, &inference.exported_nominals);
 
-    let mut exports: BTreeMap<Box<str>, ExportedTy> = inference.exports.into_iter().collect();
+    let mut exports: BTreeMap<Box<str>, Arc<ExportedTy>> = inference
+        .exports
+        .into_iter()
+        .map(|(n, ty)| (n, Arc::new(ty)))
+        .collect();
     let mut regex_exports: BTreeMap<Box<str>, (Box<str>, Box<str>)> = inference
         .exported_regexes
         .into_iter()
@@ -291,7 +295,9 @@ pub fn module_summary<'db>(
                         for (local, exported, _) in specifiers {
                             let ty = lookup_export(&target_summary.exports, local)
                                 .cloned()
-                                .unwrap_or(ExportedTy::Dynamic(DynamicReason::UnannotatedParam));
+                                .unwrap_or_else(|| {
+                                    Arc::new(ExportedTy::Dynamic(DynamicReason::UnannotatedParam))
+                                });
                             exports.insert(exported.clone(), ty);
                             if let Some((_, p, f)) = target_summary
                                 .regex_exports
@@ -305,7 +311,7 @@ pub fn module_summary<'db>(
                         for (_, exported, _) in specifiers {
                             exports.insert(
                                 exported.clone(),
-                                ExportedTy::Dynamic(DynamicReason::UnannotatedParam),
+                                Arc::new(ExportedTy::Dynamic(DynamicReason::UnannotatedParam)),
                             );
                         }
                     }
@@ -314,13 +320,13 @@ pub fn module_summary<'db>(
                     for (_, exported, _) in specifiers {
                         exports.insert(
                             exported.clone(),
-                            ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                            Arc::new(ExportedTy::Dynamic(DynamicReason::ExternalUrl)),
                         );
                     }
                 }
                 ResolutionResult::Unresolved => {
                     for (_, exported, _) in specifiers {
-                        exports.insert(exported.clone(), ExportedTy::Error);
+                        exports.insert(exported.clone(), Arc::new(ExportedTy::Error));
                     }
                 }
             },
@@ -333,12 +339,12 @@ pub fn module_summary<'db>(
                             if let Some(ns_name) = exported {
                                 exports.insert(
                                     ns_name.clone(),
-                                    build_namespace_export(&target_summary.exports),
+                                    Arc::new(build_namespace_export(&target_summary.exports)),
                                 );
                             } else {
-                                for (name, ty) in &target_summary.exports {
+                                for (name, ty) in target_summary.exports.iter() {
                                     if name.as_ref() != "default" {
-                                        exports.insert(name.clone(), ty.clone());
+                                        exports.insert(name.clone(), Arc::clone(ty));
                                     }
                                 }
                             }
@@ -348,13 +354,13 @@ pub fn module_summary<'db>(
                         if let Some(ns_name) = exported {
                             exports.insert(
                                 ns_name.clone(),
-                                ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                                Arc::new(ExportedTy::Dynamic(DynamicReason::ExternalUrl)),
                             );
                         }
                     }
                     ResolutionResult::Unresolved => {
                         if let Some(ns_name) = exported {
-                            exports.insert(ns_name.clone(), ExportedTy::Error);
+                            exports.insert(ns_name.clone(), Arc::new(ExportedTy::Error));
                         }
                     }
                 }
@@ -364,7 +370,7 @@ pub fn module_summary<'db>(
     }
 
     Arc::new(ModuleSummary {
-        exports: exports.into_iter().collect(),
+        exports: exports.into_iter().collect::<Vec<_>>().into(),
         nominals,
         regex_exports: regex_exports
             .into_iter()
@@ -391,6 +397,8 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             html_dom: None,
             trace_flow: false,
             interface_only: false,
+            export_top_level: true,
+            export_module: false,
         },
     );
 

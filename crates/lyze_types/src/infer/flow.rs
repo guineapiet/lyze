@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use lyze_hir::{BindingId, ExprId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -124,7 +126,7 @@ pub(super) struct FlowEnv {
     pub(super) flag_implications: Vec<FlagImplication>,
     pub(super) predicate_aliases: FxHashMap<BindingId, StoredPredicate>,
     pub(super) regex_last_index_set: FxHashSet<BindingId>,
-    pub(super) heap: HeapOverlay,
+    pub(super) heap: Arc<HeapOverlay>,
     pub(super) terminated: bool,
     pub(super) super_initialized: Option<bool>,
 }
@@ -140,10 +142,14 @@ impl FlowEnv {
             flag_implications: Vec::new(),
             predicate_aliases: FxHashMap::default(),
             regex_last_index_set: FxHashSet::default(),
-            heap: HeapOverlay::new(binding_count),
+            heap: Arc::new(HeapOverlay::new(binding_count)),
             terminated: false,
             super_initialized: None,
         }
+    }
+
+    pub(super) fn heap_mut(&mut self) -> &mut HeapOverlay {
+        Arc::make_mut(&mut self.heap)
     }
 
     pub(super) fn get_binding(&self, id: BindingId) -> TypeId {
@@ -403,7 +409,11 @@ impl FlowEnv {
                     .copied()
                     .collect()
             };
-        let heap = self.heap.join(&other.heap, store);
+        let heap = if Arc::ptr_eq(&self.heap, &other.heap) {
+            Arc::clone(&self.heap)
+        } else {
+            Arc::new(self.heap.join(&other.heap, store))
+        };
         let super_initialized = match (self.super_initialized, other.super_initialized) {
             (Some(a), Some(b)) => Some(a && b),
             (Some(a), None) => Some(a),
@@ -533,10 +543,15 @@ impl<'a> InferCtx<'a> {
                     .copied()
                     .collect()
             };
-        let heap =
-            entry
-                .heap
-                .join_loop_backedge(&back.heap, &mut self.store, &self.loop_thresholds);
+        let heap = if Arc::ptr_eq(&entry.heap, &back.heap) {
+            Arc::clone(&entry.heap)
+        } else {
+            Arc::new(entry.heap.join_loop_backedge(
+                &back.heap,
+                &mut self.store,
+                &self.loop_thresholds,
+            ))
+        };
         FlowEnv {
             bindings,
             bind_rev,

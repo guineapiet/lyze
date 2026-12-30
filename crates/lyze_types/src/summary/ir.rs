@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::domain::{BigIntDomain, CmpMask, NumDomain, StrDomain};
 use crate::ty::ExportedTy;
 
@@ -72,7 +74,7 @@ pub enum SymNode {
         args: Vec<SymId>,
     },
     CallCallee {
-        summary_ref: Option<Box<ExportedFnSummary>>,
+        summary_ref: Option<Arc<ExportedFnSummary>>,
         callee_param: Option<u16>,
         args: Vec<SymId>,
     },

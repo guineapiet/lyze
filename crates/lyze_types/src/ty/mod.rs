@@ -8,11 +8,13 @@ mod subst;
 
 pub(crate) use export::export_ty_nominal_ref;
 pub use export::{
-    ExportArena, ExportedCallableTy, ExportedFnSig, ExportedNominalDef, ExportedObjectTy,
-    ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
+    ExportArena, ExportedCallableTy, ExportedFnSig, ExportedNamespace, ExportedNominalDef,
+    ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
 };
 pub use import::{import_nominal_arena, import_ty};
 pub use store::TypeStore;
+
+use std::sync::Arc;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
@@ -27,6 +29,7 @@ pub struct NominalId(pub u32);
 pub enum NominalOrigin {
     Stdlib,
     Module { file_hash: u64, def_idx: u32 },
+    Namespace(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -75,7 +78,7 @@ pub struct FnSig {
     pub ret: TypeId,
     pub throws: Vec<TypeId>,
     pub rejects: Vec<TypeId>,
-    pub summary: Option<Box<ExportedFnSummary>>,
+    pub summary: Option<Arc<ExportedFnSummary>>,
     pub arity: ArityMode,
     pub call_kind: FnCallKind,
     pub this_ty: Option<TypeId>,

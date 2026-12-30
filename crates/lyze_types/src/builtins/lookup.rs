@@ -80,12 +80,19 @@ pub(crate) fn lookup_member_on_type(
                 }
                 return Some(p.ty);
             }
-            if let Some(nom) = obj.nominal
-                && let Some(canon_ty) = store.hydrate_nominal(nom)
-                && let Ty::Object(canon_obj) = store.get(canon_ty)
-                && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
-            {
-                return Some(p.ty);
+            if let Some(nom) = obj.nominal {
+                if store.is_lazy_namespace(nom) {
+                    if let Some(ty) = store.lookup_lazy_namespace_prop(nom, prop_name) {
+                        return Some(ty);
+                    }
+                    return lookup_object_proto_member(store, prop_name);
+                }
+                if let Some(canon_ty) = store.hydrate_nominal(nom)
+                    && let Ty::Object(canon_obj) = store.get(canon_ty)
+                    && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
+                {
+                    return Some(p.ty);
+                }
             }
             if let Some(mut parent) = store_parent(store, obj.nominal) {
                 let mut steps = 0usize;

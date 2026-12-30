@@ -120,6 +120,8 @@ pub struct InferOptions {
     pub html_dom: Option<HtmlDomContext>,
     pub trace_flow: bool,
     pub interface_only: bool,
+    pub export_top_level: bool,
+    pub export_module: bool,
 }
 
 impl Default for InferOptions {
@@ -136,6 +138,8 @@ impl Default for InferOptions {
             html_dom: None,
             trace_flow: false,
             interface_only: false,
+            export_top_level: true,
+            export_module: true,
         }
     }
 }
@@ -202,7 +206,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) unsupported_dts_count: u32,
     pub(super) next_symbol_id: u32,
     pub(super) loop_thresholds: Vec<f64>,
-    pub(super) fn_summaries: FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    pub(super) fn_summaries: FxHashMap<BindingId, Option<std::sync::Arc<ExportedFnSummary>>>,
     pub(super) call_throws: HashMap<ExprId, CallThrowInfo>,
     pub(super) call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub(super) expr_rejects: FxHashMap<ExprId, Vec<TypeId>>,
@@ -403,29 +407,40 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         }
     }
 
-    let mut top_level_types = Vec::with_capacity(hir.top_level_decls.len());
-    for decl in &hir.top_level_decls {
-        let ty = env.get_binding(decl.binding);
-        let exp = export_ty(&ctx.store, ty);
-        top_level_types.push((decl.name.clone(), exp));
-    }
-
-    let cjs_exports = CjsExports {
-        default_ty: ctx.cjs_default_export,
-        default_binding: ctx.cjs_default_export_binding,
-        named_tys: ctx.cjs_named_exports,
-        named_bindings: ctx.cjs_named_export_bindings,
+    let top_level_types = if options.export_top_level {
+        let mut out = Vec::with_capacity(hir.top_level_decls.len());
+        for decl in &hir.top_level_decls {
+            let ty = env.get_binding(decl.binding);
+            let exp = export_ty(&ctx.store, ty);
+            out.push((decl.name.clone(), exp));
+        }
+        out
+    } else {
+        Vec::new()
     };
-    let mut arena = ExportArena::default();
-    let exports = collect_unit_exports(
-        hir,
-        &env,
-        &ctx.expr_types,
-        &ctx.store,
-        ctx.default_export_ty,
-        &cjs_exports,
-        &mut arena,
-    );
+
+    let (exports, exported_nominals, exported_regexes) = if options.export_module {
+        let cjs_exports = CjsExports {
+            default_ty: ctx.cjs_default_export,
+            default_binding: ctx.cjs_default_export_binding,
+            named_tys: ctx.cjs_named_exports,
+            named_bindings: ctx.cjs_named_export_bindings,
+        };
+        let mut arena = ExportArena::default();
+        let exports = collect_unit_exports(
+            hir,
+            &env,
+            &ctx.expr_types,
+            &ctx.store,
+            ctx.default_export_ty,
+            &cjs_exports,
+            &mut arena,
+        );
+        let exported_regexes = exports::collect_regex_exports(hir, &ctx.binding_regex);
+        (exports, arena.nominals, exported_regexes)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
 
     let mut total_expr_count = 0u32;
     let mut dynamic_expr_count = 0u32;
@@ -444,8 +459,6 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         ctx.diagnostics.clear();
     }
 
-    let exported_regexes = exports::collect_regex_exports(hir, &ctx.binding_regex);
-
     UnitInferenceResult {
         store: ctx.store,
         expr_types: ctx.expr_types,
@@ -453,7 +466,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         binding_init_types: ctx.init_binding_types,
         top_level_types,
         exports,
-        exported_nominals: arena.nominals,
+        exported_nominals,
         exported_regexes,
         diagnostics: ctx.diagnostics,
         total_expr_count,

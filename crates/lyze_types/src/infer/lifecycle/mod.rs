@@ -79,7 +79,7 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn bump_heap_rev(&mut self, env: &mut FlowEnv, alloc: crate::heap::AllocId) {
-        env.heap.bump_rev(alloc);
+        env.heap_mut().bump_rev(alloc);
         self.heap_mut_log.push(HeapMutLogEntry { alloc });
     }
 

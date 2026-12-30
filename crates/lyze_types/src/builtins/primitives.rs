@@ -616,8 +616,18 @@ fn collect_properties(
             merge_stdlib_props(store, "Set", out);
         }
         Ty::Object(obj) => {
-            for p in &obj.properties {
-                out.push((p.name.clone(), p.ty));
+            if let Some(nom) = obj.nominal
+                && store.is_lazy_namespace(nom)
+                && let Some(inst) = store.hydrate_lazy_namespace(nom)
+                && let Ty::Object(ns_obj) = store.get(inst)
+            {
+                for p in &ns_obj.properties {
+                    out.push((p.name.clone(), p.ty));
+                }
+            } else {
+                for p in &obj.properties {
+                    out.push((p.name.clone(), p.ty));
+                }
             }
             if let Some(mut parent) = store_parent(store, obj.nominal) {
                 let mut steps = 0usize;

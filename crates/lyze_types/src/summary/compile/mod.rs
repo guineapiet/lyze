@@ -4,6 +4,7 @@ mod havoc;
 mod slice;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
@@ -28,7 +29,7 @@ pub(super) struct SummaryCompiler<'a> {
     hir: &'a lyze_hir::HirUnit,
     store: &'a TypeStore,
     expr_types: &'a [TypeId],
-    known_summaries: &'a FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    known_summaries: &'a FxHashMap<BindingId, Option<Arc<ExportedFnSummary>>>,
     fn_name: &'a str,
     nodes: Vec<SymNode>,
     node_map: FxHashMap<SymNode, SymId>,
@@ -55,7 +56,7 @@ impl<'a> SummaryCompiler<'a> {
         hir: &'a lyze_hir::HirUnit,
         store: &'a TypeStore,
         expr_types: &'a [TypeId],
-        known_summaries: &'a FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+        known_summaries: &'a FxHashMap<BindingId, Option<Arc<ExportedFnSummary>>>,
         fn_name: &'a str,
         func: &FunctionData,
     ) -> Self {
@@ -153,20 +154,20 @@ impl<'a> SummaryCompiler<'a> {
     }
 
     fn compile_expr(&mut self, expr_id: ExprId, path_guard: GuardId) -> SymId {
-        let expr = self.hir.exprs[expr_id.0 as usize].clone();
-        match expr {
+        let hir = self.hir;
+        match &hir.exprs[expr_id.0 as usize] {
             Expr::Null => self.intern_const(ExportedTy::Null),
             Expr::Undefined => self.intern_const(ExportedTy::Undefined),
-            Expr::Bool(b) => self.intern_const(ExportedTy::BoolLiteral(b)),
-            Expr::Number(bits) => self.intern_const(ExportedTy::NumberLiteral(bits)),
-            Expr::Str(s) => self.intern_const(ExportedTy::StringLiteral(s)),
-            Expr::BigInt(Some(v)) => {
+            &Expr::Bool(b) => self.intern_const(ExportedTy::BoolLiteral(b)),
+            &Expr::Number(bits) => self.intern_const(ExportedTy::NumberLiteral(bits)),
+            Expr::Str(s) => self.intern_const(ExportedTy::StringLiteral(s.clone())),
+            &Expr::BigInt(Some(v)) => {
                 self.intern_const(ExportedTy::RefinedBigInt(BigIntDomain::singleton(v)))
             }
             Expr::BigInt(None) => self.intern_const(ExportedTy::BigInt),
             Expr::This => self.intern_node(SymNode::This),
-            Expr::Ident { ref_id } => {
-                let r = &self.hir.references[ref_id.0 as usize];
+            &Expr::Ident { ref_id } => {
+                let r = &hir.references[ref_id.0 as usize];
                 if let Some(b) = r.resolved
                     && let Some(&sym) = self.local_syms.get(&b)
                 {
@@ -180,23 +181,26 @@ impl<'a> SummaryCompiler<'a> {
                 self.intern_const(ExportedTy::Unknown)
             }
             Expr::Member { object, prop, .. } => {
-                if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                    && &*self.hir.references[ref_id.0 as usize].name == "console"
+                if let Expr::Ident { ref_id } = &hir.exprs[object.0 as usize]
+                    && &*hir.references[ref_id.0 as usize].name == "console"
                 {
                     return self.intern_const(ExportedTy::Undefined);
                 }
-                if matches!(self.hir.exprs[object.0 as usize], Expr::This)
-                    && let Some(&sym) = self.this_field_syms.get(&prop)
+                if matches!(hir.exprs[object.0 as usize], Expr::This)
+                    && let Some(&sym) = self.this_field_syms.get(prop)
                 {
                     return sym;
                 }
-                let base = self.compile_expr(object, path_guard);
+                let base = self.compile_expr(*object, path_guard);
                 if let Some(pidx) = self.sym_param_index(base) {
                     self.contracts[pidx].calls_methods = true;
                 }
-                self.intern_node(SymNode::Prop { base, key: prop })
+                self.intern_node(SymNode::Prop {
+                    base,
+                    key: prop.clone(),
+                })
             }
-            Expr::Unary { op, arg } => {
+            &Expr::Unary { op, arg } => {
                 let arg_sym = self.compile_expr(arg, path_guard);
                 let sop = match op {
                     UnaryOp::Typeof => SymUnaryOp::Typeof,
@@ -212,7 +216,7 @@ impl<'a> SummaryCompiler<'a> {
                     arg: arg_sym,
                 })
             }
-            Expr::Binary { op, left, right } => {
+            &Expr::Binary { op, left, right } => {
                 let lhs = self.compile_expr(left, path_guard);
                 let rhs = self.compile_expr(right, path_guard);
                 let sop = match op {
@@ -237,7 +241,7 @@ impl<'a> SummaryCompiler<'a> {
                 };
                 self.intern_node(SymNode::Binary { op: sop, lhs, rhs })
             }
-            Expr::Logical { op, left, right } => {
+            &Expr::Logical { op, left, right } => {
                 let l_sym = self.compile_expr(left, path_guard);
                 let l_guard = self.compile_guard(left);
                 match op {
@@ -265,7 +269,7 @@ impl<'a> SummaryCompiler<'a> {
                     }
                 }
             }
-            Expr::Conditional {
+            &Expr::Conditional {
                 test,
                 consequent,
                 alternate,
@@ -279,32 +283,33 @@ impl<'a> SummaryCompiler<'a> {
                 self.intern_node(SymNode::Phi(vec![(then_g, then_s), (else_g, else_s)]))
             }
             Expr::Call { callee, args, .. } => {
-                if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
-                {
-                    if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] {
-                        let name = self.hir.references[ref_id.0 as usize].name.as_ref();
+                if let Expr::Member { object, prop, .. } = &hir.exprs[callee.0 as usize] {
+                    if let Expr::Ident { ref_id } = &hir.exprs[object.0 as usize] {
+                        let name = hir.references[ref_id.0 as usize].name.as_ref();
                         if name == "console" {
                             return self.intern_const(ExportedTy::Undefined);
                         }
                         if name == "Math"
-                            && self.hir.references[ref_id.0 as usize].resolved.is_none()
-                            && &*prop == "random"
+                            && hir.references[ref_id.0 as usize].resolved.is_none()
+                            && prop.as_ref() == "random"
                         {
                             return self.intern_const(ExportedTy::RefinedNumber(
                                 NumDomain::unit_open_hi(),
                             ));
                         }
                     }
-                    let recv = self.compile_expr(object, path_guard);
+                    let recv = self.compile_expr(*object, path_guard);
                     if let Some(pidx) = self.sym_param_index(recv) {
                         self.contracts[pidx].calls_methods = true;
-                        if matches!(&*prop, "push" | "unshift") {
+                        if matches!(prop.as_ref(), "push" | "unshift") {
                             self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
                                 ParamMutation::ReadOnly => ParamMutation::LengthGrowOnly,
                                 other => other,
                             };
-                        } else if matches!(&*prop, "pop" | "shift" | "splice" | "sort" | "reverse")
-                        {
+                        } else if matches!(
+                            prop.as_ref(),
+                            "pop" | "shift" | "splice" | "sort" | "reverse"
+                        ) {
                             self.contracts[pidx].mutation = ParamMutation::MayMutate;
                         }
                     }
@@ -313,12 +318,12 @@ impl<'a> SummaryCompiler<'a> {
                         .map(|&a| self.compile_expr(a.expr_id(), path_guard))
                         .collect();
                     if matches!(
-                        &*prop,
+                        prop.as_ref(),
                         "startsWith" | "endsWith" | "includes" | "trim" | "test"
                     ) {
                         return self.intern_node(SymNode::CallMethod {
                             receiver: recv,
-                            method: prop,
+                            method: prop.clone(),
                             args: arg_syms,
                         });
                     }
@@ -330,8 +335,8 @@ impl<'a> SummaryCompiler<'a> {
                     .map(|&a| self.compile_expr(a.expr_id(), path_guard))
                     .collect();
 
-                if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
-                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                if let Expr::Ident { ref_id } = hir.exprs[callee.0 as usize]
+                    && let Some(b) = hir.references[ref_id.0 as usize].resolved
                 {
                     if let Some(&pidx) = self.param_bindings.get(&b) {
                         self.contracts[pidx as usize].callback =
@@ -368,7 +373,7 @@ impl<'a> SummaryCompiler<'a> {
                 self.intern_const(ExportedTy::Unknown)
             }
             Expr::Assign { target, op, value } => {
-                self.compile_assign_expr(target, op, value, path_guard)
+                self.compile_assign_expr(target.clone(), *op, *value, path_guard)
             }
             _ => self.intern_const(ExportedTy::Unknown),
         }
@@ -382,18 +387,18 @@ impl<'a> SummaryCompiler<'a> {
     }
 
     fn compile_guard(&mut self, expr_id: ExprId) -> GuardId {
-        let expr = self.hir.exprs[expr_id.0 as usize].clone();
-        match expr {
+        let hir = self.hir;
+        match &hir.exprs[expr_id.0 as usize] {
             Expr::Bool(true) => GuardId::TRUE,
             Expr::Bool(false) => GuardId::FALSE,
-            Expr::Unary {
+            &Expr::Unary {
                 op: UnaryOp::Not,
                 arg,
             } => {
                 let inner = self.compile_guard(arg);
                 self.bdd.not(inner)
             }
-            Expr::Logical {
+            &Expr::Logical {
                 op: LogicalOp::And,
                 left,
                 right,
@@ -402,7 +407,7 @@ impl<'a> SummaryCompiler<'a> {
                 let r = self.compile_guard(right);
                 self.bdd.and(l, r)
             }
-            Expr::Logical {
+            &Expr::Logical {
                 op: LogicalOp::Or,
                 left,
                 right,
@@ -411,15 +416,15 @@ impl<'a> SummaryCompiler<'a> {
                 let r = self.compile_guard(right);
                 self.bdd.or(l, r)
             }
-            Expr::Binary { op, left, right } => self.compile_binary_guard(op, left, right),
+            &Expr::Binary { op, left, right } => self.compile_binary_guard(op, left, right),
             Expr::Call { callee, args, .. } => {
-                if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
+                if let Expr::Member { object, prop, .. } = &hir.exprs[callee.0 as usize]
                     && let Some(&arg0) = args.first()
                 {
                     let arg0 = arg0.expr_id();
-                    if &*prop == "isArray"
-                        && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
-                        && &*self.hir.references[ref_id.0 as usize].name == "Array"
+                    if prop.as_ref() == "isArray"
+                        && let Expr::Ident { ref_id } = &hir.exprs[object.0 as usize]
+                        && &*hir.references[ref_id.0 as usize].name == "Array"
                     {
                         let s = self.compile_expr(arg0, GuardId::TRUE);
                         return self.bdd.atom(GuardAtom::InstanceOf {
@@ -427,14 +432,14 @@ impl<'a> SummaryCompiler<'a> {
                             nominal_name: "Array".into(),
                         });
                     }
-                    if matches!(&*prop, "startsWith" | "endsWith" | "includes")
-                        && let Expr::Str(lit) = self.hir.exprs[arg0.0 as usize].clone()
+                    if matches!(prop.as_ref(), "startsWith" | "endsWith" | "includes")
+                        && let Expr::Str(lit) = &hir.exprs[arg0.0 as usize]
                     {
-                        let recv = self.compile_expr(object, GuardId::TRUE);
-                        let dom = match &*prop {
-                            "startsWith" => StrDomain::top().narrow_starts_with(&lit, true),
-                            "endsWith" => StrDomain::top().narrow_ends_with(&lit, true),
-                            "includes" => StrDomain::top().narrow_includes(&lit, true),
+                        let recv = self.compile_expr(*object, GuardId::TRUE);
+                        let dom = match prop.as_ref() {
+                            "startsWith" => StrDomain::top().narrow_starts_with(lit, true),
+                            "endsWith" => StrDomain::top().narrow_ends_with(lit, true),
+                            "includes" => StrDomain::top().narrow_includes(lit, true),
                             _ => unreachable!(),
                         };
                         return self.bdd.atom(GuardAtom::InStrDomain {
@@ -538,7 +543,7 @@ pub fn compile_fn_summary(
     hir: &lyze_hir::HirUnit,
     store: &TypeStore,
     expr_types: &[TypeId],
-    known_summaries: &FxHashMap<BindingId, Option<Box<ExportedFnSummary>>>,
+    known_summaries: &FxHashMap<BindingId, Option<Arc<ExportedFnSummary>>>,
     fn_name: &str,
     func: &FunctionData,
     jsdoc_throws: &[TypeId],

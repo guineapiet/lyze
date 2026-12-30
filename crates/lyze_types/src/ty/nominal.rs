@@ -219,4 +219,94 @@ impl TypeStore {
         }
         false
     }
+
+    pub fn new_lazy_namespace(&mut self, exports: super::export::ExportedNamespace) -> NominalId {
+        let ns_id = self.next_namespace_id;
+        self.next_namespace_id = self.next_namespace_id.saturating_add(1);
+        let id = self.new_nominal_with_key(
+            NominalKey {
+                origin: NominalOrigin::Namespace(ns_id),
+                name: "namespace".into(),
+            },
+            None,
+        );
+        self.lazy_namespaces.insert(
+            id,
+            super::store::LazyNamespace {
+                exports,
+                cached: rustc_hash::FxHashMap::default(),
+            },
+        );
+        id
+    }
+
+    pub fn is_lazy_namespace(&self, id: NominalId) -> bool {
+        self.lazy_namespaces.contains_key(&id)
+    }
+
+    pub fn lazy_namespace_exports(
+        &self,
+        id: NominalId,
+    ) -> Option<&super::export::ExportedNamespace> {
+        self.lazy_namespaces.get(&id).map(|ns| &ns.exports)
+    }
+
+    pub fn lazy_namespace_has_prop(&self, id: NominalId, prop_name: &str) -> bool {
+        self.lazy_namespaces.get(&id).is_some_and(|ns| {
+            ns.exports
+                .binary_search_by(|(n, _)| n.as_ref().cmp(prop_name))
+                .is_ok()
+        })
+    }
+
+    pub fn lookup_lazy_namespace_prop(
+        &mut self,
+        id: NominalId,
+        prop_name: &str,
+    ) -> Option<crate::ty::TypeId> {
+        let ns = self.lazy_namespaces.get(&id)?;
+        if let Some(&ty) = ns.cached.get(prop_name) {
+            return Some(ty);
+        }
+        let idx = ns
+            .exports
+            .binary_search_by(|(n, _)| n.as_ref().cmp(prop_name))
+            .ok()?;
+        let exp_ty = std::sync::Arc::clone(&ns.exports[idx].1);
+        let ty = super::import::import_ty(self, &exp_ty);
+        if let Some(ns_mut) = self.lazy_namespaces.get_mut(&id) {
+            ns_mut.cached.insert(prop_name.into(), ty);
+        }
+        Some(ty)
+    }
+
+    pub fn hydrate_lazy_namespace(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
+        let exports = std::sync::Arc::clone(&self.lazy_namespaces.get(&id)?.exports);
+        let mut properties = Vec::with_capacity(exports.len());
+        for (name, exp_ty) in exports.iter() {
+            let ty = if let Some(&cached) = self
+                .lazy_namespaces
+                .get(&id)
+                .and_then(|ns| ns.cached.get(name.as_ref()))
+            {
+                cached
+            } else {
+                let imported = super::import::import_ty(self, exp_ty);
+                if let Some(ns_mut) = self.lazy_namespaces.get_mut(&id) {
+                    ns_mut.cached.insert(name.clone(), imported);
+                }
+                imported
+            };
+            properties.push(crate::ty::PropTy {
+                name: name.clone(),
+                ty,
+                optional: false,
+                readonly: true,
+                visibility: crate::ty::PropVisibility::Public,
+            });
+        }
+        let inst_ty = self.object_with_init(properties, None, None, Some(id), Vec::new(), false);
+        self.set_nominal_instance_ty(id, inst_ty);
+        Some(inst_ty)
+    }
 }

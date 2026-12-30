@@ -52,7 +52,7 @@ impl<'a> InferCtx<'a> {
                 env,
             ) && let Some(alloc) = self.expr_alloc_id(object, env)
             {
-                if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc) {
+                if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap_mut().get_mut(alloc) {
                     sf.delete_prop(&prop);
                 }
                 self.bump_heap_rev(env, alloc);
@@ -97,7 +97,8 @@ impl<'a> InferCtx<'a> {
                             env,
                         ) && let Some(alloc) = self.expr_alloc_id(object, env)
                         {
-                            if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc)
+                            if let Some(crate::heap::HeapFact::Shape(sf)) =
+                                env.heap_mut().get_mut(alloc)
                             {
                                 sf.delete_prop(&prop);
                             }
@@ -108,7 +109,8 @@ impl<'a> InferCtx<'a> {
                         if !self.check_frozen_mutation(expr_id, object, "delete element", env)
                             && let Some(alloc) = self.expr_alloc_id(object, env)
                         {
-                            if let Some(crate::heap::HeapFact::Array(af)) = env.heap.get_mut(alloc)
+                            if let Some(crate::heap::HeapFact::Array(af)) =
+                                env.heap_mut().get_mut(alloc)
                             {
                                 af.dense = false;
                             }

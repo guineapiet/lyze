@@ -186,6 +186,8 @@ fn check_file_impl(
                     html_dom: None,
                     trace_flow: false,
                     interface_only: false,
+                    export_top_level: false,
+                    export_module: false,
                 };
                 let inference = infer_unit(&hir, &infer_opts);
                 if collect_stats {
@@ -300,6 +302,8 @@ fn infer_file_units_impl(
                     html_dom: None,
                     trace_flow,
                     interface_only: false,
+                    export_top_level: false,
+                    export_module: false,
                 },
             );
             vec![InferredUnit {

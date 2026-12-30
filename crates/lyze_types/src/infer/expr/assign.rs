@@ -25,31 +25,35 @@ impl<'a> InferCtx<'a> {
         let (is_readonly, owner_nom) = match self.store.get(obj_ty).clone() {
             Ty::Object(obj) => {
                 if let Some(nom) = obj.nominal {
-                    let mut cur = Some(nom);
-                    let mut found = (false, None);
-                    let mut steps = 0usize;
-                    while let Some(nid) = cur {
-                        if let Some(inst) = self.store.hydrate_nominal(nid)
-                            && let Ty::Object(o) = self.store.get(inst)
-                            && let Some(p) = o.properties.iter().find(|p| &*p.name == prop)
-                        {
-                            found = (p.readonly, Some(nid));
-                            break;
-                        }
-                        cur = self.store.nominal_parent(nid);
-                        steps += 1;
-                        if steps > 32 {
-                            break;
-                        }
-                    }
-                    if !found.0 && found.1.is_none() {
-                        if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
-                            (p.readonly, Some(nom))
-                        } else {
-                            (false, None)
-                        }
+                    if self.store.is_lazy_namespace(nom) {
+                        (self.store.lazy_namespace_has_prop(nom, prop), Some(nom))
                     } else {
-                        found
+                        let mut cur = Some(nom);
+                        let mut found = (false, None);
+                        let mut steps = 0usize;
+                        while let Some(nid) = cur {
+                            if let Some(inst) = self.store.hydrate_nominal(nid)
+                                && let Ty::Object(o) = self.store.get(inst)
+                                && let Some(p) = o.properties.iter().find(|p| &*p.name == prop)
+                            {
+                                found = (p.readonly, Some(nid));
+                                break;
+                            }
+                            cur = self.store.nominal_parent(nid);
+                            steps += 1;
+                            if steps > 32 {
+                                break;
+                            }
+                        }
+                        if !found.0 && found.1.is_none() {
+                            if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
+                                (p.readonly, Some(nom))
+                            } else {
+                                (false, None)
+                            }
+                        } else {
+                            found
+                        }
                     }
                 } else if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
                     (p.readonly, None)
@@ -234,12 +238,12 @@ impl<'a> InferCtx<'a> {
                         if let Some((pid, fact)) = self.pending_expr_fact.take()
                             && pid == value
                         {
-                            let alloc = env.heap.alloc(fact);
-                            env.heap.set_binding_alloc(b, Some(alloc));
+                            let alloc = env.heap_mut().alloc(fact);
+                            env.heap_mut().set_binding_alloc(b, Some(alloc));
                         } else if let Some(src_alloc) = self.expr_alloc_id(value, env) {
-                            env.heap.set_binding_alloc(b, Some(src_alloc));
+                            env.heap_mut().set_binding_alloc(b, Some(src_alloc));
                         } else {
-                            env.heap.set_binding_alloc(b, None);
+                            env.heap_mut().set_binding_alloc(b, None);
                         }
                         self.capture_predicate_alias(b, value, env);
                         if let Expr::RegExp { pattern, flags } = &self.hir.exprs[value.0 as usize] {
@@ -390,7 +394,9 @@ impl<'a> InferCtx<'a> {
                     && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
                 {
                     if let Some(alloc) = env.heap.binding_alloc(b) {
-                        if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get_mut(alloc) {
+                        if let Some(crate::heap::HeapFact::Shape(sf)) =
+                            env.heap_mut().get_mut(alloc)
+                        {
                             sf.set_prop(prop.clone(), widened);
                         }
                         self.bump_heap_rev(env, alloc);

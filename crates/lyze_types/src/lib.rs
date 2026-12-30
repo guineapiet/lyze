@@ -31,9 +31,10 @@ pub use crate::summary::{
 pub use crate::trace::{EpistemicStats, FlowEvent, FlowEventKind, dynamic_reason_name};
 pub use crate::ty::{
     ArityMode, CallableTy, DynamicReason, ExportArena, ExportedCallableTy, ExportedFnSig,
-    ExportedNominalDef, ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, FnCallKind,
-    FnSig, NominalId, NominalKey, NominalOrigin, ObjectTy, ParamTy, PropTy, PropVisibility, Ty,
-    TypeId, TypeStore, export_ty, export_ty_with_arena, import_nominal_arena, import_ty,
+    ExportedNamespace, ExportedNominalDef, ExportedObjectTy, ExportedParamTy, ExportedPropTy,
+    ExportedTy, FnCallKind, FnSig, NominalId, NominalKey, NominalOrigin, ObjectTy, ParamTy, PropTy,
+    PropVisibility, Ty, TypeId, TypeStore, export_ty, export_ty_with_arena, import_nominal_arena,
+    import_ty,
 };
 pub use crate::type_expr::infer_dts_exports;
 

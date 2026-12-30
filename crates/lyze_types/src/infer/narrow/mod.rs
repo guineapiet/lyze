@@ -91,7 +91,8 @@ impl<'a> InferCtx<'a> {
                         && truthy
                         && let Some(alloc) = self.expr_alloc_id(object, env)
                         && let Some(kw) = self.key_witness_from_expr(arg0, env)
-                        && let Some(crate::heap::HeapFact::Collection(cf)) = env.heap.get_mut(alloc)
+                        && let Some(crate::heap::HeapFact::Collection(cf)) =
+                            env.heap_mut().get_mut(alloc)
                     {
                         cf.add_key(kw);
                         return;
@@ -104,7 +105,7 @@ impl<'a> InferCtx<'a> {
                         && let Some(alloc) = self.expr_alloc_id(arg0, env)
                         && let Some(kw) = self.key_witness_from_expr(args[1].expr_id(), env)
                     {
-                        env.heap.record_has_key(alloc, kw);
+                        env.heap_mut().record_has_key(alloc, kw);
                         return;
                     }
                     if &*prop == "isArray"

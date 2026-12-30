@@ -5,11 +5,17 @@ use rustc_hash::FxHashMap;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
-use super::export::ExportedNominalDef;
+use super::export::{ExportedNamespace, ExportedNominalDef};
 use super::{
     ArityMode, CallableTy, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, ObjectTy,
     PropTy, PropVisibility, Ty, TypeId,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LazyNamespace {
+    pub(super) exports: ExportedNamespace,
+    pub(super) cached: FxHashMap<Box<str>, TypeId>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeStore {
@@ -22,6 +28,8 @@ pub struct TypeStore {
     pub(super) nominal_instance_tys: Vec<Option<TypeId>>,
     pub(super) pending_nominals: FxHashMap<NominalId, Arc<ExportedNominalDef>>,
     pub(super) nominal_param_truthy_non_null_fields: FxHashMap<NominalId, Vec<(u8, Box<str>)>>,
+    pub(super) lazy_namespaces: FxHashMap<NominalId, LazyNamespace>,
+    pub(super) next_namespace_id: u32,
 }
 
 impl Default for TypeStore {
@@ -60,6 +68,8 @@ impl TypeStore {
             nominal_instance_tys: Vec::new(),
             pending_nominals: FxHashMap::default(),
             nominal_param_truthy_non_null_fields: FxHashMap::default(),
+            lazy_namespaces: FxHashMap::default(),
+            next_namespace_id: 0,
         };
         let pre = [
             Ty::Number,

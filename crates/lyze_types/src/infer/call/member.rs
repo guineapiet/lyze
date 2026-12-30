@@ -330,10 +330,15 @@ impl<'a> InferCtx<'a> {
             }
             Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
             Ty::Object(obj) => {
-                if let Ty::StringLiteral(key) = self.store.get(idx_ty)
-                    && let Some(p) = obj.properties.iter().find(|p| p.name == *key)
-                {
-                    return p.ty;
+                if let Ty::StringLiteral(key) = self.store.get(idx_ty).clone() {
+                    if let Some(p) = obj.properties.iter().find(|p| p.name == key) {
+                        return p.ty;
+                    }
+                    if let Some(nom) = obj.nominal
+                        && let Some(ty) = self.store.lookup_lazy_namespace_prop(nom, &key)
+                    {
+                        return ty;
+                    }
                 }
                 if self.is_number_or_bool_like(idx_ty) {
                     if let Some(n_ty) = obj.number_index {

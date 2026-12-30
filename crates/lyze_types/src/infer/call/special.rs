@@ -200,7 +200,7 @@ impl<'a> InferCtx<'a> {
                 self.define_binding_both(env, b, new_arr);
                 self.record_expr(receiver, new_arr);
                 if let Some(alloc) = env.heap.binding_alloc(b) {
-                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                    if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                         if has_spread {
                             af.invalidate_len();
                         } else {
@@ -257,7 +257,7 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 if let Some(alloc) = env.heap.binding_alloc(b) {
-                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                    if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                         if has_spread {
                             af.invalidate_len();
                         } else {

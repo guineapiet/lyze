@@ -274,6 +274,8 @@ fn process_embedded_script(
             html_dom,
             trace_flow,
             interface_only: false,
+            export_top_level: script.kind != ScriptKind::Module,
+            export_module: false,
         },
     );
 

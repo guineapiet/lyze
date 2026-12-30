@@ -1,7 +1,11 @@
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
+
+pub type ExportedNamespace = Arc<[(Box<str>, Arc<ExportedTy>)]>;
 
 use super::{
     ArityMode, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, NominalOrigin, PropTy,
@@ -22,7 +26,7 @@ pub struct ExportedFnSig {
     pub ret: Box<ExportedTy>,
     pub throws: Vec<ExportedTy>,
     pub rejects: Vec<ExportedTy>,
-    pub summary: Option<Box<ExportedFnSummary>>,
+    pub summary: Option<Arc<ExportedFnSummary>>,
     pub arity: ArityMode,
     pub call_kind: FnCallKind,
     pub this_ty: Option<Box<ExportedTy>>,
@@ -102,6 +106,7 @@ pub enum ExportedTy {
     Promise(Box<ExportedTy>),
     Map(Box<ExportedTy>, Box<ExportedTy>),
     Set(Box<ExportedTy>),
+    Namespace(ExportedNamespace),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,6 +138,9 @@ fn export_ty_shallow(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy 
     match store.get(id) {
         Ty::Object(obj) => {
             if let Some(nom) = obj.nominal {
+                if let Some(ns_exports) = store.lazy_namespace_exports(nom) {
+                    return ExportedTy::Namespace(Arc::clone(ns_exports));
+                }
                 return ExportedTy::Nominal(store.nominal_key(nom).clone());
             }
             if obj.properties.len() > 24 {
@@ -309,6 +317,9 @@ fn export_ty_inline(
         ),
         Ty::Object(obj) => {
             if let Some(nom) = obj.nominal {
+                if let Some(ns_exports) = store.lazy_namespace_exports(nom) {
+                    return ExportedTy::Namespace(Arc::clone(ns_exports));
+                }
                 let key = store.nominal_key(nom).clone();
                 if matches!(key.origin, NominalOrigin::Stdlib) {
                     if !obj.properties.is_empty()

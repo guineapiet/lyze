@@ -80,7 +80,7 @@ impl<'a> InferCtx<'a> {
             {
                 let ty = self.infer_expr(arg0, env, None);
                 if let Some(alloc) = self.expr_alloc_id(arg0, env) {
-                    env.heap.mark_frozen(alloc);
+                    env.heap_mut().mark_frozen(alloc);
                     self.bump_heap_rev(env, alloc);
                 } else if let Some((pid, mut fact)) = self.pending_expr_fact.take()
                     && pid == arg0
@@ -98,8 +98,8 @@ impl<'a> InferCtx<'a> {
                 {
                     let mut sf = ShapeFact::default();
                     sf.freeze();
-                    let alloc = env.heap.alloc(HeapFact::Shape(sf));
-                    env.heap.set_binding_alloc(b, Some(alloc));
+                    let alloc = env.heap_mut().alloc(HeapFact::Shape(sf));
+                    env.heap_mut().set_binding_alloc(b, Some(alloc));
                 } else if matches!(self.store.get(ty), Ty::Object(_) | Ty::Array(_)) {
                     let mut sf = ShapeFact::default();
                     sf.freeze();
@@ -138,7 +138,7 @@ impl<'a> InferCtx<'a> {
                         return None;
                     };
                     let mut guaranteed = false;
-                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                    if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                         guaranteed = af.pop_or_shift();
                     }
                     self.bump_heap_rev(env, alloc);
@@ -152,7 +152,7 @@ impl<'a> InferCtx<'a> {
                     for &a in args {
                         let _ = self.infer_expr(a, env, None);
                     }
-                    if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                    if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                         let has_spread = matches!(
                             &self.hir.exprs[expr_id.0 as usize],
                             Expr::Call { args: call_args, .. }
@@ -167,7 +167,7 @@ impl<'a> InferCtx<'a> {
                     self.bump_heap_rev(env, alloc);
                     return Some(TypeStore::NUMBER);
                 }
-                if let Some(HeapFact::Array(af)) = env.heap.get_mut(alloc) {
+                if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                     af.invalidate_len();
                 }
                 self.bump_heap_rev(env, alloc);
@@ -192,13 +192,13 @@ impl<'a> InferCtx<'a> {
                     };
                     if let Some(a) = alloc {
                         let kw = self.key_witness_from_expr(args[0], env);
-                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                        if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
                             if let Some(kw) = kw {
                                 cf.add_key(kw);
                             }
                             cf.record_val_ty(widened_val, &mut self.store);
                         }
-                        env.heap.bump_rev(a);
+                        env.heap_mut().bump_rev(a);
                         self.heap_mut_log
                             .push(super::lifecycle::HeapMutLogEntry { alloc: a });
                     }
@@ -230,7 +230,9 @@ impl<'a> InferCtx<'a> {
                     let key_ty = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc {
                         let kw = self.key_witness_from_expr(args[0], env);
-                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                        if let Some(HeapFact::Collection(cf)) =
+                            std::sync::Arc::make_mut(&mut env.heap).get_mut(a)
+                        {
                             cf.remove_key_overlapping(
                                 kw.as_ref(),
                                 key_ty,
@@ -244,7 +246,7 @@ impl<'a> InferCtx<'a> {
                 }
                 "clear" => {
                     if let Some(a) = alloc {
-                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                        if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
                             cf.clear();
                         }
                         self.bump_heap_rev(env, a);
@@ -262,7 +264,7 @@ impl<'a> InferCtx<'a> {
                     let _ = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc {
                         if let Some(kw) = self.key_witness_from_expr(args[0], env)
-                            && let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a)
+                            && let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a)
                         {
                             cf.add_key(kw);
                         }
@@ -274,7 +276,9 @@ impl<'a> InferCtx<'a> {
                     let key_ty = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc {
                         let kw = self.key_witness_from_expr(args[0], env);
-                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                        if let Some(HeapFact::Collection(cf)) =
+                            std::sync::Arc::make_mut(&mut env.heap).get_mut(a)
+                        {
                             cf.remove_key_overlapping(
                                 kw.as_ref(),
                                 key_ty,
@@ -288,7 +292,7 @@ impl<'a> InferCtx<'a> {
                 }
                 "clear" => {
                     if let Some(a) = alloc {
-                        if let Some(HeapFact::Collection(cf)) = env.heap.get_mut(a) {
+                        if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
                             cf.clear();
                         }
                         self.bump_heap_rev(env, a);
@@ -384,7 +388,7 @@ impl<'a> InferCtx<'a> {
                     .insert(expr_id, (alloc, eval_res.return_arm_deltas));
             }
             if !eval_res.heap_delta.is_empty()
-                && let Some(HeapFact::Instance(inst)) = env.heap.get_mut(alloc)
+                && let Some(HeapFact::Instance(inst)) = env.heap_mut().get_mut(alloc)
                 && inst.apply_delta(&mut self.store, &eval_res.heap_delta)
             {
                 self.bump_heap_rev(env, alloc);
@@ -429,7 +433,7 @@ impl<'a> InferCtx<'a> {
                 _ => false,
             };
             if matches_branch
-                && let Some(HeapFact::Instance(inst)) = env.heap.get_mut(alloc)
+                && let Some(HeapFact::Instance(inst)) = env.heap_mut().get_mut(alloc)
                 && inst.apply_delta(&mut self.store, &delta)
             {
                 self.bump_heap_rev(env, alloc);
@@ -534,7 +538,7 @@ impl<'a> InferCtx<'a> {
                         && !c.calls_methods
                 });
             if !is_safe_readonly {
-                env.heap.invalidate_alloc(alloc, &self.store);
+                env.heap_mut().invalidate_alloc(alloc, &self.store);
                 self.heap_mut_log
                     .push(super::lifecycle::HeapMutLogEntry { alloc });
                 if self.options.trace_flow {

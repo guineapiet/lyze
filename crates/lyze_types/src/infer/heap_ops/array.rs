@@ -75,8 +75,8 @@ impl<'a> InferCtx<'a> {
         let Some(arr_alloc) = self.expr_alloc_id(*object, env) else {
             return;
         };
-        env.heap
-            .record_upper_bound(idx_b, env.get_rev(idx_b), arr_alloc);
+        let rev = env.get_rev(idx_b);
+        env.heap_mut().record_upper_bound(idx_b, rev, arr_alloc);
     }
 
     pub(in crate::infer) fn apply_tuple_correlation_narrowing(
@@ -87,7 +87,7 @@ impl<'a> InferCtx<'a> {
     ) {
         let bind_rev_snap = env.bind_rev.clone();
         let mut updates: Vec<(BindingId, TypeId)> = Vec::new();
-        for corr in &mut env.heap.tuple_corrs {
+        for corr in &mut env.heap_mut().tuple_corrs {
             let Some(col) = corr.bindings.iter().position(|&b| b == narrowed_b) else {
                 continue;
             };
@@ -156,7 +156,7 @@ impl<'a> InferCtx<'a> {
             bindings.push(*b);
             rev_stamps.push(env.get_rev(*b));
         }
-        env.heap.tuple_corrs.push(TupleCorrelation {
+        env.heap_mut().tuple_corrs.push(TupleCorrelation {
             bindings,
             rev_stamps,
             rows,

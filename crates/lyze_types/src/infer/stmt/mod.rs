@@ -607,25 +607,25 @@ impl<'a> InferCtx<'a> {
                 if let Some((pid, fact)) = self.pending_expr_fact.take()
                     && pid == init_expr
                 {
-                    let alloc = env.heap.alloc(fact);
-                    env.heap.set_binding_alloc(*b, Some(alloc));
+                    let alloc = env.heap_mut().alloc(fact);
+                    env.heap_mut().set_binding_alloc(*b, Some(alloc));
                 } else if let Some(src_alloc) = self.expr_alloc_id(init_expr, env) {
-                    env.heap.set_binding_alloc(*b, Some(src_alloc));
+                    env.heap_mut().set_binding_alloc(*b, Some(src_alloc));
                 } else if matches!(self.store.get(final_ty), Ty::Array(_)) {
-                    let alloc = env.heap.alloc(crate::heap::HeapFact::Array(
+                    let alloc = env.heap_mut().alloc(crate::heap::HeapFact::Array(
                         crate::heap::ArrayFact::unknown(),
                     ));
-                    env.heap.set_binding_alloc(*b, Some(alloc));
+                    env.heap_mut().set_binding_alloc(*b, Some(alloc));
                 } else if matches!(self.store.get(final_ty), Ty::Map(_, _)) {
-                    let alloc = env.heap.alloc(crate::heap::HeapFact::Collection(
+                    let alloc = env.heap_mut().alloc(crate::heap::HeapFact::Collection(
                         crate::heap::CollectionFact::new_map(),
                     ));
-                    env.heap.set_binding_alloc(*b, Some(alloc));
+                    env.heap_mut().set_binding_alloc(*b, Some(alloc));
                 } else if matches!(self.store.get(final_ty), Ty::Set(_)) {
-                    let alloc = env.heap.alloc(crate::heap::HeapFact::Collection(
+                    let alloc = env.heap_mut().alloc(crate::heap::HeapFact::Collection(
                         crate::heap::CollectionFact::new_set(),
                     ));
-                    env.heap.set_binding_alloc(*b, Some(alloc));
+                    env.heap_mut().set_binding_alloc(*b, Some(alloc));
                 }
                 if let Ty::Callable(c) = self.store.get(final_ty)
                     && let Some(sig) = c.call_sigs.first()

@@ -39,7 +39,7 @@ pub(crate) fn resolve_unit_requires<'db>(
                             let target_summary = module_summary(db, target, host_ctx);
                             merge_nominals(imported_nominals, &target_summary.nominals);
                             let ty = lookup_export(&target_summary.exports, "default")
-                                .cloned()
+                                .map(|t| (**t).clone())
                                 .or_else(|| {
                                     if target_summary.exports.is_empty() {
                                         None
@@ -119,7 +119,7 @@ pub(crate) fn resolve_unit_imports<'db>(
                                 } else if let Some(ty) =
                                     lookup_export(&target_summary.exports, &spec.imported)
                                 {
-                                    imported_types.push((spec.local, ty.clone()));
+                                    imported_types.push((spec.local, (**ty).clone()));
                                     if let Some((_, p, f)) = target_summary
                                         .regex_exports
                                         .iter()

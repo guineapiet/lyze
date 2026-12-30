@@ -327,14 +327,14 @@ impl<'a> InferCtx<'a> {
                     *rev = rev.wrapping_add(1);
                 }
             }
-            env.heap.upper_bounds.retain(|edge| edge.var != lb);
+            env.heap_mut().upper_bounds.retain(|edge| edge.var != lb);
         }
 
         for entry in self.heap_mut_log.iter().skip(dc.heap_mut_mark) {
             if entry.alloc.0 as usize >= env.heap.facts.len() {
                 continue;
             }
-            env.heap.invalidate_alloc(entry.alloc, &self.store);
+            env.heap_mut().invalidate_alloc(entry.alloc, &self.store);
         }
 
         if !mutated_after.is_empty() {
@@ -345,7 +345,7 @@ impl<'a> InferCtx<'a> {
             });
             env.predicate_aliases
                 .retain(|b, _| !mutated_after.contains(b));
-            env.heap
+            env.heap_mut()
                 .upper_bounds
                 .retain(|edge| !mutated_after.contains(&edge.var));
         }

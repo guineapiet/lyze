@@ -288,7 +288,7 @@ impl<'a> InferCtx<'a> {
             let summary = if this_field_deltas.is_empty() {
                 None
             } else {
-                Some(Box::new(crate::summary::ExportedFnSummary {
+                Some(std::sync::Arc::new(crate::summary::ExportedFnSummary {
                     nodes: Vec::new(),
                     bdd: crate::summary::BddArena {
                         atoms: Vec::new(),
@@ -420,7 +420,7 @@ impl<'a> InferCtx<'a> {
         };
         let mut summary = compiled.summary;
         self.enrich_this_field_deltas(&func.body, Some(&fn_env), &mut summary.this_field_deltas);
-        let summary_box = Some(Box::new(summary));
+        let summary_box = Some(std::sync::Arc::new(summary));
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
         }

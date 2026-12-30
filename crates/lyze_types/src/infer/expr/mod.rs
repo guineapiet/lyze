@@ -18,14 +18,14 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
         contextual: Option<TypeId>,
     ) -> TypeId {
-        let expr = self.hir.exprs[expr_id.0 as usize].clone();
-        let ty = match expr {
+        let hir = self.hir;
+        let ty = match &hir.exprs[expr_id.0 as usize] {
             Expr::Null => TypeStore::NULL,
             Expr::Undefined => TypeStore::UNDEFINED,
-            Expr::Bool(b) => self.store.bool_lit(b),
-            Expr::Number(bits) => self.store.number_lit(bits),
-            Expr::Str(s) => self.store.string_lit(s),
-            Expr::BigInt(opt) => match opt {
+            &Expr::Bool(b) => self.store.bool_lit(b),
+            &Expr::Number(bits) => self.store.number_lit(bits),
+            Expr::Str(s) => self.store.string_lit(s.clone()),
+            &Expr::BigInt(opt) => match opt {
                 Some(v) => self.store.refined_bigint(BigIntDomain::singleton(v)),
                 None => TypeStore::BIGINT,
             },
@@ -62,28 +62,25 @@ impl<'a> InferCtx<'a> {
                 }
                 self.store.refined_string(acc)
             }
-            Expr::Ident { ref_id } => {
-                let (resolved, name, in_typeof) = {
-                    let r = &self.hir.references[ref_id.0 as usize];
-                    (r.resolved, r.name.clone(), r.in_typeof)
-                };
-                if let Some(b) = resolved {
+            &Expr::Ident { ref_id } => {
+                let r = &hir.references[ref_id.0 as usize];
+                if let Some(b) = r.resolved {
                     env.get_binding(b)
-                } else if let Some(&gty) = self.globals.get(&name) {
+                } else if let Some(&gty) = self.globals.get(&r.name) {
                     gty
                 } else if let Some((gty, ctor_inst)) =
                     crate::stdlib_bridge::materialize_stdlib_global(
                         &mut self.store,
-                        &name,
+                        &r.name,
                         self.options.env,
                     )
                 {
-                    self.globals.insert(name.clone(), gty);
+                    self.globals.insert(r.name.clone(), gty);
                     if let Some(inst) = ctor_inst {
-                        self.builtins.ctor_instances.insert(name, inst);
+                        self.builtins.ctor_instances.insert(r.name.clone(), inst);
                     }
                     gty
-                } else if in_typeof {
+                } else if r.in_typeof {
                     TypeStore::UNDEFINED
                 } else {
                     TypeStore::UNKNOWN
@@ -134,8 +131,8 @@ impl<'a> InferCtx<'a> {
                     };
                 let unique_tuple = (tuple_candidates.len() == 1).then(|| &tuple_candidates[0]);
                 let mut elem_tys = Vec::new();
-                for (idx, item) in items.into_iter().enumerate() {
-                    match item {
+                for (idx, item) in items.iter().enumerate() {
+                    match *item {
                         ArrayItem::Expr(e) => {
                             let item_ctx = unique_tuple.and_then(|ts| ts.get(idx).copied());
                             let t = self.infer_expr(e, env, item_ctx);
@@ -192,29 +189,29 @@ impl<'a> InferCtx<'a> {
                 object,
                 prop,
                 optional,
-            } => self.infer_member(expr_id, object, &prop, optional, env),
+            } => self.infer_member(expr_id, *object, prop, *optional, env),
             Expr::Index {
                 object,
                 index,
                 optional,
             } => {
-                let obj_ty = self.infer_expr(object, env, None);
-                let idx_ty = self.infer_expr(index, env, None);
-                let in_bounds = self.is_array_index_proven_in_bounds(object, index, idx_ty, env);
-                if optional && self.store.is_nullable(obj_ty) {
+                let obj_ty = self.infer_expr(*object, env, None);
+                let idx_ty = self.infer_expr(*index, env, None);
+                let in_bounds = self.is_array_index_proven_in_bounds(*object, *index, idx_ty, env);
+                if *optional && self.store.is_nullable(obj_ty) {
                     let non_null = self.store.remove_nullish(obj_ty);
                     let res = if in_bounds && let Ty::Array(elem) = self.store.get(non_null).clone()
                     {
                         elem
                     } else {
-                        self.infer_index_access(non_null, idx_ty, index)
+                        self.infer_index_access(non_null, idx_ty, *index)
                     };
                     self.store.union([res, TypeStore::UNDEFINED])
                 } else {
-                    if !optional && self.is_strict_nullish_deref(obj_ty) {
+                    if !*optional && self.is_strict_nullish_deref(obj_ty) {
                         self.emit(
                             TypeDiagCode::NullableAccess,
-                            object,
+                            *object,
                             format!("Object is possibly `{}`", self.store.display(obj_ty)),
                             Some(
                                 "Narrow with a null check or use optional chaining `?.`"
@@ -230,7 +227,7 @@ impl<'a> InferCtx<'a> {
                     if in_bounds && let Ty::Array(elem) = self.store.get(base).clone() {
                         elem
                     } else {
-                        self.infer_index_access(base, idx_ty, index)
+                        self.infer_index_access(base, idx_ty, *index)
                     }
                 }
             }
@@ -238,19 +235,19 @@ impl<'a> InferCtx<'a> {
                 callee,
                 args,
                 optional,
-            } => self.infer_call(expr_id, callee, &args, optional, env),
-            Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env, contextual),
+            } => self.infer_call(expr_id, *callee, args, *optional, env),
+            Expr::New { callee, args } => self.infer_new(expr_id, *callee, args, env, contextual),
             Expr::Sequence(exprs) => {
                 let mut last = TypeStore::UNDEFINED;
-                for e in exprs {
+                for &e in exprs {
                     last = self.infer_expr(e, env, None);
                 }
                 last
             }
-            Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
-            Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
-            Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
-            Expr::Conditional {
+            &Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
+            &Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
+            &Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
+            &Expr::Conditional {
                 test,
                 consequent,
                 alternate,
@@ -265,12 +262,12 @@ impl<'a> InferCtx<'a> {
                 self.store.union([t_ty, e_ty])
             }
             Expr::Assign { target, op, value } => {
-                self.infer_assign(expr_id, target, op, value, env)
+                self.infer_assign(expr_id, target.clone(), *op, *value, env)
             }
-            Expr::Update { target, is_inc } => {
+            &Expr::Update { target, is_inc } => {
                 let delta = if is_inc { 1.0 } else { -1.0 };
                 if let Some(b) = target {
-                    let bdata = &self.hir.bindings[b.0 as usize];
+                    let bdata = &hir.bindings[b.0 as usize];
                     if matches!(
                         bdata.kind,
                         lyze_hir::BindingKind::Const | lyze_hir::BindingKind::Import
@@ -300,7 +297,7 @@ impl<'a> InferCtx<'a> {
                     TypeStore::NUMBER
                 }
             }
-            Expr::Await(inner) => {
+            &Expr::Await(inner) => {
                 let t = self.infer_expr(inner, env, None);
                 let rejects = self.lookup_expr_rejects(inner);
                 if !rejects.is_empty() {
@@ -329,16 +326,16 @@ impl<'a> InferCtx<'a> {
                     Ty::Callable(c) => c.call_sigs.first().cloned(),
                     _ => None,
                 });
-                self.infer_function(&func, env, ctx_sig.as_ref(), None)
+                self.infer_function(func, env, ctx_sig.as_ref(), None)
             }
-            Expr::Class(class) => self.infer_class(&class, env),
+            Expr::Class(class) => self.infer_class(class, env),
             Expr::JsxElement => TypeStore::UNKNOWN,
             Expr::Other => TypeStore::DYNAMIC_UNRESOLVED,
         };
         self.record_expr(expr_id, ty)
     }
 
-    fn infer_object_literal(&mut self, props: Vec<ObjectProp>, env: &mut FlowEnv) -> TypeId {
+    fn infer_object_literal(&mut self, props: &[ObjectProp], env: &mut FlowEnv) -> TypeId {
         if props.is_empty() {
             return self.store.open_object(Vec::new(), None, None);
         }
@@ -351,9 +348,9 @@ impl<'a> InferCtx<'a> {
             match prop {
                 ObjectProp::Prop { key, value } => {
                     if matches!(self.hir.exprs[value.0 as usize], Expr::Function(_)) {
-                        deferred_methods.push((key, value));
+                        deferred_methods.push((key.clone(), *value));
                     } else {
-                        let t = self.infer_expr(value, env, None);
+                        let t = self.infer_expr(*value, env, None);
                         let widened = if !self.options.strict
                             && matches!(self.store.get(t), Ty::Array(e) if *e == TypeStore::NEVER)
                         {
@@ -361,10 +358,10 @@ impl<'a> InferCtx<'a> {
                         } else {
                             self.store.widen_union_literals(t)
                         };
-                        map.insert(key, widened);
+                        map.insert(key.clone(), widened);
                     }
                 }
-                ObjectProp::Computed { key, value } => {
+                &ObjectProp::Computed { key, value } => {
                     let key_ty = self.infer_expr(key, env, None);
                     let val_ty = self.infer_expr(value, env, None);
                     let widened = self.store.widen_union_literals(val_ty);
@@ -377,14 +374,24 @@ impl<'a> InferCtx<'a> {
                         });
                     }
                 }
-                ObjectProp::Spread(e) => {
+                &ObjectProp::Spread(e) => {
                     let t = self.infer_expr(e, env, None);
                     if let Ty::Object(obj) = self.store.get(t).clone() {
                         if obj.open {
                             is_open = true;
                         }
-                        for p in obj.properties {
-                            map.insert(p.name, p.ty);
+                        if let Some(nom) = obj.nominal
+                            && self.store.is_lazy_namespace(nom)
+                            && let Some(inst) = self.store.hydrate_lazy_namespace(nom)
+                            && let Ty::Object(ns_obj) = self.store.get(inst).clone()
+                        {
+                            for p in ns_obj.properties {
+                                map.insert(p.name, p.ty);
+                            }
+                        } else {
+                            for p in obj.properties {
+                                map.insert(p.name, p.ty);
+                            }
                         }
                         if let Some(isig) = obj.string_index {
                             index_sig = Some(match index_sig {

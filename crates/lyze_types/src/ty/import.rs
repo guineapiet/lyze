@@ -190,6 +190,10 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
             let vi = import_ty(store, v);
             store.intern(Ty::Set(vi))
         }
+        ExportedTy::Namespace(exports) => {
+            let nom = store.new_lazy_namespace(Arc::clone(exports));
+            store.object_with_init(Vec::new(), None, None, Some(nom), Vec::new(), false)
+        }
     }
 }
 
