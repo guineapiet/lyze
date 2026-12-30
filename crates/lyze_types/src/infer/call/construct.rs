@@ -14,9 +14,22 @@ impl<'a> InferCtx<'a> {
         callee: ExprId,
         args: &[CallArg],
         env: &mut FlowEnv,
+        expected: Option<TypeId>,
     ) -> TypeId {
         let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
         let args = arg_ids.as_slice();
+        if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize] {
+            let (resolved, name) = {
+                let r = &self.hir.references[ref_id.0 as usize];
+                (r.resolved, r.name.clone())
+            };
+            if resolved.is_none()
+                && &*name == "Promise"
+                && let Some(res) = self.try_infer_promise_new(callee, args, env, expected)
+            {
+                return res;
+            }
+        }
         for &a in args {
             let _ = self.infer_expr(a, env, None);
         }
@@ -39,18 +52,9 @@ impl<'a> InferCtx<'a> {
             }
             if resolved.is_none()
                 && &*name == "Proxy"
-                && let Some(&target_expr) = args.first()
+                && let Some(res) = self.infer_proxy_new(args, env)
             {
-                let target_ty = self.expr_types[target_expr.0 as usize];
-                if let Ty::Callable(mut c) = self.store.get(target_ty).clone() {
-                    c.open = true;
-                    return self.store.callable(c);
-                }
-                if let Ty::Object(mut o) = self.store.get(target_ty).clone() {
-                    o.open = true;
-                    return self.store.intern(Ty::Object(o));
-                }
-                return self.store.open_object(Vec::new(), None, None);
+                return res;
             }
             if resolved.is_none()
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
@@ -133,7 +137,13 @@ impl<'a> InferCtx<'a> {
             .iter()
             .map(|&a| self.expr_types[a.0 as usize])
             .collect();
-        let ret = self.construct_from_ty(expr_id, callee_ty, &arg_tys);
+        let mut ret = self.construct_from_ty(expr_id, callee_ty, &arg_tys);
+        if let Ty::Object(obj) = self.store.get(ret)
+            && let Some(nom) = obj.nominal
+            && let Some(hydrated) = self.store.hydrate_nominal(nom)
+        {
+            ret = hydrated;
+        }
         if let Ty::Object(obj) = self.store.get(ret)
             && !obj.init_fields.is_empty()
         {
@@ -326,19 +336,34 @@ impl<'a> InferCtx<'a> {
                 continue;
             };
             let delta_ty = import_ty(&mut self.store, exp_ty);
+            let is_unknown_delta = matches!(self.store.get(delta_ty), Ty::Unknown);
             if let Some(target_path) = self.extract_access_path(arg_expr) {
                 if let Some(b) = target_path.as_binding() {
+                    let cur_obj = env.get_binding(b);
+                    if is_unknown_delta
+                        && let Some(existing) =
+                            crate::builtins::lookup_member_on_type(&mut self.store, cur_obj, prop)
+                        && !matches!(self.store.get(existing), Ty::Unknown)
+                    {
+                        continue;
+                    }
                     let field_path = crate::infer::flow::AccessPath::member(
                         crate::infer::flow::AccessRoot::Binding(b),
                         prop.clone(),
                     );
                     env.invalidate_path_prefix(&field_path);
-                    let cur_obj = env.get_binding(b);
                     let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
                     env.set_binding(b, updated);
                 } else if !target_path.props.is_empty()
                     && let Some(outer_ty) = env.get_path(&target_path)
                 {
+                    if is_unknown_delta
+                        && let Some(existing) =
+                            crate::builtins::lookup_member_on_type(&mut self.store, outer_ty, prop)
+                        && !matches!(self.store.get(existing), Ty::Unknown)
+                    {
+                        continue;
+                    }
                     let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
                     env.narrow_path(target_path, updated);
                 }
@@ -431,9 +456,20 @@ impl<'a> InferCtx<'a> {
                 self.apply_guard_atom_narrowing(&target, &atom, env);
             }
         }
+        let eval_has_void = match self.store.get(eval_res.ret) {
+            Ty::Void => true,
+            Ty::Union(ms) => ms.iter().any(|&m| matches!(self.store.get(m), Ty::Void)),
+            _ => false,
+        };
+        let sig_has_void_or_undef = match self.store.get(sig.ret) {
+            Ty::Void | Ty::Undefined => true,
+            Ty::Union(ms) => ms
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Void | Ty::Undefined)),
+            _ => false,
+        };
         if !matches!(self.store.get(eval_res.ret), Ty::Unknown)
-            && (!matches!(self.store.get(eval_res.ret), Ty::Void)
-                || matches!(self.store.get(sig.ret), Ty::Void | Ty::Unknown))
+            && (!eval_has_void || sig_has_void_or_undef)
         {
             return Some(eval_res.ret);
         }

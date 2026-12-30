@@ -1,0 +1,289 @@
+use lyze_hir::{Expr, ExprId};
+
+use crate::infer::{FlowEnv, InferCtx};
+use crate::ty::{ArityMode, CallableTy, FnSig, ParamTy, Ty, TypeId, TypeStore};
+
+impl<'a> InferCtx<'a> {
+    pub(super) fn try_infer_promise_new(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+        expected: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let &exec_expr = args.first()?;
+        let Expr::Function(exec_fn) = self.hir.exprs[exec_expr.0 as usize].clone() else {
+            return None;
+        };
+        let expected_inner = expected.and_then(|exp| match self.store.get(exp) {
+            Ty::Promise(inner) if !matches!(self.store.get(*inner), Ty::Unknown | Ty::Never) => {
+                Some(*inner)
+            }
+            _ => None,
+        });
+        let resolve_binding = exec_fn.params.first().and_then(|p| p.binding);
+        let only_zero_arg_resolve =
+            resolve_binding.is_some_and(|rb| self.fn_calls_binding_zero_arg_only(&exec_fn, rb));
+        let resolve_inner = expected_inner.unwrap_or(if only_zero_arg_resolve {
+            TypeStore::VOID
+        } else {
+            TypeStore::UNKNOWN
+        });
+        let resolve_sig = FnSig::simple(
+            vec![ParamTy {
+                name: "value".into(),
+                ty: if only_zero_arg_resolve {
+                    TypeStore::VOID
+                } else {
+                    resolve_inner
+                },
+                optional: true,
+            }],
+            None,
+            TypeStore::VOID,
+        );
+        let resolve_ty = self.store.function(resolve_sig);
+        let reject_sig = FnSig::simple(
+            vec![ParamTy {
+                name: "reason".into(),
+                ty: TypeStore::DYNAMIC_PARAM,
+                optional: true,
+            }],
+            None,
+            TypeStore::VOID,
+        );
+        let reject_ty = self.store.function(reject_sig);
+        let ctx_sig = FnSig::simple(
+            vec![
+                ParamTy {
+                    name: "resolve".into(),
+                    ty: resolve_ty,
+                    optional: false,
+                },
+                ParamTy {
+                    name: "reject".into(),
+                    ty: reject_ty,
+                    optional: false,
+                },
+            ],
+            None,
+            TypeStore::VOID,
+        );
+        let exec_ty = self.infer_sync_callback(&exec_fn, env, Some(&ctx_sig));
+        self.record_expr(exec_expr, exec_ty);
+        for &extra in args.iter().skip(1) {
+            let _ = self.infer_expr(extra, env, None);
+        }
+        if let Some(&g_ty) = self.globals.get("Promise") {
+            self.record_expr(callee, g_ty);
+        }
+        Some(if resolve_inner != TypeStore::UNKNOWN {
+            self.store.promise(resolve_inner)
+        } else {
+            self.store.promise(TypeStore::UNKNOWN)
+        })
+    }
+
+    pub(super) fn infer_proxy_new(&mut self, args: &[ExprId], env: &FlowEnv) -> Option<TypeId> {
+        let &target_expr = args.first()?;
+        let target_ty = self.expr_types[target_expr.0 as usize];
+        let handler_expr = args.get(1).copied();
+        let handler_ty = handler_expr.map(|he| self.expr_types[he.0 as usize]);
+        let apply_ret = handler_ty.and_then(|ht| {
+            let apply_m = crate::builtins::lookup_member_on_type(&mut self.store, ht, "apply")?;
+            if let Ty::Callable(c) = self.store.get(apply_m)
+                && let Some(sig) = c.call_sigs.first()
+            {
+                let r = sig.ret;
+                return Some(if matches!(self.store.get(r), Ty::Void | Ty::Unknown) {
+                    TypeStore::DYNAMIC_UNRESOLVED
+                } else {
+                    r
+                });
+            }
+            None
+        });
+        let mut delegated_props = Vec::new();
+        if let Some(he) = handler_expr
+            && let Expr::Object(hprops) = &self.hir.exprs[he.0 as usize]
+        {
+            for hp in hprops {
+                if let lyze_hir::ObjectProp::Prop { key, value } = hp
+                    && key.as_ref() == "get"
+                    && let Expr::Function(get_fn) = &self.hir.exprs[value.0 as usize]
+                    && let Some(delegate_ty) = self.extract_reflect_get_delegate(get_fn, env)
+                {
+                    match self.store.get(delegate_ty) {
+                        Ty::Object(o) => delegated_props.extend(o.properties.clone()),
+                        Ty::Callable(c) => {
+                            delegated_props.extend(c.static_props.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(ret_ty) = apply_ret {
+            let mut call_sig = FnSig::simple(vec![], Some(TypeStore::DYNAMIC_PARAM), ret_ty);
+            call_sig.arity = ArityMode::PlainJs;
+            call_sig.summary = None;
+            let mut static_props = delegated_props;
+            let mut nominal = None;
+            match self.store.get(target_ty) {
+                Ty::Callable(c) => {
+                    static_props.extend(c.static_props.clone());
+                    nominal = c.nominal;
+                }
+                Ty::Object(o) => {
+                    static_props.extend(o.properties.clone());
+                    nominal = o.nominal;
+                }
+                _ => {}
+            }
+            return Some(self.store.callable(CallableTy {
+                call_sigs: vec![call_sig],
+                ctor_sigs: Vec::new(),
+                is_abstract_ctor: false,
+                static_props,
+                prototype_ty: None,
+                nominal,
+                open: true,
+            }));
+        }
+        if let Ty::Callable(mut c) = self.store.get(target_ty).clone() {
+            c.static_props.extend(delegated_props);
+            c.open = true;
+            return Some(self.store.callable(c));
+        }
+        if let Ty::Object(mut o) = self.store.get(target_ty).clone() {
+            o.properties.extend(delegated_props);
+            o.open = true;
+            return Some(self.store.intern(Ty::Object(o)));
+        }
+        Some(self.store.open_object(delegated_props, None, None))
+    }
+
+    fn fn_calls_binding_zero_arg_only(
+        &self,
+        func: &lyze_hir::FunctionData,
+        binding: lyze_hir::BindingId,
+    ) -> bool {
+        let mut saw_zero = false;
+        let mut ok = true;
+        if let Some(e) = func.expr_body {
+            self.scan_zero_arg_calls_in_expr(e, binding, &mut saw_zero, &mut ok);
+        }
+        self.scan_zero_arg_calls_in_stmts(&func.body, binding, &mut saw_zero, &mut ok);
+        saw_zero && ok
+    }
+
+    fn scan_zero_arg_calls_in_stmts(
+        &self,
+        stmts: &[lyze_hir::StmtId],
+        binding: lyze_hir::BindingId,
+        saw_zero: &mut bool,
+        ok: &mut bool,
+    ) {
+        for &sid in stmts {
+            if !*ok {
+                return;
+            }
+            match &self.hir.stmts[sid.0 as usize] {
+                lyze_hir::Stmt::Expr(e) | lyze_hir::Stmt::Return(Some(e)) => {
+                    self.scan_zero_arg_calls_in_expr(*e, binding, saw_zero, ok);
+                }
+                lyze_hir::Stmt::Block(ss) => {
+                    self.scan_zero_arg_calls_in_stmts(ss, binding, saw_zero, ok);
+                }
+                lyze_hir::Stmt::If {
+                    consequent,
+                    alternate,
+                    ..
+                } => {
+                    self.scan_zero_arg_calls_in_stmts(&[*consequent], binding, saw_zero, ok);
+                    if let Some(a) = alternate {
+                        self.scan_zero_arg_calls_in_stmts(&[*a], binding, saw_zero, ok);
+                    }
+                }
+                lyze_hir::Stmt::VarDecl { declarators, .. } => {
+                    for d in declarators {
+                        if let Some(init) = d.init {
+                            self.scan_zero_arg_calls_in_expr(init, binding, saw_zero, ok);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_zero_arg_calls_in_expr(
+        &self,
+        eid: ExprId,
+        binding: lyze_hir::BindingId,
+        saw_zero: &mut bool,
+        ok: &mut bool,
+    ) {
+        if !*ok {
+            return;
+        }
+        match &self.hir.exprs[eid.0 as usize] {
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved == Some(binding)
+                {
+                    if args.is_empty() {
+                        *saw_zero = true;
+                    } else {
+                        *ok = false;
+                    }
+                    return;
+                }
+                self.scan_zero_arg_calls_in_expr(*callee, binding, saw_zero, ok);
+                for &a in args {
+                    self.scan_zero_arg_calls_in_expr(a.expr_id(), binding, saw_zero, ok);
+                }
+            }
+            Expr::Ident { ref_id } => {
+                if self.hir.references[ref_id.0 as usize].resolved == Some(binding) {
+                    *ok = false;
+                }
+            }
+            Expr::Function(f) => {
+                if let Some(e) = f.expr_body {
+                    self.scan_zero_arg_calls_in_expr(e, binding, saw_zero, ok);
+                }
+                self.scan_zero_arg_calls_in_stmts(&f.body, binding, saw_zero, ok);
+            }
+            _ => {}
+        }
+    }
+
+    fn extract_reflect_get_delegate(
+        &self,
+        func: &lyze_hir::FunctionData,
+        env: &FlowEnv,
+    ) -> Option<TypeId> {
+        for &sid in &func.body {
+            if let lyze_hir::Stmt::Return(Some(eid)) = self.hir.stmts[sid.0 as usize]
+                && let Expr::Call { callee, args, .. } = &self.hir.exprs[eid.0 as usize]
+                && let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize]
+                && prop.as_ref() == "get"
+                && let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize]
+                && self.hir.references[ref_id.0 as usize].name.as_ref() == "Reflect"
+                && let Some(&arg0) = args.first()
+            {
+                let ae = arg0.expr_id();
+                if let Expr::Ident { ref_id } = &self.hir.exprs[ae.0 as usize]
+                    && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                {
+                    let ty = env.get_binding(b);
+                    if !matches!(self.store.get(ty), Ty::Unknown) {
+                        return Some(ty);
+                    }
+                }
+            }
+        }
+        None
+    }
+}

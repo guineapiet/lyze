@@ -33,7 +33,7 @@ impl<'a> InferCtx<'a> {
                 );
             }
             if let Some(Some(p_nom)) = self.super_parent_stack.last().copied()
-                && let Some(p_inst) = self.store.nominal_instance_ty(p_nom)
+                && let Some(p_inst) = self.store.hydrate_nominal(p_nom)
             {
                 self.record_expr(object, p_inst)
             } else {
@@ -165,7 +165,7 @@ impl<'a> InferCtx<'a> {
         while let Some(nom) = cur {
             let prop_vis = self
                 .store
-                .nominal_instance_ty(nom)
+                .hydrate_nominal(nom)
                 .and_then(|inst| match self.store.get(inst) {
                     Ty::Object(o) => o
                         .properties

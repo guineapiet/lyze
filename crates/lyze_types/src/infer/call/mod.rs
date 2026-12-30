@@ -1,4 +1,5 @@
 mod construct;
+mod construct_special;
 mod hof;
 mod member;
 mod regex;
@@ -371,6 +372,7 @@ impl<'a> InferCtx<'a> {
                         self.store.get(m),
                         Ty::Callable(_) | Ty::Any | Ty::Dynamic(_) | Ty::Error
                     ) || (!self.options.strict && matches!(self.store.get(m), Ty::Unknown))
+                        || matches!(self.store.get(m), Ty::Object(o) if o.properties.iter().any(|p| p.name.as_ref() == "call"))
                 });
                 if !all_callable {
                     for &a in &arg_ids {
@@ -583,23 +585,29 @@ impl<'a> InferCtx<'a> {
                 self.record_declared_sync_throws(expr_id, &sig.throws);
             }
         }
-        if let Some(ret) = summary_ret {
-            return ret;
-        }
         if sig.returns_this
             && let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
         {
-            let recv_ty = self
-                .expr_types
-                .get(recv.0 as usize)
-                .copied()
-                .unwrap_or(TypeStore::UNKNOWN);
+            let recv_ty = if matches!(self.hir.exprs[recv.0 as usize], Expr::Super) {
+                self.this_stack
+                    .last()
+                    .copied()
+                    .unwrap_or(TypeStore::UNKNOWN)
+            } else {
+                self.expr_types
+                    .get(recv.0 as usize)
+                    .copied()
+                    .unwrap_or(TypeStore::UNKNOWN)
+            };
             let non_null_recv = self.store.remove_nullish(recv_ty);
             if matches!(self.store.get(non_null_recv), Ty::Object(o) if o.nominal.is_some())
                 && self.store.is_assignable(non_null_recv, sig.ret)
             {
                 return non_null_recv;
             }
+        }
+        if let Some(ret) = summary_ret {
+            return ret;
         }
         self.instantiate_sig_ret(sig, &arg_tys)
     }

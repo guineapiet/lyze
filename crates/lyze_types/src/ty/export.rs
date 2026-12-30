@@ -105,7 +105,7 @@ pub enum ExportedTy {
 
 #[derive(Clone, Debug, Default)]
 pub struct ExportArena {
-    pub nominals: Vec<ExportedNominalDef>,
+    pub nominals: Vec<std::sync::Arc<ExportedNominalDef>>,
     seen: HashMap<NominalKey, usize>,
 }
 
@@ -191,9 +191,15 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
     if matches!(key.origin, NominalOrigin::Stdlib) || arena.seen.contains_key(&key) {
         return;
     }
+    if let Some(pending) = store.take_pending_nominal(nom) {
+        let slot = arena.nominals.len();
+        arena.seen.insert(key, slot);
+        arena.nominals.push(std::sync::Arc::clone(pending));
+        return;
+    }
     let slot = arena.nominals.len();
     arena.seen.insert(key.clone(), slot);
-    arena.nominals.push(ExportedNominalDef {
+    arena.nominals.push(std::sync::Arc::new(ExportedNominalDef {
         key: key.clone(),
         parent: None,
         properties: Vec::new(),
@@ -201,7 +207,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         number_index: None,
         open: false,
         init_fields: Vec::new(),
-    });
+    }));
     let parent_nom = store.nominal_parent(nom);
     let parent_key = parent_nom.map(|p| {
         export_nominal_into_arena(store, p, arena);
@@ -245,7 +251,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
             })
             .collect();
     }
-    arena.nominals[slot] = ExportedNominalDef {
+    arena.nominals[slot] = std::sync::Arc::new(ExportedNominalDef {
         key,
         parent: parent_key,
         properties,
@@ -253,7 +259,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         number_index,
         open,
         init_fields,
-    };
+    });
 }
 
 fn export_ty_inline(
@@ -363,13 +369,15 @@ fn export_ty_inline(
                                         seen_nominals,
                                         Some(a),
                                     );
-                                    a.nominals[slot].properties.push(ExportedPropTy {
-                                        name: p.name.clone(),
-                                        ty,
-                                        optional: p.optional,
-                                        readonly: p.readonly,
-                                        visibility: p.visibility,
-                                    });
+                                    std::sync::Arc::make_mut(&mut a.nominals[slot])
+                                        .properties
+                                        .push(ExportedPropTy {
+                                            name: p.name.clone(),
+                                            ty,
+                                            optional: p.optional,
+                                            readonly: p.readonly,
+                                            visibility: p.visibility,
+                                        });
                                 }
                             }
                         }

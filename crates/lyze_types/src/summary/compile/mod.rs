@@ -1,10 +1,11 @@
+mod deltas;
 mod finish;
 mod havoc;
 mod slice;
 
 use std::collections::{BTreeMap, HashMap};
 
-use lyze_hir::{AssignTarget, BinaryOp, BindingId, Expr, ExprId, FunctionData, LogicalOp, UnaryOp};
+use lyze_hir::{BinaryOp, BindingId, Expr, ExprId, FunctionData, LogicalOp, UnaryOp};
 
 use crate::domain::{BigIntDomain, CmpMask, NumDomain, StrDomain};
 use crate::ty::{ExportedTy, TypeId, TypeStore};
@@ -24,6 +25,7 @@ pub struct CompiledSummary {
 pub(super) struct SummaryCompiler<'a> {
     hir: &'a lyze_hir::HirUnit,
     store: &'a TypeStore,
+    expr_types: &'a [TypeId],
     known_summaries: &'a HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     fn_name: &'a str,
     nodes: Vec<SymNode>,
@@ -50,6 +52,7 @@ impl<'a> SummaryCompiler<'a> {
     fn new(
         hir: &'a lyze_hir::HirUnit,
         store: &'a TypeStore,
+        expr_types: &'a [TypeId],
         known_summaries: &'a HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
         fn_name: &'a str,
         func: &FunctionData,
@@ -71,6 +74,7 @@ impl<'a> SummaryCompiler<'a> {
         Self {
             hir,
             store,
+            expr_types,
             known_summaries,
             fn_name,
             nodes,
@@ -361,100 +365,8 @@ impl<'a> SummaryCompiler<'a> {
 
                 self.intern_const(ExportedTy::Unknown)
             }
-            Expr::Assign {
-                target: AssignTarget::Member { object, prop },
-                op,
-                value,
-            } => {
-                let obj = self.compile_expr(object, path_guard);
-                let rhs = self.compile_expr(value, path_guard);
-                let val = if matches!(op, lyze_hir::AssignOp::AddAssign) {
-                    let prev = self.intern_node(SymNode::Prop {
-                        base: obj,
-                        key: prop.clone(),
-                    });
-                    self.intern_node(SymNode::Binary {
-                        op: SymBinOp::JsAdd,
-                        lhs: prev,
-                        rhs,
-                    })
-                } else {
-                    rhs
-                };
-                if let Some(pidx) = self.sym_param_index(obj) {
-                    self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
-                        ParamMutation::ReadOnly => ParamMutation::PropWrite,
-                        other => other,
-                    };
-                    let delta_ty = match self.nodes.get(val.0 as usize) {
-                        Some(SymNode::Const(exp_ty)) => exp_ty.clone(),
-                        _ => ExportedTy::Unknown,
-                    };
-                    let key_idx = pidx as u8;
-                    if let Some(slot) = self
-                        .param_field_deltas
-                        .iter_mut()
-                        .find(|(i, k, _)| *i == key_idx && k == &prop)
-                    {
-                        slot.2 = finish::union_exported_ty(slot.2.clone(), delta_ty);
-                    } else if self.param_field_deltas.len() < 16 {
-                        self.param_field_deltas
-                            .push((key_idx, prop.clone(), delta_ty));
-                    }
-                }
-                if matches!(self.hir.exprs[object.0 as usize], Expr::This) {
-                    self.this_field_syms.insert(prop.clone(), val);
-                    let delta_opt = match self.nodes.get(val.0 as usize).cloned() {
-                        Some(SymNode::Const(exp_ty))
-                            if !matches!(
-                                exp_ty,
-                                ExportedTy::Null
-                                    | ExportedTy::Undefined
-                                    | ExportedTy::Unknown
-                                    | ExportedTy::Never
-                            ) =>
-                        {
-                            Some(exp_ty)
-                        }
-                        _ => None,
-                    };
-                    if let Some(exp_ty) = delta_opt {
-                        if let Some(slot) =
-                            self.this_field_deltas.iter_mut().find(|(k, _)| k == &prop)
-                        {
-                            slot.1 = exp_ty;
-                        } else if self.this_field_deltas.len() < 8 {
-                            self.this_field_deltas.push((prop, exp_ty));
-                        }
-                    }
-                }
-                val
-            }
-            Expr::Assign {
-                target:
-                    AssignTarget::Binding {
-                        binding: Some(b), ..
-                    },
-                op,
-                value,
-            } => {
-                let rhs = self.compile_expr(value, path_guard);
-                let val = if matches!(op, lyze_hir::AssignOp::AddAssign) {
-                    let prev = self
-                        .local_syms
-                        .get(&b)
-                        .copied()
-                        .unwrap_or_else(|| self.intern_const(ExportedTy::Unknown));
-                    self.intern_node(SymNode::Binary {
-                        op: SymBinOp::JsAdd,
-                        lhs: prev,
-                        rhs,
-                    })
-                } else {
-                    rhs
-                };
-                self.local_syms.insert(b, val);
-                val
+            Expr::Assign { target, op, value } => {
+                self.compile_assign_expr(target, op, value, path_guard)
             }
             _ => self.intern_const(ExportedTy::Unknown),
         }
@@ -623,12 +535,13 @@ impl<'a> SummaryCompiler<'a> {
 pub fn compile_fn_summary(
     hir: &lyze_hir::HirUnit,
     store: &TypeStore,
+    expr_types: &[TypeId],
     known_summaries: &HashMap<BindingId, Option<Box<ExportedFnSummary>>>,
     fn_name: &str,
     func: &FunctionData,
     jsdoc_throws: &[TypeId],
 ) -> CompiledSummary {
-    let mut compiler = SummaryCompiler::new(hir, store, known_summaries, fn_name, func);
+    let mut compiler = SummaryCompiler::new(hir, store, expr_types, known_summaries, fn_name, func);
     for (i, p) in func.params.iter().enumerate() {
         if let Some(def_expr) = p.default {
             let param_sym = compiler.intern_node(SymNode::Param(i as u16));

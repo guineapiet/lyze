@@ -239,7 +239,7 @@ impl<'a> InferCtx<'a> {
                 args,
                 optional,
             } => self.infer_call(expr_id, callee, &args, optional, env),
-            Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env),
+            Expr::New { callee, args } => self.infer_new(expr_id, callee, &args, env, contextual),
             Expr::Sequence(exprs) => {
                 let mut last = TypeStore::UNDEFINED;
                 for e in exprs {

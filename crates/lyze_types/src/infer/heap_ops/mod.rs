@@ -324,7 +324,14 @@ impl<'a> InferCtx<'a> {
     ) -> Option<TypeId> {
         let summary = method_sig.summary.as_ref()?;
         let recv_alloc = self.expr_alloc_id(receiver, env);
-        let base_recv_ty = self.expr_types[receiver.0 as usize];
+        let base_recv_ty = if matches!(self.hir.exprs[receiver.0 as usize], Expr::Super) {
+            self.this_stack
+                .last()
+                .copied()
+                .unwrap_or(self.expr_types[receiver.0 as usize])
+        } else {
+            self.expr_types[receiver.0 as usize]
+        };
         let this_ty = if let Some(alloc) = recv_alloc
             && let Some(HeapFact::Instance(inst)) = env.heap.get(alloc)
         {

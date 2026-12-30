@@ -139,7 +139,7 @@ export function use(a) {
     );
     let hir = unit_hir(&db, JsUnit::Standalone(file));
     let opts = InferOptions {
-        imported_nominals: defs,
+        imported_nominals: defs.into_iter().map(std::sync::Arc::new).collect(),
         ..InferOptions::default()
     };
     let res = infer_unit(&hir, &opts);

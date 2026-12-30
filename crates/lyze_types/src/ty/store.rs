@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
+use super::export::ExportedNominalDef;
 use super::{
     ArityMode, CallableTy, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, ObjectTy,
     PropTy, PropVisibility, Ty, TypeId,
@@ -15,6 +17,7 @@ pub struct TypeStore {
     pub(super) nominal_parents: Vec<Option<NominalId>>,
     pub(super) nominal_by_key: HashMap<NominalKey, NominalId>,
     pub(super) nominal_instance_tys: Vec<Option<TypeId>>,
+    pub(super) pending_nominals: HashMap<NominalId, Arc<ExportedNominalDef>>,
 }
 
 impl Default for TypeStore {
@@ -50,6 +53,7 @@ impl TypeStore {
             nominal_parents: Vec::new(),
             nominal_by_key: HashMap::new(),
             nominal_instance_tys: Vec::new(),
+            pending_nominals: HashMap::new(),
         };
         let pre = [
             Ty::Number,

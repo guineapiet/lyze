@@ -1,6 +1,7 @@
 mod ctor;
 mod harvest;
 mod methods;
+mod skeleton;
 mod statics;
 
 use std::collections::{BTreeMap, HashSet};

@@ -164,12 +164,71 @@ fn expr_refs_binding(hir: &HirUnit, eid: ExprId, binding: BindingId) -> bool {
     }
 }
 
-pub(super) fn param_undef_guarded_in_body(
+pub(super) fn param_undef_guarded_in_fn(
+    hir: &HirUnit,
+    func: &FunctionData,
+    binding: BindingId,
+) -> bool {
+    func.expr_body
+        .is_some_and(|e| expr_guards_undef_in_expr(hir, e, binding))
+        || stmts_guard_undef(hir, &func.body, binding)
+}
+
+pub(super) fn param_is_conditionally_used_in_body(
     hir: &HirUnit,
     body: &[StmtId],
     binding: BindingId,
 ) -> bool {
-    stmts_guard_undef(hir, body, binding)
+    let mut top_if_matches = false;
+    let mut used_outside = false;
+    let mut saw_early_return_guard = false;
+    let mut used_before_guard = false;
+    for &sid in body {
+        match &hir.stmts[sid.0 as usize] {
+            Stmt::If {
+                test,
+                consequent,
+                alternate,
+            } => {
+                if expr_refs_binding(hir, *test, binding) {
+                    return true;
+                }
+                if !saw_early_return_guard
+                    && alternate.is_none()
+                    && stmt_always_returns(hir, *consequent)
+                {
+                    if !used_before_guard && !stmt_refs_binding(hir, *consequent, binding) {
+                        saw_early_return_guard = true;
+                    }
+                    continue;
+                }
+                let in_cons = stmt_refs_binding(hir, *consequent, binding);
+                let in_alt = alternate.is_some_and(|a| stmt_refs_binding(hir, a, binding));
+                if in_cons != in_alt {
+                    top_if_matches = true;
+                } else if in_cons || in_alt {
+                    used_outside = true;
+                }
+            }
+            _ => {
+                if stmt_refs_binding(hir, sid, binding) {
+                    used_outside = true;
+                    if !saw_early_return_guard {
+                        used_before_guard = true;
+                    }
+                }
+            }
+        }
+    }
+    saw_early_return_guard || (top_if_matches && !used_outside)
+}
+
+fn stmt_always_returns(hir: &HirUnit, sid: StmtId) -> bool {
+    match &hir.stmts[sid.0 as usize] {
+        Stmt::Return(_) | Stmt::Throw(_) => true,
+        Stmt::Block(ss) => ss.iter().any(|&s| stmt_always_returns(hir, s)),
+        _ => false,
+    }
 }
 
 fn stmts_guard_undef(hir: &HirUnit, stmts: &[StmtId], binding: BindingId) -> bool {
@@ -231,6 +290,7 @@ fn expr_guards_undef_in_expr(hir: &HirUnit, eid: ExprId, binding: BindingId) -> 
         Expr::Conditional { test, .. } => {
             expr_checks_undef(hir, *test, binding) || expr_checks_truthy(hir, *test, binding)
         }
+        Expr::Member { object, .. } => expr_guards_undef_in_expr(hir, *object, binding),
         Expr::Logical { left, right, .. } => {
             is_binding_ident(hir, *left, binding)
                 || expr_checks_undef(hir, *left, binding)
@@ -484,31 +544,32 @@ impl<'a> InferCtx<'a> {
         jsdoc: Option<&JsDocInfo>,
     ) -> FnSig {
         let mut params = Vec::new();
+        let mut param_doc_exprs: Vec<(Option<BindingId>, Option<&TypeExpr>)> = Vec::new();
         let mut rest_param = None;
         let param_count = func.params.len().max(jsdoc.map_or(0, |j| j.params.len()));
         for i in 0..param_count {
-            let (param_name, doc_param, ast_rest, ast_default) = if let Some(p) = func.params.get(i)
-            {
-                let pname = p
-                    .binding
-                    .map(|b| self.hir.bindings[b.0 as usize].name.clone())
-                    .unwrap_or_else(|| "_".into());
-                let dp = jsdoc.and_then(|j| {
-                    j.params
-                        .iter()
-                        .find(|dp| dp.name == pname)
-                        .or_else(|| j.params.get(i))
-                });
-                (pname, dp, p.is_rest, p.default.is_some())
-            } else {
-                let Some(dp) = jsdoc.and_then(|j| j.params.get(i)) else {
-                    continue;
+            let (param_name, doc_param, binding, ast_rest, ast_default) =
+                if let Some(p) = func.params.get(i) {
+                    let pname = p
+                        .binding
+                        .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                        .unwrap_or_else(|| "_".into());
+                    let dp = jsdoc.and_then(|j| {
+                        j.params
+                            .iter()
+                            .find(|dp| dp.name == pname)
+                            .or_else(|| j.params.get(i))
+                    });
+                    (pname, dp, p.binding, p.is_rest, p.default.is_some())
+                } else {
+                    let Some(dp) = jsdoc.and_then(|j| j.params.get(i)) else {
+                        continue;
+                    };
+                    if dp.name.contains('.') {
+                        continue;
+                    }
+                    (dp.name.clone(), Some(dp), None, false, false)
                 };
-                if dp.name.contains('.') {
-                    continue;
-                }
-                (dp.name.clone(), Some(dp), false, false)
-            };
             let doc_ty = doc_param
                 .and_then(|dp| dp.ty.as_ref())
                 .map(|expr| self.eval_type(expr));
@@ -528,6 +589,32 @@ impl<'a> InferCtx<'a> {
                     ty,
                     optional: is_optional,
                 });
+                param_doc_exprs.push((binding, doc_param.and_then(|dp| dp.ty.as_ref())));
+            }
+        }
+        if !func.is_arrow
+            && rest_param.is_none()
+            && super::func_summary::fn_uses_arguments(self.hir, func)
+        {
+            rest_param = Some(self.unannotated_param_ty());
+        }
+        if !self.options.strict && jsdoc.is_some() {
+            for i in (0..params.len()).rev() {
+                if params[i].optional {
+                    continue;
+                }
+                let (binding, doc_expr) = param_doc_exprs[i];
+                let nullable_doc = doc_expr.is_some_and(is_optional_jsdoc_type);
+                let unused = binding.is_some_and(|b| param_is_unused_in_fn(self.hir, func, b));
+                let undef_guarded =
+                    binding.is_some_and(|b| param_undef_guarded_in_fn(self.hir, func, b));
+                let cond_used = binding
+                    .is_some_and(|b| param_is_conditionally_used_in_body(self.hir, &func.body, b));
+                if nullable_doc || unused || undef_guarded || cond_used {
+                    params[i].optional = true;
+                } else {
+                    break;
+                }
             }
         }
         let ret = if let Some(exp) = jsdoc

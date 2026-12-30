@@ -1,15 +1,18 @@
+use std::sync::Arc;
+
 use super::export::{ExportedFnSig, ExportedNominalDef, ExportedTy};
 use super::{
     CallableTy, DynamicReason, FnSig, NominalOrigin, ParamTy, PropTy, Ty, TypeId, TypeStore,
 };
 
-pub fn import_nominal_arena(store: &mut TypeStore, defs: &[ExportedNominalDef]) {
+pub fn import_nominal_arena(store: &mut TypeStore, defs: &[Arc<ExportedNominalDef>]) {
     let mut ids = Vec::with_capacity(defs.len());
     for def in defs {
         let id = store.new_nominal_with_key(def.key.clone(), None);
         let placeholder =
             store.object_with_init(Vec::new(), None, None, Some(id), Vec::new(), def.open);
         store.set_nominal_instance_ty(id, placeholder);
+        store.pending_nominals.insert(id, Arc::clone(def));
         ids.push(id);
     }
     for (def, &id) in defs.iter().zip(ids.iter()) {
@@ -22,35 +25,6 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[ExportedNominalDef]) 
             };
             store.set_nominal_parent(id, parent_id);
         }
-    }
-    for (def, &nom) in defs.iter().zip(ids.iter()) {
-        let properties: Vec<PropTy> = def
-            .properties
-            .iter()
-            .map(|p| PropTy {
-                name: p.name.clone(),
-                ty: import_ty(store, &p.ty),
-                optional: p.optional,
-                readonly: p.readonly,
-                visibility: p.visibility,
-            })
-            .collect();
-        let string_index = def.string_index.as_deref().map(|i| import_ty(store, i));
-        let number_index = def.number_index.as_deref().map(|i| import_ty(store, i));
-        let init_fields = def
-            .init_fields
-            .iter()
-            .map(|(k, v)| (k.clone(), import_ty(store, v)))
-            .collect();
-        let inst_ty = store.object_with_init(
-            properties,
-            string_index,
-            number_index,
-            Some(nom),
-            init_fields,
-            def.open,
-        );
-        store.set_nominal_instance_ty(nom, inst_ty);
     }
 }
 
@@ -142,7 +116,9 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
                 init_fields,
                 obj.open,
             );
-            if let Some(nom) = nominal {
+            if let Some(nom) = nominal
+                && !store.is_nominal_pending(nom)
+            {
                 let should_set = match store.nominal_instance_ty(nom) {
                     None => true,
                     Some(prev) => match store.get(prev) {

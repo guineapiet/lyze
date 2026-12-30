@@ -230,9 +230,12 @@ impl<'a> InferCtx<'a> {
                 let unused = binding
                     .is_some_and(|b| super::func_params::param_is_unused_in_fn(self.hir, func, b));
                 let undef_guarded = binding.is_some_and(|b| {
-                    super::func_params::param_undef_guarded_in_body(self.hir, &func.body, b)
+                    super::func_params::param_undef_guarded_in_fn(self.hir, func, b)
                 });
-                if nullable_doc || unused || undef_guarded {
+                let cond_used = binding.is_some_and(|b| {
+                    super::func_params::param_is_conditionally_used_in_body(self.hir, &func.body, b)
+                });
+                if nullable_doc || unused || undef_guarded || cond_used {
                     params[i].optional = true;
                 } else {
                     break;
@@ -301,8 +304,14 @@ impl<'a> InferCtx<'a> {
                     is_async: func.is_async,
                 }))
             };
-            let returns_this =
-                is_method && !func.is_arrow && super::func_summary::fn_returns_this(self.hir, func);
+            let returns_this = is_method
+                && !func.is_arrow
+                && super::func_summary::fn_returns_this_with_lookup(
+                    self.hir,
+                    func,
+                    &self.store,
+                    self.current_class_nominal.last().copied(),
+                );
             return self.store.function(FnSig {
                 params,
                 rest_param,
@@ -383,6 +392,7 @@ impl<'a> InferCtx<'a> {
         let compiled = compile_fn_summary(
             self.hir,
             &self.store,
+            &self.expr_types,
             &self.fn_summaries,
             &fn_name,
             func,
@@ -536,8 +546,14 @@ impl<'a> InferCtx<'a> {
             None
         };
 
-        let returns_this =
-            is_method && !func.is_arrow && super::func_summary::fn_returns_this(self.hir, func);
+        let returns_this = is_method
+            && !func.is_arrow
+            && super::func_summary::fn_returns_this_with_lookup(
+                self.hir,
+                func,
+                &self.store,
+                self.current_class_nominal.last().copied(),
+            );
 
         self.store.function(FnSig {
             params,

@@ -8,6 +8,11 @@ use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resol
 use super::{HostContext, HostContextKind};
 
 pub(crate) fn canonical_importmap_host(db: &dyn Db, html: SourceFile) -> SourceFile {
+    *canonical_importmap_host_tracked(db, html)
+}
+
+#[salsa::tracked]
+fn canonical_importmap_host_tracked(db: &dyn Db, html: SourceFile) -> SourceFile {
     let target_map = lyze_resolve::document_import_map(db, html);
     if !target_map.map.scopes.is_empty() {
         return html;
@@ -15,10 +20,7 @@ pub(crate) fn canonical_importmap_host(db: &dyn Db, html: SourceFile) -> SourceF
     let target_dir = html.path(db).parent();
     let target_base = html_structure(db, html).base_href.clone();
     let mut best = html;
-    for candidate in db.all_files() {
-        if candidate.kind(db) != FileKind::Html {
-            continue;
-        }
+    for candidate in sorted_html_files(db).iter().copied() {
         if candidate.path(db) >= best.path(db) {
             continue;
         }
@@ -36,19 +38,28 @@ pub(crate) fn canonical_importmap_host(db: &dyn Db, html: SourceFile) -> SourceF
     best
 }
 
-pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
-    if file.kind(db) == FileKind::Html {
-        return HostContext::new(db, HostContextKind::HtmlHost(file));
-    }
-
+#[salsa::tracked]
+fn sorted_html_files(db: &dyn Db) -> Arc<Vec<SourceFile>> {
     let mut html_files: Vec<SourceFile> = db
         .all_files()
         .into_iter()
         .filter(|&f| f.kind(db) == FileKind::Html)
         .collect();
     html_files.sort_by(|a, b| a.path(db).cmp(b.path(db)));
+    Arc::new(html_files)
+}
 
-    for html in html_files {
+pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
+    *host_context_for_file_tracked(db, file)
+}
+
+#[salsa::tracked]
+fn host_context_for_file_tracked<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
+    if file.kind(db) == FileKind::Html {
+        return HostContext::new(db, HostContextKind::HtmlHost(file));
+    }
+
+    for html in sorted_html_files(db).iter().copied() {
         if html_reachable_modules(db, html).contains(&file) {
             let canonical = canonical_importmap_host(db, html);
             return HostContext::new(db, HostContextKind::HtmlHost(canonical));

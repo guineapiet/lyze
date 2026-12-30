@@ -17,7 +17,15 @@ impl<'a> InferCtx<'a> {
                 for (key, sub_pat, default_expr) in props {
                     excluded.insert(key.as_ref());
                     let mut prop_ty = lookup_member_on_type(&mut self.store, ty, key)
-                        .unwrap_or(TypeStore::UNKNOWN);
+                        .unwrap_or_else(|| {
+                            if !self.options.strict
+                                && matches!(self.store.get(ty), Ty::Object(o) if o.open)
+                            {
+                                TypeStore::DYNAMIC_OPEN_PROP
+                            } else {
+                                TypeStore::UNKNOWN
+                            }
+                        });
                     if let Some(def) = default_expr {
                         let def_ty = self.infer_expr(*def, env, None);
                         let stripped = self.store.remove_undefined(prop_ty);
@@ -48,7 +56,8 @@ impl<'a> InferCtx<'a> {
                 for (i, (sub_pat_opt, default_expr)) in elements.iter().enumerate() {
                     let mut elem_ty = match self.store.get(ty).clone() {
                         Ty::Tuple(elems) => elems.get(i).copied().unwrap_or(TypeStore::UNDEFINED),
-                        Ty::Array(e) => e,
+                        Ty::Array(e) | Ty::Set(e) => e,
+                        Ty::Object(o) if o.number_index.is_some() => o.number_index.unwrap(),
                         Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
                         _ => TypeStore::UNKNOWN,
                     };
@@ -73,7 +82,8 @@ impl<'a> InferCtx<'a> {
                                 self.store.union(tail)
                             }
                         }
-                        Ty::Array(e) => e,
+                        Ty::Array(e) | Ty::Set(e) => e,
+                        Ty::Object(o) if o.number_index.is_some() => o.number_index.unwrap(),
                         Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
                         Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
                         _ => TypeStore::UNKNOWN,

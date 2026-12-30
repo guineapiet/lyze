@@ -125,12 +125,6 @@ impl<'a> InferCtx<'a> {
         instance_props: &mut BTreeMap<Box<str>, PropEntry>,
     ) {
         let m_jsdoc = method.jsdoc.as_ref();
-        if self.options.interface_only
-            && method.kind == ClassMethodKind::Method
-            && m_jsdoc.is_some_and(|j| j.returns.is_some())
-        {
-            return;
-        }
         let this_ty = if let Some(n_ty) = narrowed_this_ty
             && !super::super::lifecycle::init_view::is_init_excluded_method(&method.name)
         {

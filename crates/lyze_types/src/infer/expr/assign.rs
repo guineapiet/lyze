@@ -29,7 +29,7 @@ impl<'a> InferCtx<'a> {
                     let mut found = (false, None);
                     let mut steps = 0usize;
                     while let Some(nid) = cur {
-                        if let Some(inst) = self.store.nominal_instance_ty(nid)
+                        if let Some(inst) = self.store.hydrate_nominal(nid)
                             && let Ty::Object(o) = self.store.get(inst)
                             && let Some(p) = o.properties.iter().find(|p| &*p.name == prop)
                         {

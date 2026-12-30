@@ -223,53 +223,117 @@ fn expr_uses_arguments(hir: &HirUnit, eid: ExprId) -> bool {
     }
 }
 
-pub(super) fn fn_returns_this(hir: &HirUnit, func: &FunctionData) -> bool {
+pub(super) fn fn_returns_this_with_lookup(
+    hir: &HirUnit,
+    func: &FunctionData,
+    store: &crate::ty::TypeStore,
+    class_nom: Option<crate::ty::NominalId>,
+) -> bool {
     if func.is_arrow || func.is_async {
         return false;
     }
     if let Some(e) = func.expr_body {
-        return matches!(hir.exprs[e.0 as usize], Expr::This);
+        return expr_returns_this(hir, e, store, class_nom);
     }
     let mut saw_return_this = false;
     let mut ok = true;
-    check_stmts_return_this(hir, &func.body, &mut saw_return_this, &mut ok);
+    check_stmts_return_this(
+        hir,
+        &func.body,
+        store,
+        class_nom,
+        &mut saw_return_this,
+        &mut ok,
+    );
     saw_return_this && ok
 }
 
-fn check_stmts_return_this(hir: &HirUnit, stmts: &[StmtId], saw: &mut bool, ok: &mut bool) {
+fn expr_returns_this(
+    hir: &HirUnit,
+    eid: ExprId,
+    store: &crate::ty::TypeStore,
+    class_nom: Option<crate::ty::NominalId>,
+) -> bool {
+    match &hir.exprs[eid.0 as usize] {
+        Expr::This => true,
+        Expr::Call { callee, .. } => {
+            if let Expr::Member { object, prop, .. } = &hir.exprs[callee.0 as usize] {
+                let is_super = matches!(hir.exprs[object.0 as usize], Expr::Super);
+                let is_this = matches!(hir.exprs[object.0 as usize], Expr::This);
+                if (is_super || is_this)
+                    && let Some(nom) = class_nom
+                {
+                    let start = if is_super {
+                        store.nominal_parent(nom)
+                    } else {
+                        Some(nom)
+                    };
+                    let mut cur = start;
+                    let mut steps = 0usize;
+                    while let Some(pid) = cur {
+                        if let Some(inst) = store.nominal_instance_ty(pid)
+                            && let crate::ty::Ty::Object(obj) = store.get(inst)
+                            && let Some(p) = obj.properties.iter().find(|p| p.name == *prop)
+                            && let crate::ty::Ty::Callable(c) = store.get(p.ty)
+                            && let Some(sig) = c.call_sigs.first()
+                        {
+                            return sig.returns_this;
+                        }
+                        cur = store.nominal_parent(pid);
+                        steps += 1;
+                        if steps > 32 {
+                            break;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn check_stmts_return_this(
+    hir: &HirUnit,
+    stmts: &[StmtId],
+    store: &crate::ty::TypeStore,
+    class_nom: Option<crate::ty::NominalId>,
+    saw: &mut bool,
+    ok: &mut bool,
+) {
     for &sid in stmts {
         if !*ok {
             return;
         }
         match &hir.stmts[sid.0 as usize] {
             Stmt::Return(Some(e)) => {
-                if matches!(hir.exprs[e.0 as usize], Expr::This) {
+                if expr_returns_this(hir, *e, store, class_nom) {
                     *saw = true;
                 } else {
                     *ok = false;
                 }
             }
             Stmt::Return(None) => *ok = false,
-            Stmt::Block(ss) => check_stmts_return_this(hir, ss, saw, ok),
+            Stmt::Block(ss) => check_stmts_return_this(hir, ss, store, class_nom, saw, ok),
             Stmt::If {
                 consequent,
                 alternate,
                 ..
             } => {
-                check_stmts_return_this(hir, &[*consequent], saw, ok);
+                check_stmts_return_this(hir, &[*consequent], store, class_nom, saw, ok);
                 if let Some(a) = alternate {
-                    check_stmts_return_this(hir, &[*a], saw, ok);
+                    check_stmts_return_this(hir, &[*a], store, class_nom, saw, ok);
                 }
             }
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
-                check_stmts_return_this(hir, &[*body], saw, ok);
+                check_stmts_return_this(hir, &[*body], store, class_nom, saw, ok);
             }
             Stmt::ForIn { body, .. } | Stmt::ForOf { body, .. } => {
-                check_stmts_return_this(hir, &[*body], saw, ok);
+                check_stmts_return_this(hir, &[*body], store, class_nom, saw, ok);
             }
             Stmt::Switch { cases, .. } => {
                 for c in cases {
-                    check_stmts_return_this(hir, &c.stmts, saw, ok);
+                    check_stmts_return_this(hir, &c.stmts, store, class_nom, saw, ok);
                 }
             }
             Stmt::Try {
@@ -278,12 +342,12 @@ fn check_stmts_return_this(hir: &HirUnit, stmts: &[StmtId], saw: &mut bool, ok: 
                 finally_body,
                 ..
             } => {
-                check_stmts_return_this(hir, block, saw, ok);
+                check_stmts_return_this(hir, block, store, class_nom, saw, ok);
                 if let Some(cb) = catch_body.as_deref() {
-                    check_stmts_return_this(hir, cb, saw, ok);
+                    check_stmts_return_this(hir, cb, store, class_nom, saw, ok);
                 }
                 if let Some(fb) = finally_body.as_deref() {
-                    check_stmts_return_this(hir, fb, saw, ok);
+                    check_stmts_return_this(hir, fb, store, class_nom, saw, ok);
                 }
             }
             _ => {}

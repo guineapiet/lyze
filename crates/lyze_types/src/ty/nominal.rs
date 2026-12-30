@@ -129,6 +129,57 @@ impl TypeStore {
         self.nominal_instance_tys[id.0 as usize]
     }
 
+    pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
+        if let Some(def) = self.pending_nominals.remove(&id) {
+            let properties: Vec<crate::ty::PropTy> = def
+                .properties
+                .iter()
+                .map(|p| crate::ty::PropTy {
+                    name: p.name.clone(),
+                    ty: super::import::import_ty(self, &p.ty),
+                    optional: p.optional,
+                    readonly: p.readonly,
+                    visibility: p.visibility,
+                })
+                .collect();
+            let string_index = def
+                .string_index
+                .as_deref()
+                .map(|i| super::import::import_ty(self, i));
+            let number_index = def
+                .number_index
+                .as_deref()
+                .map(|i| super::import::import_ty(self, i));
+            let init_fields = def
+                .init_fields
+                .iter()
+                .map(|(k, v)| (k.clone(), super::import::import_ty(self, v)))
+                .collect();
+            let inst_ty = self.object_with_init(
+                properties,
+                string_index,
+                number_index,
+                Some(id),
+                init_fields,
+                def.open,
+            );
+            self.set_nominal_instance_ty(id, inst_ty);
+            return Some(inst_ty);
+        }
+        self.nominal_instance_tys[id.0 as usize]
+    }
+
+    pub fn is_nominal_pending(&self, id: NominalId) -> bool {
+        self.pending_nominals.contains_key(&id)
+    }
+
+    pub fn take_pending_nominal(
+        &self,
+        id: NominalId,
+    ) -> Option<&std::sync::Arc<super::export::ExportedNominalDef>> {
+        self.pending_nominals.get(&id)
+    }
+
     pub fn is_nominal_subtype(&self, sub: NominalId, sup: NominalId) -> bool {
         let mut cur = Some(sub);
         let mut steps = 0usize;

@@ -65,6 +65,7 @@ impl<'a> InferCtx<'a> {
         self.collect_frame_fn_decls(&ctor.body);
         let prev_branch_depth = self.branch_depth;
         self.branch_depth = 0;
+        let mut pre_inferred_writers: HashSet<Box<str>> = HashSet::new();
 
         for &sid in &ctor.body {
             if let Stmt::FunctionDecl(f) = &self.hir.stmts[sid.0 as usize]
@@ -160,6 +161,57 @@ impl<'a> InferCtx<'a> {
                 continue;
             }
             if !self.options.interface_only {
+                if !self.options.strict
+                    && let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                    && let Expr::Call { callee, .. } = self.hir.exprs[eid.0 as usize].clone()
+                    && let Expr::Member { object, prop, .. } =
+                        self.hir.exprs[callee.0 as usize].clone()
+                    && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                    && pre_inferred_writers.insert(prop.clone())
+                    && let Some(writer_method) = class
+                        .methods
+                        .iter()
+                        .find(|m| !m.is_static && m.name == prop)
+                    && instance_props.values().any(|e| e.ty == TypeStore::UNKNOWN)
+                {
+                    let prev_suppress = self.suppress_diagnostics;
+                    self.suppress_diagnostics = true;
+                    let _ =
+                        self.infer_method(&writer_method.func, env, writer_method.jsdoc.as_ref());
+                    self.suppress_diagnostics = prev_suppress;
+                    let mut method_writes: BTreeMap<Box<str>, Vec<TypeId>> = BTreeMap::new();
+                    self.collect_this_writes_in_stmts(&writer_method.func.body, &mut method_writes);
+                    let mut updated = false;
+                    for (pname, written_tys) in method_writes {
+                        if annotated_fields.contains(&pname) {
+                            continue;
+                        }
+                        if let Some(entry) = instance_props.get_mut(&pname)
+                            && entry.ty == TypeStore::UNKNOWN
+                        {
+                            let non_null: Vec<TypeId> = written_tys
+                                .into_iter()
+                                .filter(|&t| t != TypeStore::UNKNOWN && !self.store.is_nullable(t))
+                                .collect();
+                            if !non_null.is_empty() {
+                                entry.ty = self.store.union(non_null);
+                                updated = true;
+                            }
+                        }
+                    }
+                    if updated {
+                        let updated_inst = build_object_from_entries(
+                            &mut self.store,
+                            instance_props,
+                            Some(nom),
+                            true,
+                        );
+                        if let Some(slot) = self.this_stack.last_mut() {
+                            *slot = updated_inst;
+                        }
+                        self.store.set_nominal_instance_ty(nom, updated_inst);
+                    }
+                }
                 self.infer_stmt(sid, &mut ctor_env);
             }
         }

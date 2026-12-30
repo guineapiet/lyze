@@ -71,7 +71,7 @@ pub(crate) fn lookup_member_on_type(
             if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop_name) {
                 if matches!(p.ty, TypeStore::UNKNOWN | TypeStore::DYNAMIC_UNRESOLVED)
                     && let Some(nom) = obj.nominal
-                    && let Some(canon_ty) = store.nominal_instance_ty(nom)
+                    && let Some(canon_ty) = store.hydrate_nominal(nom)
                     && let Ty::Object(canon_obj) = store.get(canon_ty)
                     && let Some(cp) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
                     && !matches!(cp.ty, TypeStore::UNKNOWN | TypeStore::DYNAMIC_UNRESOLVED)
@@ -81,7 +81,7 @@ pub(crate) fn lookup_member_on_type(
                 return Some(p.ty);
             }
             if let Some(nom) = obj.nominal
-                && let Some(canon_ty) = store.nominal_instance_ty(nom)
+                && let Some(canon_ty) = store.hydrate_nominal(nom)
                 && let Ty::Object(canon_obj) = store.get(canon_ty)
                 && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
             {
@@ -90,7 +90,7 @@ pub(crate) fn lookup_member_on_type(
             if let Some(mut parent) = store_parent(store, obj.nominal) {
                 let mut steps = 0usize;
                 while let Some(pid) = parent {
-                    if let Some(pty) = store.nominal_instance_ty(pid)
+                    if let Some(pty) = store.hydrate_nominal(pid)
                         && let Ty::Object(pobj) = store.get(pty)
                         && let Some(p) = pobj.properties.iter().find(|p| &*p.name == prop_name)
                     {
