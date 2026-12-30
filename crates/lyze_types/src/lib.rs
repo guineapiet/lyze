@@ -9,7 +9,8 @@ mod ty;
 mod type_expr;
 
 pub use crate::builtins::{
-    EnvKind, builtin_globals, is_node_builtin_specifier, list_properties, node_builtin_exports,
+    EnvKind, builtin_globals, is_node_builtin_specifier, list_properties, lookup_member_on_type,
+    node_builtin_exports,
 };
 pub use crate::domain::{
     BigIntDomain, BigIntInterval, Bound, BoundVal, CHAR_ALL, CHAR_ASCII_OTHER, CHAR_DIGIT,

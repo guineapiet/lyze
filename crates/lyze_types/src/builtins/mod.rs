@@ -15,7 +15,7 @@ pub(crate) use self::dom::abort_signal_with_reason;
 use self::dom::{build_dom_overlay, make_error_hierarchy};
 use self::exceptions::apply_global_effects;
 pub use self::list::list_properties;
-pub(crate) use self::lookup::lookup_member_on_type;
+pub use self::lookup::lookup_member_on_type;
 use self::node::build_buffer_instance_ty;
 pub use self::node::{is_node_builtin_specifier, node_builtin_exports};
 

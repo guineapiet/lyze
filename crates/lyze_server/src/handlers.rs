@@ -1,5 +1,5 @@
 use gen_lsp_types::{
-    CompletionParams, CompletionResponse, Contents, Definition, DefinitionParams,
+    CodeActionParams, CompletionParams, CompletionResponse, Contents, Definition, DefinitionParams,
     DefinitionResponse, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentSymbolParams,
     DocumentSymbolResponse, FullDocumentDiagnosticReport, Hover, HoverParams, InlayHintParams,
     MarkupContent, MarkupKind, ReferenceParams, RelatedFullDocumentDiagnosticReport,
@@ -13,7 +13,7 @@ use lyze_ide::CheckOptions;
 use serde_json::Value;
 
 use crate::convert::{
-    diagnostics_result_id, path_to_uri, pos_to_byte_offset, text_span_to_range,
+    diagnostics_result_id, path_to_uri, pos_to_byte_offset, text_span_to_range, to_lsp_code_action,
     to_lsp_completion_item, to_lsp_diagnostic, to_lsp_document_symbol, to_lsp_inlay_hint,
     to_lsp_location, to_lsp_signature_help, uri_to_path,
 };
@@ -33,6 +33,7 @@ pub(crate) fn dispatch_request(
         "textDocument/completion" => handle_completion(db, encoding, req.params),
         "textDocument/signatureHelp" => handle_signature_help(db, encoding, req.params),
         "textDocument/documentSymbol" => handle_document_symbol(db, encoding, req.params),
+        "textDocument/codeAction" => handle_code_action(db, encoding, req.params),
         method => {
             return Response::new_err(
                 id,
@@ -256,6 +257,30 @@ fn handle_document_symbol(
         .collect();
     let resp = DocumentSymbolResponse::from(symbols);
     serde_json::to_value(resp).map_err(|e| (ErrorCode::InternalError, e.to_string()))
+}
+
+fn handle_code_action(
+    db: &RootDatabase,
+    encoding: PositionEncoding,
+    params: Value,
+) -> Result<Value, (ErrorCode, String)> {
+    let params: CodeActionParams =
+        serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))?;
+    let uri = params.text_document.uri;
+    let Some(file) = file_from_uri(db, &uri) else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    let text = file.text(db);
+    let idx = line_index(db, file);
+    let range = TextSpan::new(
+        pos_to_byte_offset(idx, params.range.start, encoding, text),
+        pos_to_byte_offset(idx, params.range.end, encoding, text),
+    );
+    let actions: Vec<_> = lyze_ide::code_actions(db, file, range, CheckOptions::default())
+        .iter()
+        .map(|a| to_lsp_code_action(a, &uri, idx, encoding, text))
+        .collect();
+    serde_json::to_value(actions).map_err(|e| (ErrorCode::InternalError, e.to_string()))
 }
 
 fn location_to_lsp(

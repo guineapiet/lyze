@@ -10,9 +10,10 @@ use std::thread;
 
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use gen_lsp_types::{
-    CompletionOptions, DiagnosticOptions, DiagnosticProvider, InitializeParams,
-    PositionEncodingKind, Save, SaveOptions, ServerCapabilities, SignatureHelpOptions,
-    TextDocumentSync, TextDocumentSyncKind, TextDocumentSyncOptions, WorkDoneProgressOptions,
+    CodeActionKind, CodeActionOptions, CodeActionProvider, CompletionOptions, DiagnosticOptions,
+    DiagnosticProvider, InitializeParams, PositionEncodingKind, Save, SaveOptions,
+    ServerCapabilities, SignatureHelpOptions, TextDocumentSync, TextDocumentSyncKind,
+    TextDocumentSyncOptions, WorkDoneProgressOptions,
 };
 use lsp_server::{Connection, ErrorCode, Message, Request, RequestId, Response};
 use lyze_db::{PositionEncoding, RootDatabase};
@@ -160,6 +161,12 @@ fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
             ..Default::default()
         }),
         document_symbol_provider: Some(true.into()),
+        code_action_provider: Some(CodeActionProvider::CodeActionOptions(CodeActionOptions {
+            code_action_kinds: Some(vec![CodeActionKind::QuickFix, CodeActionKind::Refactor]),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+            resolve_provider: Some(false),
+            documentation: None,
+        })),
         diagnostic_provider: Some(DiagnosticProvider::DiagnosticOptions(DiagnosticOptions {
             identifier: Some("lyze".to_string()),
             inter_file_dependencies: true,
@@ -233,6 +240,7 @@ fn is_supported_request(method: &str) -> bool {
             | "textDocument/completion"
             | "textDocument/signatureHelp"
             | "textDocument/documentSymbol"
+            | "textDocument/codeAction"
     )
 }
 

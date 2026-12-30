@@ -855,3 +855,158 @@ fn lsp_definition_and_hover_range_error_in_html() {
 
     h.shutdown();
 }
+
+#[test]
+fn wave_d7_lsp_code_action_class_hover_and_member_sighelp() {
+    let dir = TempDir::new("wave_d7");
+    let dungeon_src = r#"export class Dungeon {
+    /** Find a path */
+    findPath(startX, startY) {
+        return startX + startY;
+    }
+}
+"#;
+    let main_src = r#"import { Dungeon } from "./dungeon.js";
+const state = { dungeon: new Dungeon() };
+state.dungeon.findPath(1, 2);
+const obj = { start: 1 };
+console.log(obj.strt);
+"#;
+    let html_src = "<html><body><script type=\"module\">\nconst obj = { start: 1 };\nconsole.log(obj.strt);\n</script></body></html>";
+
+    let dungeon_path = dir.write("dungeon.js", dungeon_src);
+    let main_path = dir.write("main.js", main_src);
+    let html_path = dir.write("index.html", html_src);
+    let dungeon_uri = uri(&dungeon_path);
+    let main_uri = uri(&main_path);
+    let html_uri = uri(&html_path);
+
+    let (mut h, init_resp) = LspHarness::start(dir.path(), json!({}));
+    assert!(
+        init_resp["capabilities"]["codeActionProvider"].is_object(),
+        "expected codeActionProvider in capabilities: {init_resp}"
+    );
+    assert!(
+        init_resp["capabilities"]["documentFormattingProvider"].is_null(),
+        "formatting must not be advertised: {init_resp}"
+    );
+
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": dungeon_uri,
+                "languageId": "javascript",
+                "version": 1,
+                "text": dungeon_src
+            }
+        }),
+    );
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": main_uri,
+                "languageId": "javascript",
+                "version": 1,
+                "text": main_src
+            }
+        }),
+    );
+    h.notify(
+        "textDocument/didOpen",
+        json!({
+            "textDocument": {
+                "uri": html_uri,
+                "languageId": "html",
+                "version": 1,
+                "text": html_src
+            }
+        }),
+    );
+
+    let hover = h.request(
+        "textDocument/hover",
+        json!({
+            "textDocument": { "uri": dungeon_uri },
+            "position": { "line": 2, "character": 6 }
+        }),
+    );
+    let hover_val = hover["contents"]["value"]
+        .as_str()
+        .expect("expected hover on class method");
+    assert!(
+        hover_val.contains("(method) Dungeon.findPath"),
+        "got: {hover_val}"
+    );
+
+    let sig = h.request(
+        "textDocument/signatureHelp",
+        json!({
+            "textDocument": { "uri": main_uri },
+            "position": { "line": 2, "character": 23 }
+        }),
+    );
+    let sig_label = sig["signatures"][0]["label"]
+        .as_str()
+        .expect("expected signatureHelp label");
+    assert!(
+        sig_label.contains("startX") && sig_label.contains("startY"),
+        "got: {sig_label}"
+    );
+
+    let js_actions = h.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": main_uri },
+            "range": {
+                "start": { "line": 4, "character": 12 },
+                "end": { "line": 4, "character": 20 }
+            },
+            "context": { "diagnostics": [] }
+        }),
+    );
+    let arr = js_actions
+        .as_array()
+        .expect("expected array of code actions");
+    assert!(
+        arr.iter().any(|a| a["title"] == "Replace with `start`"),
+        "got: {js_actions}"
+    );
+
+    let html_actions = h.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": html_uri },
+            "range": {
+                "start": { "line": 2, "character": 12 },
+                "end": { "line": 2, "character": 20 }
+            },
+            "context": { "diagnostics": [] }
+        }),
+    );
+    let html_arr = html_actions
+        .as_array()
+        .expect("expected array of html code actions");
+    assert!(
+        html_arr
+            .iter()
+            .any(|a| a["title"] == "Replace with `start`"),
+        "got: {html_actions}"
+    );
+
+    let markup_actions = h.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": html_uri },
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 5 }
+            },
+            "context": { "diagnostics": [] }
+        }),
+    );
+    assert_eq!(markup_actions, json!([]));
+
+    h.shutdown();
+}

@@ -1,5 +1,6 @@
-use lyze_syntax::extract_leading_jsdoc;
+use lyze_syntax::{TextSpan, extract_leading_jsdoc};
 use oxc_ast::ast::{Class, ClassElement, FormalParameters, Function, MethodDefinitionKind};
+use oxc_span::GetSpan;
 
 use crate::hir::{
     BindingKind, ClassData, ClassField, ClassMethod, ClassMethodKind, FunctionData, ParamData,
@@ -162,12 +163,17 @@ impl<'src> Lowerer<'src> {
                         let jsdoc =
                             extract_leading_jsdoc(self.source, self.comments, method.span.start)
                                 .map(|p| p.info);
+                        let span_id = self.source_map.class_member_spans.len() as u32;
+                        self.source_map
+                            .class_member_spans
+                            .push(TextSpan::from(method.key.span()));
                         methods.push(ClassMethod {
                             name: method_name,
                             kind,
                             func,
                             is_static: method.r#static,
                             jsdoc,
+                            span_id,
                         });
                     }
                 }
@@ -177,11 +183,16 @@ impl<'src> Lowerer<'src> {
                     let field_name = property_key_static_name(&prop.key).unwrap_or_default();
                     let jsdoc = extract_leading_jsdoc(self.source, self.comments, prop.span.start)
                         .map(|p| p.info);
+                    let span_id = self.source_map.class_member_spans.len() as u32;
+                    self.source_map
+                        .class_member_spans
+                        .push(TextSpan::from(prop.key.span()));
                     fields.push(ClassField {
                         name: field_name,
                         init,
                         is_static: prop.r#static,
                         jsdoc,
+                        span_id,
                     });
                 }
                 ClassElement::AccessorProperty(acc) => {
@@ -190,11 +201,16 @@ impl<'src> Lowerer<'src> {
                     let field_name = property_key_static_name(&acc.key).unwrap_or_default();
                     let jsdoc = extract_leading_jsdoc(self.source, self.comments, acc.span.start)
                         .map(|p| p.info);
+                    let span_id = self.source_map.class_member_spans.len() as u32;
+                    self.source_map
+                        .class_member_spans
+                        .push(TextSpan::from(acc.key.span()));
                     fields.push(ClassField {
                         name: field_name,
                         init,
                         is_static: acc.r#static,
                         jsdoc,
+                        span_id,
                     });
                 }
                 _ => {}

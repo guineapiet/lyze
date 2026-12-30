@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use lyze_db::PositionEncoding;
-use lyze_hir::{BindingId, Expr, ExprId, TextSpan};
+use lyze_hir::{BindingId, ClassData, ClassMethodKind, Expr, ExprId, Stmt, TextSpan};
 use lyze_types::{
     ArityMode, ExportedFnSummary, FlowEventKind, FnCallKind, FnSig, GuardId, NominalId, Ty, TypeId,
     TypeStore, dynamic_reason_name,
@@ -82,8 +82,147 @@ pub(super) fn find_point_explain(
         ));
     }
 
+    if let Some(member_point) = find_class_member_point(units, target_offset, text, idx, all_diags)
+    {
+        return Some(member_point);
+    }
+
     find_nearest_on_line(units, target_offset, target_line, text, idx)
         .map(|snapped| build_snapped_point(snapped, text, idx, all_diags))
+}
+
+fn find_class_member_point(
+    units: &[InferredUnit],
+    target_offset: u32,
+    text: &str,
+    idx: &lyze_db::SourceLineIndex,
+    all_diags: &[crate::Diagnostic],
+) -> Option<PointExplain> {
+    for unit in units {
+        let mut classes: Vec<(&ClassData, Option<usize>)> = Vec::new();
+        for stmt in &unit.hir.stmts {
+            if let Stmt::ClassDecl(class) = stmt {
+                classes.push((class, None));
+            }
+        }
+        for (expr_idx, expr) in unit.hir.exprs.iter().enumerate() {
+            if let Expr::Class(class) = expr {
+                classes.push((class, Some(expr_idx)));
+            }
+        }
+        for (class, expr_idx) in classes {
+            let ctor_ty = class
+                .name
+                .and_then(|bid| unit.inference.binding_types.get(bid.0 as usize).copied())
+                .or_else(|| expr_idx.and_then(|i| unit.inference.expr_types.get(i).copied()));
+            for method in &class.methods {
+                let Some(&raw_span) = unit
+                    .source_map
+                    .class_member_spans
+                    .get(method.span_id as usize)
+                else {
+                    continue;
+                };
+                let span = raw_span.offset_by(unit.base_offset);
+                if target_offset < span.start || target_offset > span.end {
+                    continue;
+                }
+                let mut store = unit.inference.store.clone();
+                let ty_id = ctor_ty
+                    .and_then(|ct| {
+                        lookup_class_member_ty(&mut store, ct, &method.name, method.is_static)
+                    })
+                    .unwrap_or(TypeStore::UNKNOWN);
+                let hir_kind = match method.kind {
+                    ClassMethodKind::Method => "ClassMethod",
+                    ClassMethodKind::Get => "ClassGetter",
+                    ClassMethodKind::Set => "ClassSetter",
+                };
+                let (sl, sc, el, ec) = span_line_cols(idx, span, text);
+                return Some(PointExplain {
+                    snippet: slice_snippet(text, span),
+                    hir_kind: hir_kind.to_string(),
+                    span_line: sl,
+                    span_col: sc,
+                    span_end_line: el,
+                    span_end_col: ec,
+                    flow_type: store.display(ty_id),
+                    init_type: None,
+                    lifecycle_type: None,
+                    binding_kind: None,
+                    type_anatomy: build_type_anatomy(&store, ty_id),
+                    summary_detail: format_summary_for_type(&store, ty_id),
+                    flow_timeline: Vec::new(),
+                    diagnostics: matching_diags(all_diags, span, text, idx),
+                });
+            }
+            for field in &class.fields {
+                let Some(&raw_span) = unit
+                    .source_map
+                    .class_member_spans
+                    .get(field.span_id as usize)
+                else {
+                    continue;
+                };
+                let span = raw_span.offset_by(unit.base_offset);
+                if target_offset < span.start || target_offset > span.end {
+                    continue;
+                }
+                let mut store = unit.inference.store.clone();
+                let ty_id = ctor_ty
+                    .and_then(|ct| {
+                        lookup_class_member_ty(&mut store, ct, &field.name, field.is_static)
+                    })
+                    .unwrap_or(TypeStore::UNKNOWN);
+                let (sl, sc, el, ec) = span_line_cols(idx, span, text);
+                return Some(PointExplain {
+                    snippet: slice_snippet(text, span),
+                    hir_kind: "ClassField".to_string(),
+                    span_line: sl,
+                    span_col: sc,
+                    span_end_line: el,
+                    span_end_col: ec,
+                    flow_type: store.display(ty_id),
+                    init_type: None,
+                    lifecycle_type: None,
+                    binding_kind: None,
+                    type_anatomy: build_type_anatomy(&store, ty_id),
+                    summary_detail: format_summary_for_type(&store, ty_id),
+                    flow_timeline: Vec::new(),
+                    diagnostics: matching_diags(all_diags, span, text, idx),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn lookup_class_member_ty(
+    store: &mut TypeStore,
+    ctor_ty: TypeId,
+    name: &str,
+    is_static: bool,
+) -> Option<TypeId> {
+    let cloned = store.get(ctor_ty).clone();
+    if is_static {
+        if let Ty::Callable(c) = cloned {
+            return c
+                .static_props
+                .iter()
+                .find(|p| p.name.as_ref() == name)
+                .map(|p| p.ty);
+        }
+        return None;
+    }
+    let inst_ty = match cloned {
+        Ty::Callable(c) => c
+            .ctor_sigs
+            .first()
+            .map(|s| s.ret)
+            .or_else(|| c.nominal.and_then(|nom| store.nominal_instance_ty(nom))),
+        _ => None,
+    }?;
+    lyze_types::lookup_member_on_type(store, inst_ty, name)
 }
 
 fn build_snapped_point(

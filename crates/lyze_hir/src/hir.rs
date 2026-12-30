@@ -233,6 +233,7 @@ pub struct ClassMethod {
     pub func: FunctionData,
     pub is_static: bool,
     pub jsdoc: Option<JsDocInfo>,
+    pub span_id: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -241,6 +242,7 @@ pub struct ClassField {
     pub init: Option<ExprId>,
     pub is_static: bool,
     pub jsdoc: Option<JsDocInfo>,
+    pub span_id: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -482,4 +484,5 @@ pub struct HirSourceMap {
     pub unreachable_spans: Vec<TextSpan>,
     pub expr_spans: Vec<TextSpan>,
     pub stmt_spans: Vec<TextSpan>,
+    pub class_member_spans: Vec<TextSpan>,
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, RootDatabase, SourceFile};
-use lyze_hir::{BindingId, html_script_body};
+use lyze_hir::{BindingId, ClassData, Expr, Stmt, html_script_body};
 use lyze_types::{EnvKind, FnSig, Ty, TypeId, TypeStore, builtin_globals, list_properties};
 
 use crate::html_ide::find_html_js_script_at;
@@ -43,7 +43,7 @@ struct OpenFrame {
     commas: u32,
 }
 
-fn scan_call_context(text: &str, offset: u32) -> Option<(&str, u32)> {
+fn scan_call_context(text: &str, offset: u32) -> Option<(&str, usize, usize, u32)> {
     let bytes = text.as_bytes();
     let end = snap_char_boundary(text, offset as usize);
     let mut stack: Vec<OpenFrame> = Vec::new();
@@ -141,7 +141,124 @@ fn scan_call_context(text: &str, offset: u32) -> Option<(&str, u32)> {
     if callee.is_empty() {
         return None;
     }
-    Some((callee, frame.commas))
+    let trimmed_start = callee_start + (text[callee_start..callee_end].find(callee).unwrap_or(0));
+    Some((callee, trimmed_start, frame.pos, frame.commas))
+}
+
+fn find_enclosing_class_instance_ty(unit: &InferredUnit, local_offset: u32) -> Option<TypeId> {
+    let mut best: Option<(u32, TypeId)> = None;
+    for (idx, stmt) in unit.hir.stmts.iter().enumerate() {
+        let Stmt::ClassDecl(class) = stmt else {
+            continue;
+        };
+        let Some(&span) = unit.source_map.stmt_spans.get(idx) else {
+            continue;
+        };
+        if local_offset < span.start || local_offset > span.end {
+            continue;
+        }
+        if let Some(inst_ty) = class_instance_ty(unit, class, None) {
+            let len = span.end.saturating_sub(span.start);
+            if best.is_none_or(|(b, _)| len <= b) {
+                best = Some((len, inst_ty));
+            }
+        }
+    }
+    for (idx, expr) in unit.hir.exprs.iter().enumerate() {
+        let Expr::Class(class) = expr else {
+            continue;
+        };
+        let Some(&span) = unit.source_map.expr_spans.get(idx) else {
+            continue;
+        };
+        if local_offset < span.start || local_offset > span.end {
+            continue;
+        }
+        if let Some(inst_ty) = class_instance_ty(unit, class, Some(idx)) {
+            let len = span.end.saturating_sub(span.start);
+            if best.is_none_or(|(b, _)| len <= b) {
+                best = Some((len, inst_ty));
+            }
+        }
+    }
+    best.map(|(_, ty)| ty)
+}
+
+fn class_instance_ty(
+    unit: &InferredUnit,
+    class: &ClassData,
+    expr_idx: Option<usize>,
+) -> Option<TypeId> {
+    let ctor_ty = class
+        .name
+        .and_then(|bid| unit.inference.binding_types.get(bid.0 as usize).copied())
+        .or_else(|| expr_idx.and_then(|i| unit.inference.expr_types.get(i).copied()))?;
+    match unit.inference.store.get(ctor_ty) {
+        Ty::Callable(c) => c.ctor_sigs.first().map(|s| s.ret).or_else(|| {
+            c.nominal
+                .and_then(|nom| unit.inference.store.nominal_instance_ty(nom))
+        }),
+        _ => None,
+    }
+}
+
+fn resolve_binding_at_callee(
+    unit: &InferredUnit,
+    root_name: &str,
+    callee_start: usize,
+) -> Option<usize> {
+    let start = callee_start as u32;
+    let ref_end = start.saturating_add(root_name.len() as u32);
+    for (idx, &span) in unit.source_map.reference_spans.iter().enumerate() {
+        if span.start == start
+            && span.end == ref_end
+            && let Some(ref_data) = unit.hir.references.get(idx)
+            && ref_data.name.as_ref() == root_name
+            && let Some(bid) = ref_data.resolved
+        {
+            return Some(bid.0 as usize);
+        }
+    }
+    unit.hir
+        .bindings
+        .iter()
+        .rposition(|b| b.name.as_ref() == root_name)
+}
+
+fn resolve_callee_expr_ty(unit: &InferredUnit, open_paren_pos: usize) -> Option<TypeId> {
+    let open = open_paren_pos as u32;
+    let mut best: Option<(u32, TypeId)> = None;
+    for (idx, expr) in unit.hir.exprs.iter().enumerate() {
+        let callee_id = match expr {
+            Expr::Call { callee, .. } | Expr::New { callee, .. } => *callee,
+            _ => continue,
+        };
+        let Some(&call_span) = unit.source_map.expr_spans.get(idx) else {
+            continue;
+        };
+        if open < call_span.start || open >= call_span.end {
+            continue;
+        }
+        let Some(&callee_span) = unit.source_map.expr_spans.get(callee_id.0 as usize) else {
+            continue;
+        };
+        if callee_span.end > open {
+            continue;
+        }
+        let Some(&callee_ty) = unit.inference.expr_types.get(callee_id.0 as usize) else {
+            continue;
+        };
+        if matches!(
+            unit.inference.store.get(callee_ty),
+            Ty::Callable(_) | Ty::Union(_)
+        ) {
+            let len = call_span.end.saturating_sub(call_span.start);
+            if best.is_none_or(|(b, _)| len <= b) {
+                best = Some((len, callee_ty));
+            }
+        }
+    }
+    best.map(|(_, ty)| ty)
 }
 
 fn signature_help_in_js(
@@ -152,7 +269,8 @@ fn signature_help_in_js(
     unit: Option<&InferredUnit>,
     env: EnvKind,
 ) -> Option<SignatureHelpResult> {
-    let (callee_expr, active_parameter) = scan_call_context(raw_text, local_offset)?;
+    let (callee_expr, callee_start, open_paren_pos, active_parameter) =
+        scan_call_context(raw_text, local_offset)?;
     let parts: Vec<&str> = callee_expr
         .split('.')
         .map(|s| s.trim().trim_end_matches('?'))
@@ -166,23 +284,37 @@ fn signature_help_in_js(
     let mut resolved: Option<(TypeStore, TypeId)> = None;
     let mut used_builtin_root = false;
 
-    if let Some(u) = unit
-        && let Some(idx) = u
-            .hir
-            .bindings
-            .iter()
-            .rposition(|b| b.name.as_ref() == parts[0])
-        && let Some(&ty) = u.inference.binding_types.get(idx)
-    {
-        if parts.len() == 1 {
-            documentation = format_jsdoc_doc(
-                lookup_binding_jsdoc(db, file, &u.hir, BindingId(idx as u32)).as_ref(),
-            );
+    let mut direct_callee_ty = None;
+    if let Some(u) = unit {
+        if let Some(ty) = resolve_callee_expr_ty(u, open_paren_pos) {
+            if parts.len() == 1
+                && let Some(idx) = resolve_binding_at_callee(u, parts[0], callee_start)
+            {
+                documentation = format_jsdoc_doc(
+                    lookup_binding_jsdoc(db, file, &u.hir, BindingId(idx as u32)).as_ref(),
+                );
+            }
+            direct_callee_ty = Some((u.inference.store.clone(), ty));
         }
-        resolved = Some((u.inference.store.clone(), ty));
+        if direct_callee_ty.is_none() && parts[0] == "this" {
+            if let Some(inst_ty) = find_enclosing_class_instance_ty(u, local_offset) {
+                resolved = Some((u.inference.store.clone(), inst_ty));
+            }
+        } else if direct_callee_ty.is_none()
+            && let Some(idx) = resolve_binding_at_callee(u, parts[0], callee_start)
+            && let Some(&ty) = u.inference.binding_types.get(idx)
+        {
+            if parts.len() == 1 {
+                documentation = format_jsdoc_doc(
+                    lookup_binding_jsdoc(db, file, &u.hir, BindingId(idx as u32)).as_ref(),
+                );
+            }
+            resolved = Some((u.inference.store.clone(), ty));
+        }
     }
 
-    if resolved.is_none()
+    if direct_callee_ty.is_none()
+        && resolved.is_none()
         && let Some(repaired) = repair_unclosed_calls(raw_text, local_offset)
     {
         let tmp_db = RootDatabase::new();
@@ -193,24 +325,26 @@ fn signature_help_in_js(
             repaired.into(),
         );
         let tmp_units = lyze_check::infer_file_units(&tmp_db, tmp_file, CheckOptions::default());
-        if let Some(u) = tmp_units.first()
-            && let Some(idx) = u
-                .hir
-                .bindings
-                .iter()
-                .rposition(|b| b.name.as_ref() == parts[0])
-            && let Some(&ty) = u.inference.binding_types.get(idx)
-        {
-            if parts.len() == 1 {
-                documentation = format_jsdoc_doc(
-                    lookup_binding_jsdoc(&tmp_db, tmp_file, &u.hir, BindingId(idx as u32)).as_ref(),
-                );
+        if let Some(u) = tmp_units.first() {
+            if parts[0] == "this" {
+                if let Some(inst_ty) = find_enclosing_class_instance_ty(u, local_offset) {
+                    resolved = Some((u.inference.store.clone(), inst_ty));
+                }
+            } else if let Some(idx) = resolve_binding_at_callee(u, parts[0], callee_start)
+                && let Some(&ty) = u.inference.binding_types.get(idx)
+            {
+                if parts.len() == 1 {
+                    documentation = format_jsdoc_doc(
+                        lookup_binding_jsdoc(&tmp_db, tmp_file, &u.hir, BindingId(idx as u32))
+                            .as_ref(),
+                    );
+                }
+                resolved = Some((u.inference.store.clone(), ty));
             }
-            resolved = Some((u.inference.store.clone(), ty));
         }
     }
 
-    if resolved.is_none() {
+    if direct_callee_ty.is_none() && resolved.is_none() {
         let mut store = TypeStore::new();
         let globals = builtin_globals(&mut store, env);
         if let Some((_, ty)) = globals.into_iter().find(|(n, _)| n.as_ref() == parts[0]) {
@@ -219,32 +353,52 @@ fn signature_help_in_js(
         }
     }
 
-    let (mut store, mut current_ty) = resolved?;
-    let mut prev_ty = None;
-
-    for part in &parts[1..] {
-        prev_ty = Some(current_ty);
-        let props = list_properties(&mut store, current_ty);
-        let (_, prop_ty) = props.into_iter().find(|(name, _)| name.as_ref() == *part)?;
-        current_ty = prop_ty;
-    }
-
-    if documentation.is_none() {
-        let include_dom = stdlib_ide::include_dom_for_env(env);
-        if parts.len() == 1 {
-            documentation = stdlib_ide::global_doc(parts[0], include_dom).map(str::to_string);
-        } else if let Some(recv_ty) = prev_ty {
-            let recv_global = (parts.len() == 2 && used_builtin_root).then_some(parts[0]);
-            documentation = stdlib_ide::member_doc(
-                &store,
-                recv_ty,
-                parts[parts.len() - 1],
-                recv_global,
-                include_dom,
-            )
-            .map(str::to_string);
+    let (store, current_ty) = if let Some((st, ty)) = direct_callee_ty {
+        if documentation.is_none() {
+            let include_dom = stdlib_ide::include_dom_for_env(env);
+            if parts.len() == 1 {
+                documentation = stdlib_ide::global_doc(parts[0], include_dom).map(str::to_string);
+            } else if parts.len() == 2 {
+                documentation = stdlib_ide::member_doc(
+                    &st,
+                    TypeStore::UNKNOWN,
+                    parts[1],
+                    Some(parts[0]),
+                    include_dom,
+                )
+                .map(str::to_string);
+            }
         }
-    }
+        (st, ty)
+    } else {
+        let (mut store, mut current_ty) = resolved?;
+        let mut prev_ty = None;
+
+        for part in &parts[1..] {
+            prev_ty = Some(current_ty);
+            let props = list_properties(&mut store, current_ty);
+            let (_, prop_ty) = props.into_iter().find(|(name, _)| name.as_ref() == *part)?;
+            current_ty = prop_ty;
+        }
+
+        if documentation.is_none() {
+            let include_dom = stdlib_ide::include_dom_for_env(env);
+            if parts.len() == 1 {
+                documentation = stdlib_ide::global_doc(parts[0], include_dom).map(str::to_string);
+            } else if let Some(recv_ty) = prev_ty {
+                let recv_global = (parts.len() == 2 && used_builtin_root).then_some(parts[0]);
+                documentation = stdlib_ide::member_doc(
+                    &store,
+                    recv_ty,
+                    parts[parts.len() - 1],
+                    recv_global,
+                    include_dom,
+                )
+                .map(str::to_string);
+            }
+        }
+        (store, current_ty)
+    };
 
     let mut sigs = Vec::new();
     collect_fn_sigs(&store, current_ty, &mut sigs);

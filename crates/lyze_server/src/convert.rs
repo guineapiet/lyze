@@ -1,15 +1,17 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gen_lsp_types::{
-    ActiveParameter, Code, CompletionItem, CompletionItemKind, Diagnostic,
-    DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol, Documentation, InlayHint,
-    InlayHintKind, Label, Location, MarkupContent, MarkupKind, Message, ParameterInformation,
-    ParameterInformationLabel, Position, Range, SignatureHelp, SignatureInformation, SymbolKind,
-    Uri,
+    ActiveParameter, Code, CodeAction, CodeActionKind, CompletionItem, CompletionItemKind,
+    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, DocumentSymbol, Documentation,
+    InlayHint, InlayHintKind, Label, Location, MarkupContent, MarkupKind, Message,
+    ParameterInformation, ParameterInformationLabel, Position, Range, SignatureHelp,
+    SignatureInformation, SymbolKind, TextEdit, Uri, WorkspaceEdit,
 };
 use lyze_db::{LineCol, PositionEncoding, SourceLineIndex};
 use lyze_hir::TextSpan;
 use lyze_ide::{
+    CodeAction as IdeCodeAction, CodeActionKind as IdeCodeActionKind,
     CompletionItem as IdeCompletionItem, CompletionKind as IdeCompletionKind,
     Diagnostic as IdeDiagnostic, DocumentSymbol as IdeDocumentSymbol, InlayHint as IdeInlayHint,
     InlayHintKind as IdeInlayHintKind, Location as IdeLocation, Severity,
@@ -264,5 +266,43 @@ pub(crate) fn to_lsp_signature_help(sig_help: &IdeSignatureHelp) -> SignatureHel
         signatures,
         active_signature: Some(sig_help.active_signature),
         active_parameter: Some(ActiveParameter::Int(sig_help.active_parameter)),
+    }
+}
+
+pub(crate) fn to_lsp_code_action(
+    action: &IdeCodeAction,
+    uri: &Uri,
+    idx: &SourceLineIndex,
+    encoding: PositionEncoding,
+    text: &str,
+) -> CodeAction {
+    let kind = match action.kind {
+        IdeCodeActionKind::QuickFix => CodeActionKind::QuickFix,
+        IdeCodeActionKind::Refactor => CodeActionKind::Refactor,
+    };
+    let text_edits: Vec<TextEdit> = action
+        .edits
+        .iter()
+        .map(|e| TextEdit {
+            range: text_span_to_range(idx, e.span, encoding, text),
+            new_text: e.new_text.clone(),
+        })
+        .collect();
+    let mut changes = HashMap::new();
+    changes.insert(uri.clone(), text_edits);
+    CodeAction {
+        title: action.title.clone(),
+        kind: Some(kind),
+        diagnostics: None,
+        is_preferred: Some(action.is_preferred),
+        disabled: None,
+        edit: Some(WorkspaceEdit {
+            changes: Some(changes),
+            document_changes: None,
+            change_annotations: None,
+        }),
+        command: None,
+        data: None,
+        tags: None,
     }
 }

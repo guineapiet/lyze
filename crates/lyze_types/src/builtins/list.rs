@@ -119,6 +119,14 @@ fn collect_properties(
                 for p in &ns_obj.properties {
                     out.push((p.name.clone(), p.ty));
                 }
+            } else if let Some(nom) = obj.nominal
+                && store.is_nominal_pending(nom)
+                && let Some(inst) = store.hydrate_nominal(nom)
+                && let Ty::Object(h_obj) = store.get(inst)
+            {
+                for p in &h_obj.properties {
+                    out.push((p.name.clone(), p.ty));
+                }
             } else {
                 for p in &obj.properties {
                     out.push((p.name.clone(), p.ty));
@@ -127,6 +135,7 @@ fn collect_properties(
             if let Some(mut parent) = store_parent(store, obj.nominal) {
                 let mut steps = 0usize;
                 while let Some(pid) = parent {
+                    let _ = store.hydrate_nominal(pid);
                     if let Some(pty) = store.nominal_instance_ty(pid)
                         && let Ty::Object(pobj) = store.get(pty)
                     {

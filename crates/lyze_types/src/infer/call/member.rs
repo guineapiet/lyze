@@ -291,6 +291,9 @@ impl<'a> InferCtx<'a> {
             TypeStore::DYNAMIC_OPEN_PROP
         } else {
             if !suppress_missing && !matches!(self.store.get(ty), Ty::Never | Ty::Error) {
+                let help = self
+                    .suggest_property_typo(ty, prop)
+                    .map(|best| format!("Did you mean `{best}`?"));
                 self.emit(
                     TypeDiagCode::PropertyNotFound,
                     expr_id,
@@ -298,11 +301,44 @@ impl<'a> InferCtx<'a> {
                         "Property `{prop}` does not exist on type `{}`",
                         self.store.display(ty)
                     ),
-                    None,
+                    help,
                 );
             }
             TypeStore::ERROR
         }
+    }
+
+    fn suggest_property_typo(&mut self, obj_ty: TypeId, prop: &str) -> Option<String> {
+        if prop.len() < 2 {
+            return None;
+        }
+        let max_dist = if prop.len() <= 4 { 1 } else { 2 };
+        let candidates = crate::builtins::list_properties(&mut self.store, obj_ty);
+        let mut best: Option<(usize, String)> = None;
+        for (name, _) in candidates {
+            if name.as_ref() == prop {
+                continue;
+            }
+            let len_diff = name.chars().count().abs_diff(prop.chars().count());
+            if len_diff > max_dist {
+                continue;
+            }
+            let dist = damerau_levenshtein(prop, &name);
+            if dist == 0 || dist > max_dist {
+                continue;
+            }
+            let candidate = name.into_string();
+            let replace = match &best {
+                None => true,
+                Some((best_dist, best_name)) => {
+                    dist < *best_dist || (dist == *best_dist && candidate < *best_name)
+                }
+            };
+            if replace {
+                best = Some((dist, candidate));
+            }
+        }
+        best.map(|(_, name)| name)
     }
 
     pub(in crate::infer) fn infer_index_access(
@@ -373,4 +409,37 @@ impl<'a> InferCtx<'a> {
             _ => false,
         }
     }
+}
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let m = ac.len();
+    let n = bc.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(ac[i - 1] != bc[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[m][n]
 }

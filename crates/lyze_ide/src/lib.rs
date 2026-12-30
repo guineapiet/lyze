@@ -1,3 +1,4 @@
+mod code_actions;
 mod completion;
 mod completion_scan;
 mod goto_def;
@@ -92,6 +93,27 @@ pub struct SignatureHelpResult {
     pub active_parameter: u32,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CodeActionKind {
+    QuickFix,
+    Refactor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub span: TextSpan,
+    pub new_text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAction {
+    pub title: String,
+    pub kind: CodeActionKind,
+    pub edits: Vec<TextEdit>,
+    pub is_preferred: bool,
+    pub diagnostic_code: Option<&'static str>,
+}
+
 pub fn diagnostics(db: &dyn Db, file: SourceFile, options: CheckOptions) -> Vec<Diagnostic> {
     lyze_check::check_file_with_options(db, file, options)
 }
@@ -122,4 +144,13 @@ pub fn find_references(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Locati
 
 pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {
     references::document_symbols(db, file)
+}
+
+pub fn code_actions(
+    db: &dyn Db,
+    file: SourceFile,
+    range: TextSpan,
+    options: CheckOptions,
+) -> Vec<CodeAction> {
+    code_actions::code_actions(db, file, range, options)
 }

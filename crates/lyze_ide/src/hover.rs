@@ -1,6 +1,6 @@
 use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, SourceFile};
-use lyze_hir::{BindingId, BindingKind, Expr};
+use lyze_hir::{BindingId, BindingKind, ClassData, ClassMethodKind, Expr, Stmt};
 use lyze_types::{CallThrowInfo, FnSig, Ty, TypeId, TypeStore};
 
 use crate::html_ide::{find_html_js_script_at, hover_html_attr_or_importmap};
@@ -336,6 +336,14 @@ fn hover_in_unit(
         }
     }
 
+    if let Some(member_hover) = hover_class_member(unit, local)
+        && best
+            .as_ref()
+            .is_none_or(|(best_len, _, _)| span_len(member_hover.span) <= *best_len)
+    {
+        return Some(member_hover);
+    }
+
     best.map(|(_, mut res, bid)| {
         if let Some(bid) = bid {
             let jsdoc = lookup_binding_jsdoc(db, file, &unit.hir, bid);
@@ -343,4 +351,136 @@ fn hover_in_unit(
         }
         res
     })
+}
+
+fn resolve_class_ctor_ty(
+    unit: &InferredUnit,
+    class: &ClassData,
+    expr_idx: Option<usize>,
+) -> Option<TypeId> {
+    if let Some(bid) = class.name
+        && let Some(&ty) = unit.inference.binding_types.get(bid.0 as usize)
+    {
+        return Some(ty);
+    }
+    expr_idx.and_then(|idx| unit.inference.expr_types.get(idx).copied())
+}
+
+fn lookup_class_member_ty(
+    store: &mut TypeStore,
+    ctor_ty: TypeId,
+    name: &str,
+    is_static: bool,
+) -> Option<TypeId> {
+    let cloned = store.get(ctor_ty).clone();
+    if is_static {
+        if let Ty::Callable(c) = cloned {
+            return c
+                .static_props
+                .iter()
+                .find(|p| p.name.as_ref() == name)
+                .map(|p| p.ty);
+        }
+        return None;
+    }
+    let inst_ty = match cloned {
+        Ty::Callable(c) => c
+            .ctor_sigs
+            .first()
+            .map(|s| s.ret)
+            .or_else(|| c.nominal.and_then(|nom| store.nominal_instance_ty(nom))),
+        _ => None,
+    }?;
+    lyze_types::lookup_member_on_type(store, inst_ty, name)
+}
+
+fn hover_class_member(unit: &InferredUnit, local: u32) -> Option<HoverResult> {
+    let mut classes: Vec<(&ClassData, Option<usize>)> = Vec::new();
+    for stmt in &unit.hir.stmts {
+        if let Stmt::ClassDecl(class) = stmt {
+            classes.push((class, None));
+        }
+    }
+    for (idx, expr) in unit.hir.exprs.iter().enumerate() {
+        if let Expr::Class(class) = expr {
+            classes.push((class, Some(idx)));
+        }
+    }
+
+    for (class, expr_idx) in classes {
+        let class_name = class
+            .name
+            .and_then(|bid| unit.hir.bindings.get(bid.0 as usize))
+            .map(|b| b.name.as_ref())
+            .unwrap_or("(anonymous)");
+        let ctor_ty = resolve_class_ctor_ty(unit, class, expr_idx);
+
+        for method in &class.methods {
+            let Some(&member_span) = unit
+                .source_map
+                .class_member_spans
+                .get(method.span_id as usize)
+            else {
+                continue;
+            };
+            if !span_contains(member_span, local) {
+                continue;
+            }
+            let mut store = unit.inference.store.clone();
+            let ty = ctor_ty
+                .and_then(|ct| {
+                    lookup_class_member_ty(&mut store, ct, &method.name, method.is_static)
+                })
+                .unwrap_or(TypeStore::UNKNOWN);
+            let display = display_ty_for_hover(&store, ty);
+            let throw_line = fn_throw_suffix(&store, ty)
+                .map(|s| format!("\n{s}"))
+                .unwrap_or_default();
+            let kind_label = match method.kind {
+                ClassMethodKind::Method => "method",
+                ClassMethodKind::Get => "getter",
+                ClassMethodKind::Set => "setter",
+            };
+            let static_prefix = if method.is_static { "static " } else { "" };
+            let mut contents = format!(
+                "```js\n({static_prefix}{kind_label}) {class_name}.{}: {display}{throw_line}\n```",
+                method.name
+            );
+            append_jsdoc(&mut contents, method.jsdoc.as_ref());
+            return Some(HoverResult {
+                contents,
+                span: member_span.offset_by(unit.base_offset),
+            });
+        }
+
+        for field in &class.fields {
+            let Some(&member_span) = unit
+                .source_map
+                .class_member_spans
+                .get(field.span_id as usize)
+            else {
+                continue;
+            };
+            if !span_contains(member_span, local) {
+                continue;
+            }
+            let mut store = unit.inference.store.clone();
+            let ty = ctor_ty
+                .and_then(|ct| lookup_class_member_ty(&mut store, ct, &field.name, field.is_static))
+                .unwrap_or(TypeStore::UNKNOWN);
+            let display = display_ty_for_hover(&store, ty);
+            let static_prefix = if field.is_static { "static " } else { "" };
+            let mut contents = format!(
+                "```js\n({static_prefix}property) {class_name}.{}: {display}\n```",
+                field.name
+            );
+            append_jsdoc(&mut contents, field.jsdoc.as_ref());
+            return Some(HoverResult {
+                contents,
+                span: member_span.offset_by(unit.base_offset),
+            });
+        }
+    }
+
+    None
 }

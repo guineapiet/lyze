@@ -9,11 +9,7 @@ use super::primitives::{
 };
 use super::{fn_rest, fn_ty, opt_param, store_parent};
 
-pub(crate) fn lookup_member_on_type(
-    store: &mut TypeStore,
-    ty: TypeId,
-    prop_name: &str,
-) -> Option<TypeId> {
+pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str) -> Option<TypeId> {
     match store.get(ty).clone() {
         Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
         Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name)
