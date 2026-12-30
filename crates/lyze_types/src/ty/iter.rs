@@ -39,7 +39,10 @@ pub(crate) fn typed_array_elem_ty_for_name(store: &mut TypeStore, name: &str) ->
         "Int16Array" => Some(store.refined_number(int_range(-32_768, 32_767))),
         "Int32Array" => Some(store.refined_number(int_range(-2_147_483_648, 2_147_483_647))),
         "Float16Array" | "Float32Array" | "Float64Array" => Some(TypeStore::NUMBER),
-        "BigInt64Array" | "BigUint64Array" => Some(TypeStore::BIGINT),
+        "BigInt64Array" => Some(TypeStore::BIGINT),
+        "BigUint64Array" => {
+            Some(store.refined_bigint(crate::domain::BigIntDomain::range(Some(0), None)))
+        }
         _ => None,
     }
 }

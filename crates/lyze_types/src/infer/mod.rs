@@ -199,6 +199,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) empty_arr_bindings: FxHashMap<BindingId, Vec<TypeId>>,
     pub(super) empty_arr_fields: FxHashSet<(crate::ty::NominalId, Box<str>)>,
     pub(super) empty_arr_obj_props: FxHashSet<(BindingId, Box<str>)>,
+    pub(super) oob_undef_bindings: FxHashSet<BindingId>,
     pub(super) binding_regex: FxHashMap<BindingId, (Box<str>, Box<str>)>,
     pub(super) seeded_imports: FxHashSet<BindingId>,
     pub(super) reassigned_bindings: FxHashSet<BindingId>,
@@ -257,6 +258,7 @@ pub(super) struct InferCtx<'a> {
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
     let mut store = TypeStore::new();
+    store.set_strict_mode(options.strict);
     let builtins = populate_builtins(&mut store, options.env);
     let mut globals = builtins.globals.clone();
     if !options.strict
@@ -343,6 +345,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         empty_arr_bindings: FxHashMap::default(),
         empty_arr_fields: FxHashSet::default(),
         empty_arr_obj_props: FxHashSet::default(),
+        oob_undef_bindings: FxHashSet::default(),
         binding_regex: FxHashMap::default(),
         seeded_imports: FxHashSet::default(),
         reassigned_bindings,
@@ -576,7 +579,7 @@ impl<'a> InferCtx<'a> {
         kind: FlowEventKind,
         ty: TypeId,
     ) {
-        if !self.options.trace_flow {
+        if !self.options.trace_flow || self.suppress_diagnostics {
             return;
         }
         let binding_name = binding.map(|b| self.hir.bindings[b.0 as usize].name.clone());
@@ -588,6 +591,27 @@ impl<'a> InferCtx<'a> {
             kind,
             ty: ty_str,
         });
+    }
+
+    pub(super) fn format_nullable_access(&self, subject: &str, ty: TypeId) -> String {
+        let full = self.store.display(ty);
+        if full.len() > 60
+            && let Ty::Union(members) = self.store.get(ty)
+        {
+            let has_null = members
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Null));
+            let has_undef = members
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Undefined));
+            return match (has_null, has_undef) {
+                (true, true) => format!("{subject} is possibly `null` or `undefined`"),
+                (true, false) => format!("{subject} is possibly `null`"),
+                (false, true) => format!("{subject} is possibly `undefined`"),
+                (false, false) => format!("{subject} is possibly `{full}`"),
+            };
+        }
+        format!("{subject} is possibly `{full}`")
     }
 
     pub(super) fn record_expr(&mut self, id: ExprId, ty: TypeId) -> TypeId {

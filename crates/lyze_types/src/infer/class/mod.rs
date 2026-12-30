@@ -278,6 +278,7 @@ impl<'a> InferCtx<'a> {
         }
 
         let mut bound_own_methods: HashSet<Box<str>> = HashSet::new();
+        let mut bound_method_aliases: Vec<(Box<str>, Box<str>)> = Vec::new();
         let (ctor_params, ctor_rest, ctor_arity, ctor_throws) = self.infer_class_constructor(
             class,
             env,
@@ -291,6 +292,7 @@ impl<'a> InferCtx<'a> {
             &mut placeholder_null_fields,
             &mut uninit_declared_fields,
             &mut bound_own_methods,
+            &mut bound_method_aliases,
         );
 
         for fname in &placeholder_null_fields {
@@ -327,6 +329,20 @@ impl<'a> InferCtx<'a> {
             &mut instance_props,
         );
 
+        for (field_name, method_name) in bound_method_aliases {
+            if let Some(m_ty) = instance_props.get(&method_name).map(|e| e.ty)
+                && let Ty::Callable(mut c) = self.store.get(m_ty).clone()
+            {
+                for sig in &mut c.call_sigs {
+                    sig.this_ty = None;
+                }
+                let bound_ty = self.store.callable(c);
+                if let Some(f_entry) = instance_props.get_mut(&field_name) {
+                    f_entry.ty = bound_ty;
+                }
+            }
+        }
+
         self.finalize_placeholder_null_fields(
             class,
             &placeholder_null_fields,
@@ -334,11 +350,15 @@ impl<'a> InferCtx<'a> {
             &mut instance_props,
         );
 
+        let has_dynamic_writes = self.class_has_dynamic_this_writes(class);
+        if !has_dynamic_writes {
+            self.store.mark_nominal_strict_closed(nom);
+        }
         let final_inst_base = build_object_from_entries(
             &mut self.store,
             &instance_props,
             Some(nom),
-            !self.options.strict,
+            !self.options.strict || has_dynamic_writes,
         );
         let final_inst = if let Some(b) = class.name
             && let Some(init_map) = self.class_init_fields.get(&b)

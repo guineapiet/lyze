@@ -358,6 +358,7 @@ pub enum Expr {
         target: Option<BindingId>,
         member: Option<(ExprId, Box<str>)>,
         is_inc: bool,
+        is_prefix: bool,
     },
     Await(ExprId),
     Yield {

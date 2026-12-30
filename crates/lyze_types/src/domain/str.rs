@@ -8,7 +8,7 @@ pub const CHAR_ASCII_OTHER: u8 = 1 << 4;
 pub const CHAR_NON_ASCII: u8 = 1 << 5;
 pub const CHAR_ALL: u8 = 0x3F;
 
-pub(super) const MAX_AFFIX: usize = 32;
+pub(super) const MAX_AFFIX: usize = 64;
 const MAX_CONTAINS: usize = 4;
 const MAX_EXCLUDES_LIT: usize = 8;
 const MAX_EXCLUDES_SUB: usize = 4;

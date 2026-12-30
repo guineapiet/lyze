@@ -51,6 +51,7 @@ pub struct ExportedNominalDef {
     pub string_index: Option<Box<ExportedTy>>,
     pub number_index: Option<Box<ExportedTy>>,
     pub open: bool,
+    pub strict_closed: bool,
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
     pub param_truthy_non_null_fields: Vec<(u8, Box<str>)>,
 }
@@ -216,6 +217,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         string_index: None,
         number_index: None,
         open: false,
+        strict_closed: false,
         init_fields: Vec::new(),
         param_truthy_non_null_fields: Vec::new(),
     }));
@@ -269,6 +271,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         string_index,
         number_index,
         open,
+        strict_closed: store.is_nominal_strict_closed(nom),
         init_fields,
         param_truthy_non_null_fields: store
             .nominal_param_truthy_non_null_fields(nom)

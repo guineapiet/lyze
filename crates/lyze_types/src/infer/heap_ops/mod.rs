@@ -133,6 +133,13 @@ impl<'a> InferCtx<'a> {
 
         let recv_ty = self.expr_types[receiver.0 as usize];
 
+        let is_array_or_array_union = match self.store.get(recv_ty) {
+            Ty::Array(_) => true,
+            Ty::Union(members) => members
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Array(_))),
+            _ => false,
+        };
         if matches!(
             prop,
             "push"
@@ -144,7 +151,7 @@ impl<'a> InferCtx<'a> {
                 | "reverse"
                 | "fill"
                 | "copyWithin"
-        ) && matches!(self.store.get(recv_ty), Ty::Array(_))
+        ) && is_array_or_array_union
         {
             if self.check_frozen_mutation(expr_id, receiver, prop, env) {
                 return Some(TypeStore::NEVER);
@@ -154,21 +161,23 @@ impl<'a> InferCtx<'a> {
             }
             if let Some(alloc) = self.expr_alloc_id(receiver, env) {
                 if matches!(prop, "pop" | "shift") {
-                    let Ty::Array(elem) = self.store.get(recv_ty).clone() else {
-                        return None;
+                    let elem = match self.store.get(recv_ty) {
+                        Ty::Array(e) => Some(*e),
+                        _ => None,
                     };
                     let mut guaranteed = false;
                     if let Some(HeapFact::Array(af)) = env.heap_mut().get_mut(alloc) {
                         guaranteed = af.pop_or_shift();
                     }
                     self.bump_heap_rev(env, alloc);
-                    return Some(if guaranteed || !self.options.strict {
-                        elem
-                    } else {
-                        self.store.union([elem, TypeStore::UNDEFINED])
-                    });
-                }
-                if matches!(prop, "push" | "unshift") {
+                    if let Some(elem) = elem {
+                        return Some(if guaranteed || !self.options.strict {
+                            elem
+                        } else {
+                            self.store.union([elem, TypeStore::UNDEFINED])
+                        });
+                    }
+                } else if matches!(prop, "push" | "unshift") {
                     for &a in args {
                         let _ = self.infer_expr(a, env, None);
                     }

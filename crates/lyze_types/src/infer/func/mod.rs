@@ -41,6 +41,7 @@ impl<'a> InferCtx<'a> {
                 captured.bindings[i] = self.store.union([cur, TypeStore::DYNAMIC_UNRESOLVED]);
             }
         }
+        captured.path_upper_bounds.clear();
         captured.path_narrowings.retain(|p, _| match p.root {
             super::flow::AccessRoot::Binding(b) => {
                 self.hir

@@ -3,6 +3,187 @@ use lyze_hir::{Expr, ExprId};
 use crate::infer::{FlowEnv, InferCtx};
 use crate::ty::{ArityMode, CallableTy, FnSig, ParamTy, Ty, TypeId, TypeStore};
 
+fn collect_stmt_subtree(
+    hir: &lyze_hir::HirUnit,
+    sid: lyze_hir::StmtId,
+    out: &mut rustc_hash::FxHashSet<ExprId>,
+) {
+    match &hir.stmts[sid.0 as usize] {
+        lyze_hir::Stmt::Expr(e) | lyze_hir::Stmt::Throw(e) => collect_expr_subtree(hir, *e, out),
+        lyze_hir::Stmt::Return(Some(e)) => collect_expr_subtree(hir, *e, out),
+        lyze_hir::Stmt::VarDecl { declarators, .. } => {
+            for d in declarators {
+                if let Some(e) = d.init {
+                    collect_expr_subtree(hir, e, out);
+                }
+            }
+        }
+        lyze_hir::Stmt::Block(stmts) => {
+            for &s in stmts {
+                collect_stmt_subtree(hir, s, out);
+            }
+        }
+        lyze_hir::Stmt::If {
+            test,
+            consequent,
+            alternate,
+        } => {
+            collect_expr_subtree(hir, *test, out);
+            collect_stmt_subtree(hir, *consequent, out);
+            if let Some(a) = alternate {
+                collect_stmt_subtree(hir, *a, out);
+            }
+        }
+        lyze_hir::Stmt::While { test, body } | lyze_hir::Stmt::DoWhile { body, test } => {
+            collect_expr_subtree(hir, *test, out);
+            collect_stmt_subtree(hir, *body, out);
+        }
+        lyze_hir::Stmt::For {
+            init,
+            test,
+            update,
+            body,
+        } => {
+            if let Some(i) = init {
+                collect_stmt_subtree(hir, *i, out);
+            }
+            if let Some(t) = test {
+                collect_expr_subtree(hir, *t, out);
+            }
+            if let Some(u) = update {
+                collect_expr_subtree(hir, *u, out);
+            }
+            collect_stmt_subtree(hir, *body, out);
+        }
+        lyze_hir::Stmt::ForOf { right, body, .. } | lyze_hir::Stmt::ForIn { right, body, .. } => {
+            collect_expr_subtree(hir, *right, out);
+            collect_stmt_subtree(hir, *body, out);
+        }
+        lyze_hir::Stmt::Switch {
+            discriminant,
+            cases,
+        } => {
+            collect_expr_subtree(hir, *discriminant, out);
+            for c in cases {
+                if let Some(t) = c.test {
+                    collect_expr_subtree(hir, t, out);
+                }
+                for &s in &c.stmts {
+                    collect_stmt_subtree(hir, s, out);
+                }
+            }
+        }
+        lyze_hir::Stmt::Try {
+            block,
+            catch_body,
+            finally_body,
+            ..
+        } => {
+            for &s in block {
+                collect_stmt_subtree(hir, s, out);
+            }
+            if let Some(cb) = catch_body {
+                for &s in cb {
+                    collect_stmt_subtree(hir, s, out);
+                }
+            }
+            if let Some(fb) = finally_body {
+                for &s in fb {
+                    collect_stmt_subtree(hir, s, out);
+                }
+            }
+        }
+        lyze_hir::Stmt::Labeled { body, .. } => collect_stmt_subtree(hir, *body, out),
+        lyze_hir::Stmt::FunctionDecl(f) => {
+            for &s in &f.body {
+                collect_stmt_subtree(hir, s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_expr_subtree(
+    hir: &lyze_hir::HirUnit,
+    eid: ExprId,
+    out: &mut rustc_hash::FxHashSet<ExprId>,
+) {
+    if !out.insert(eid) {
+        return;
+    }
+    match &hir.exprs[eid.0 as usize] {
+        Expr::Object(props) => {
+            for p in props {
+                match p {
+                    lyze_hir::ObjectProp::Prop { value, .. }
+                    | lyze_hir::ObjectProp::Spread(value) => collect_expr_subtree(hir, *value, out),
+                    lyze_hir::ObjectProp::Computed { key, value } => {
+                        collect_expr_subtree(hir, *key, out);
+                        collect_expr_subtree(hir, *value, out);
+                    }
+                }
+            }
+        }
+        Expr::Array(items) => {
+            for item in items {
+                match item {
+                    lyze_hir::ArrayItem::Expr(e) | lyze_hir::ArrayItem::Spread(e) => {
+                        collect_expr_subtree(hir, *e, out);
+                    }
+                }
+            }
+        }
+        Expr::Template { exprs, .. } | Expr::Sequence(exprs) => {
+            for &e in exprs {
+                collect_expr_subtree(hir, e, out);
+            }
+        }
+        Expr::Member { object, .. } | Expr::Await(object) | Expr::Unary { arg: object, .. } => {
+            collect_expr_subtree(hir, *object, out);
+        }
+        Expr::Index { object, index, .. } => {
+            collect_expr_subtree(hir, *object, out);
+            collect_expr_subtree(hir, *index, out);
+        }
+        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+            collect_expr_subtree(hir, *callee, out);
+            for a in args {
+                collect_expr_subtree(hir, a.expr_id(), out);
+            }
+        }
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            collect_expr_subtree(hir, *left, out);
+            collect_expr_subtree(hir, *right, out);
+        }
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            collect_expr_subtree(hir, *test, out);
+            collect_expr_subtree(hir, *consequent, out);
+            collect_expr_subtree(hir, *alternate, out);
+        }
+        Expr::Assign { target, value, .. } => {
+            if let lyze_hir::AssignTarget::Member { object, .. } = target {
+                collect_expr_subtree(hir, *object, out);
+            }
+            collect_expr_subtree(hir, *value, out);
+        }
+        Expr::Update {
+            member: Some((object, _)),
+            ..
+        } => collect_expr_subtree(hir, *object, out),
+        Expr::Yield { arg: Some(e), .. } => collect_expr_subtree(hir, *e, out),
+        Expr::Function(f) => {
+            for &s in &f.body {
+                collect_stmt_subtree(hir, s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl<'a> InferCtx<'a> {
     pub(super) fn try_infer_promise_new(
         &mut self,
@@ -84,6 +265,23 @@ impl<'a> InferCtx<'a> {
         })
     }
 
+    fn find_const_object_init(&self, target: lyze_hir::BindingId) -> Option<ExprId> {
+        for stmt in &self.hir.stmts {
+            if let lyze_hir::Stmt::VarDecl { declarators, .. } = stmt {
+                for decl in declarators {
+                    if let lyze_hir::Pattern::Ident(b) = decl.pattern
+                        && b == target
+                        && let Some(init) = decl.init
+                        && matches!(self.hir.exprs[init.0 as usize], Expr::Object(_))
+                    {
+                        return Some(init);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn infer_proxy_new_with_context(
         &mut self,
         callee: ExprId,
@@ -94,7 +292,28 @@ impl<'a> InferCtx<'a> {
         let target_ty = self.infer_expr(target_expr, env, None);
         let handler_ctx = self.build_proxy_handler_ctx(target_ty);
         let handler_expr = args.get(1).copied();
-        let handler_ty = handler_expr.map(|he| self.infer_expr(he, env, Some(handler_ctx)));
+        let (effective_handler_expr, handler_ty) = if let Some(he) = handler_expr {
+            if let Expr::Ident { ref_id } = self.hir.exprs[he.0 as usize]
+                && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                && matches!(
+                    self.hir.bindings[b.0 as usize].kind,
+                    lyze_hir::BindingKind::Const
+                )
+                && let Some(init_eid) = self.find_const_object_init(b)
+            {
+                let mut subtree = rustc_hash::FxHashSet::default();
+                collect_expr_subtree(self.hir, init_eid, &mut subtree);
+                self.diagnostics.retain(|d| !subtree.contains(&d.expr));
+                let updated = self.infer_expr(init_eid, env, Some(handler_ctx));
+                self.define_binding_both(env, b, updated);
+                self.record_expr(he, updated);
+                (Some(init_eid), Some(updated))
+            } else {
+                (Some(he), Some(self.infer_expr(he, env, Some(handler_ctx))))
+            }
+        } else {
+            (None, None)
+        };
         for &extra in args.iter().skip(2) {
             let _ = self.infer_expr(extra, env, None);
         }
@@ -116,7 +335,7 @@ impl<'a> InferCtx<'a> {
             None
         });
         let mut delegated_props = Vec::new();
-        if let Some(he) = handler_expr
+        if let Some(he) = effective_handler_expr
             && let Expr::Object(hprops) = &self.hir.exprs[he.0 as usize]
         {
             for hp in hprops {

@@ -170,6 +170,18 @@ impl TypeStore {
         false
     }
 
+    pub fn set_strict_mode(&mut self, strict: bool) {
+        self.strict_mode = strict;
+    }
+
+    pub fn mark_nominal_strict_closed(&mut self, id: NominalId) {
+        self.strict_closed_nominals.insert(id);
+    }
+
+    pub fn is_nominal_strict_closed(&self, id: NominalId) -> bool {
+        self.strict_closed_nominals.contains(&id)
+    }
+
     pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
         if let Some(def) = self.pending_nominals.remove(&id) {
             let properties: Vec<crate::ty::PropTy> = def
@@ -196,14 +208,18 @@ impl TypeStore {
                 .iter()
                 .map(|(k, v)| (k.clone(), super::import::import_ty(self, v)))
                 .collect();
+            let is_open = def.open && !(self.strict_mode && def.strict_closed);
             let inst_ty = self.object_with_init(
                 properties,
                 string_index,
                 number_index,
                 Some(id),
                 init_fields,
-                def.open,
+                is_open,
             );
+            if def.strict_closed {
+                self.strict_closed_nominals.insert(id);
+            }
             self.set_nominal_instance_ty(id, inst_ty);
             if !def.param_truthy_non_null_fields.is_empty() {
                 self.set_nominal_param_truthy_non_null_fields(

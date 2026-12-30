@@ -9,8 +9,12 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[Arc<ExportedNominalDe
     let mut ids = Vec::with_capacity(defs.len());
     for def in defs {
         let id = store.new_nominal_with_key(def.key.clone(), None);
+        let is_open = def.open && !(store.strict_mode && def.strict_closed);
         let placeholder =
-            store.object_with_init(Vec::new(), None, None, Some(id), Vec::new(), def.open);
+            store.object_with_init(Vec::new(), None, None, Some(id), Vec::new(), is_open);
+        if def.strict_closed {
+            store.mark_nominal_strict_closed(id);
+        }
         store.set_nominal_instance_ty(id, placeholder);
         store.pending_nominals.insert(id, Arc::clone(def));
         ids.push(id);

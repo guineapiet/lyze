@@ -97,9 +97,44 @@ impl TypeStore {
                     Ty::Undefined => 2u8,
                     _ => 0u8,
                 });
+                let mut collapsed_aliases: Vec<&str> = Vec::new();
+                let mut covered: Vec<TypeId> = Vec::new();
+                let mut alias_candidates: Vec<(TypeId, &str, usize)> = self
+                    .type_aliases
+                    .iter()
+                    .filter_map(|(&aid, aname)| {
+                        if active.contains(&aid) {
+                            return None;
+                        }
+                        if let Ty::Union(ams) = self.get(aid)
+                            && ams.len() >= 3
+                            && ams.len() < ordered.len()
+                            && ams.iter().all(|am| ordered.contains(am))
+                        {
+                            Some((aid, aname.as_ref(), ams.len()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                alias_candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(b.1)));
+                for (aid, aname, _) in alias_candidates {
+                    if let Ty::Union(ams) = self.get(aid)
+                        && ams.iter().all(|am| !covered.contains(am))
+                    {
+                        covered.extend(ams.iter().copied());
+                        collapsed_aliases.push(aname);
+                    }
+                }
                 let mut parts: Vec<String> = Vec::with_capacity(ordered.len());
+                for aname in collapsed_aliases {
+                    parts.push(aname.to_string());
+                }
                 let mut truncated = false;
                 for &m in &ordered {
+                    if covered.contains(&m) {
+                        continue;
+                    }
                     if depth >= 3 && parts.len() >= 4 {
                         truncated = true;
                         break;

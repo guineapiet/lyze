@@ -262,6 +262,7 @@ fn z9_cross_module_param_truthy_non_null_fields() {
         string_index: None,
         number_index: None,
         open: false,
+        strict_closed: false,
         init_fields: Vec::new(),
         param_truthy_non_null_fields: vec![(0, Box::from("uniforms"))],
     }));

@@ -63,6 +63,7 @@ pub(super) fn make_error_hierarchy(
             ps.push(prop("code", num));
         }
         ps.push(opt_prop("stack", str_));
+        ps.push(opt_prop("cause", TypeStore::UNKNOWN));
         let ty = s.object_full(ps, None, Some(nom));
         s.set_nominal_instance_ty(nom, ty);
         ty

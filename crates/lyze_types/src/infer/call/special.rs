@@ -565,15 +565,47 @@ impl<'a> InferCtx<'a> {
                                 && let Some(inst_ty) = self.store.nominal_instance_ty(nom)
                                 && let Ty::Object(mut obj) = self.store.get(inst_ty).clone()
                                 && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
-                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
                             {
-                                p.ty = new_arr;
-                                let updated = self.store.intern(Ty::Object(obj));
-                                self.store.set_nominal_instance_ty(nom, updated);
-                                if let Some(slot) = self.this_stack.last_mut() {
-                                    *slot = updated;
+                                let upgrade_ty = match self.store.get(p.ty).clone() {
+                                    Ty::Array(e)
+                                        if e == TypeStore::NEVER
+                                            || e == TypeStore::DYNAMIC_UNRESOLVED =>
+                                    {
+                                        Some(new_arr)
+                                    }
+                                    Ty::Union(ms) => {
+                                        let mut has_empty_arr = false;
+                                        let mut rest = Vec::with_capacity(ms.len());
+                                        for m in ms {
+                                            if matches!(
+                                                self.store.get(m),
+                                                Ty::Array(e)
+                                                    if *e == TypeStore::NEVER
+                                                        || *e == TypeStore::DYNAMIC_UNRESOLVED
+                                            ) {
+                                                has_empty_arr = true;
+                                            } else {
+                                                rest.push(m);
+                                            }
+                                        }
+                                        if has_empty_arr {
+                                            rest.push(new_arr);
+                                            Some(self.store.union(rest))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(u_ty) = upgrade_ty {
+                                    p.ty = u_ty;
+                                    let updated = self.store.intern(Ty::Object(obj));
+                                    self.store.set_nominal_instance_ty(nom, updated);
+                                    if let Some(slot) = self.this_stack.last_mut() {
+                                        *slot = updated;
+                                    }
+                                    self.empty_arr_fields.remove(&(nom, mprop));
                                 }
-                                self.empty_arr_fields.remove(&(nom, mprop));
                             } else if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                                 && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
                                 && let Ty::Object(mut obj) =

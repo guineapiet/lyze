@@ -331,6 +331,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             env.heap_mut().upper_bounds.retain(|edge| edge.var != lb);
+            env.path_upper_bounds.retain(|edge| edge.var != lb);
         }
 
         for entry in self.heap_mut_log.iter().skip(dc.heap_mut_mark) {
@@ -350,6 +351,8 @@ impl<'a> InferCtx<'a> {
                 .retain(|b, _| !mutated_after.contains(b));
             env.heap_mut()
                 .upper_bounds
+                .retain(|edge| !mutated_after.contains(&edge.var));
+            env.path_upper_bounds
                 .retain(|edge| !mutated_after.contains(&edge.var));
         }
 

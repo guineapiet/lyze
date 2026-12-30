@@ -207,6 +207,7 @@ impl<'src> Lowerer<'src> {
                     target,
                     member,
                     is_inc: upd.operator == UpdateOperator::Increment,
+                    is_prefix: upd.prefix,
                 }
             }
             Expression::CallExpression(call) => self.visit_call_expr(call),

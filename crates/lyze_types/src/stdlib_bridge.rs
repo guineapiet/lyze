@@ -81,14 +81,7 @@ fn ensure_stdlib_nominal_inner(
         return fn_ty;
     }
     let nom = store.new_stdlib_nominal(iface_name, parent_nom);
-    let number_index = match iface_name {
-        "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array" | "Uint16Array"
-        | "Int32Array" | "Uint32Array" | "Float16Array" | "Float32Array" | "Float64Array" => {
-            Some(TypeStore::NUMBER)
-        }
-        "BigInt64Array" | "BigUint64Array" => Some(TypeStore::BIGINT),
-        _ => None,
-    };
+    let number_index = crate::ty::typed_array_elem_ty_for_name(store, iface_name);
     let placeholder =
         store.object_with_init(Vec::new(), None, number_index, Some(nom), Vec::new(), false);
     store.set_nominal_instance_ty(nom, placeholder);

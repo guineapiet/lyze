@@ -323,11 +323,43 @@ impl<'a> InferCtx<'a> {
                 optional,
             } => {
                 let obj_ty = self.infer_expr(*object, env, None);
+                let pre_update = match self.hir.exprs[index.0 as usize] {
+                    Expr::Update {
+                        target: Some(b),
+                        is_inc: true,
+                        is_prefix: false,
+                        ..
+                    } => Some((b, env.get_rev(b))),
+                    _ => None,
+                };
                 let idx_ty = self.infer_expr(*index, env, None);
-                let in_bounds = self.is_array_index_proven_in_bounds(*object, *index, idx_ty, env);
+                let in_bounds =
+                    self.is_array_index_proven_in_bounds(*object, *index, idx_ty, pre_update, env);
+                let unwrap_array_elem = |store: &mut TypeStore, ty: TypeId| -> Option<TypeId> {
+                    match store.get(ty).clone() {
+                        Ty::Array(elem) => Some(elem),
+                        Ty::Union(ms) => {
+                            let mut elems = Vec::with_capacity(ms.len());
+                            for m in ms {
+                                if let Ty::Array(e) = store.get(m) {
+                                    elems.push(*e);
+                                } else {
+                                    return None;
+                                }
+                            }
+                            if elems.is_empty() {
+                                None
+                            } else {
+                                Some(store.union(elems))
+                            }
+                        }
+                        _ => None,
+                    }
+                };
                 if *optional && self.store.is_nullable(obj_ty) {
                     let non_null = self.store.remove_nullish(obj_ty);
-                    let res = if in_bounds && let Ty::Array(elem) = self.store.get(non_null).clone()
+                    let res = if in_bounds
+                        && let Some(elem) = unwrap_array_elem(&mut self.store, non_null)
                     {
                         elem
                     } else {
@@ -339,7 +371,7 @@ impl<'a> InferCtx<'a> {
                         self.emit(
                             TypeDiagCode::NullableAccess,
                             *object,
-                            format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                            self.format_nullable_access("Object", obj_ty),
                             Some(
                                 "Narrow with a null check or use optional chaining `?.`"
                                     .to_string(),
@@ -351,7 +383,7 @@ impl<'a> InferCtx<'a> {
                     } else {
                         obj_ty
                     };
-                    if in_bounds && let Ty::Array(elem) = self.store.get(base).clone() {
+                    if in_bounds && let Some(elem) = unwrap_array_elem(&mut self.store, base) {
                         elem
                     } else {
                         self.infer_index_access(base, idx_ty, *index)
@@ -396,8 +428,10 @@ impl<'a> InferCtx<'a> {
                 target,
                 member,
                 is_inc,
+                is_prefix,
             } => {
-                let (target, member, is_inc) = (*target, member.clone(), *is_inc);
+                let (target, member, is_inc, is_prefix) =
+                    (*target, member.clone(), *is_inc, *is_prefix);
                 let delta = if is_inc { 1.0 } else { -1.0 };
                 let bi_delta = if is_inc { 1 } else { -1 };
                 if let Some(b) = target {
@@ -424,8 +458,13 @@ impl<'a> InferCtx<'a> {
                     } else {
                         TypeStore::NUMBER
                     };
+                    let old_rev = env.get_rev(b);
                     self.assign_binding_both(env, b, next);
-                    next
+                    if !is_inc {
+                        let new_rev = env.get_rev(b);
+                        env.refresh_upper_bound_rev_for_decrement(b, old_rev, new_rev);
+                    }
+                    if is_prefix { next } else { cur }
                 } else if let Some((object, prop)) = member {
                     let _ = self.infer_expr(object, env, None);
                     if let Some(obj_path) = self.extract_access_path(object)
@@ -446,7 +485,7 @@ impl<'a> InferCtx<'a> {
                         }
                         env.invalidate_path_children(&full_path);
                         env.narrow_path(full_path, next);
-                        next
+                        if is_prefix { next } else { cur }
                     } else {
                         TypeStore::NUMBER
                     }

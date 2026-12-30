@@ -99,7 +99,7 @@ impl<'a> InferCtx<'a> {
             })
             .collect();
         let inst_base = self.store.object_full(prop_vec, None, Some(nom));
-        let inst = if !self.options.strict {
+        let inst = if !self.options.strict || self.class_has_dynamic_this_writes(class) {
             self.store.set_object_open(inst_base, true)
         } else {
             inst_base
@@ -126,5 +126,184 @@ impl<'a> InferCtx<'a> {
         let mut map = BTreeMap::new();
         self.harvest_this_props_in_stmts(&func.body, &mut map);
         map.into_keys().collect()
+    }
+
+    pub(super) fn class_has_dynamic_this_writes(&self, class: &ClassData) -> bool {
+        if let Some(ctor) = &class.constructor
+            && self.stmts_have_dynamic_this_write(&ctor.body)
+        {
+            return true;
+        }
+        for method in class.methods.iter().filter(|m| !m.is_static) {
+            if self.stmts_have_dynamic_this_write(&method.func.body) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn stmts_have_dynamic_this_write(&self, stmts: &[lyze_hir::StmtId]) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<lyze_hir::StmtId> = stmts.to_vec();
+        while let Some(sid) = stack.pop() {
+            if !seen.insert(sid) {
+                continue;
+            }
+            match &self.hir.stmts[sid.0 as usize] {
+                lyze_hir::Stmt::Expr(eid) | lyze_hir::Stmt::Throw(eid) => {
+                    if self.expr_has_dynamic_this_write(*eid) {
+                        return true;
+                    }
+                }
+                lyze_hir::Stmt::Return(Some(eid)) => {
+                    if self.expr_has_dynamic_this_write(*eid) {
+                        return true;
+                    }
+                }
+                lyze_hir::Stmt::VarDecl { declarators, .. } => {
+                    for d in declarators {
+                        if let Some(e) = d.init
+                            && self.expr_has_dynamic_this_write(e)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                lyze_hir::Stmt::Block(inner) => stack.extend(inner.iter().copied()),
+                lyze_hir::Stmt::If {
+                    test,
+                    consequent,
+                    alternate,
+                } => {
+                    if self.expr_has_dynamic_this_write(*test) {
+                        return true;
+                    }
+                    stack.push(*consequent);
+                    if let Some(a) = alternate {
+                        stack.push(*a);
+                    }
+                }
+                lyze_hir::Stmt::While { test, body } | lyze_hir::Stmt::DoWhile { body, test } => {
+                    if self.expr_has_dynamic_this_write(*test) {
+                        return true;
+                    }
+                    stack.push(*body);
+                }
+                lyze_hir::Stmt::For {
+                    init,
+                    test,
+                    update,
+                    body,
+                } => {
+                    if let Some(i) = init {
+                        stack.push(*i);
+                    }
+                    if let Some(t) = test
+                        && self.expr_has_dynamic_this_write(*t)
+                    {
+                        return true;
+                    }
+                    if let Some(u) = update
+                        && self.expr_has_dynamic_this_write(*u)
+                    {
+                        return true;
+                    }
+                    stack.push(*body);
+                }
+                lyze_hir::Stmt::ForOf { right, body, .. }
+                | lyze_hir::Stmt::ForIn { right, body, .. } => {
+                    if self.expr_has_dynamic_this_write(*right) {
+                        return true;
+                    }
+                    stack.push(*body);
+                }
+                lyze_hir::Stmt::Switch {
+                    discriminant,
+                    cases,
+                } => {
+                    if self.expr_has_dynamic_this_write(*discriminant) {
+                        return true;
+                    }
+                    for c in cases {
+                        stack.extend(c.stmts.iter().copied());
+                    }
+                }
+                lyze_hir::Stmt::Try {
+                    block,
+                    catch_body,
+                    finally_body,
+                    ..
+                } => {
+                    stack.extend(block.iter().copied());
+                    if let Some(cb) = catch_body {
+                        stack.extend(cb.iter().copied());
+                    }
+                    if let Some(fb) = finally_body {
+                        stack.extend(fb.iter().copied());
+                    }
+                }
+                lyze_hir::Stmt::Labeled { body, .. } => stack.push(*body),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn expr_has_dynamic_this_write(&self, eid: lyze_hir::ExprId) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![eid];
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            match &self.hir.exprs[cur.0 as usize] {
+                lyze_hir::Expr::Assign { target, value, .. } => {
+                    if let lyze_hir::AssignTarget::Index { object, .. } = target
+                        && matches!(self.hir.exprs[object.0 as usize], lyze_hir::Expr::This)
+                    {
+                        return true;
+                    }
+                    stack.push(*value);
+                }
+                lyze_hir::Expr::Call { callee, args, .. } => {
+                    if let lyze_hir::Expr::Member { object, prop, .. } =
+                        &self.hir.exprs[callee.0 as usize]
+                        && prop.as_ref() == "assign"
+                        && let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+                        && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                        && self.hir.references[ref_id.0 as usize].name.as_ref() == "Object"
+                        && args.first().is_some_and(|a| {
+                            matches!(self.hir.exprs[a.expr_id().0 as usize], lyze_hir::Expr::This)
+                        })
+                    {
+                        return true;
+                    }
+                    stack.push(*callee);
+                    for a in args {
+                        stack.push(a.expr_id());
+                    }
+                }
+                lyze_hir::Expr::Binary { left, right, .. }
+                | lyze_hir::Expr::Logical { left, right, .. } => {
+                    stack.push(*left);
+                    stack.push(*right);
+                }
+                lyze_hir::Expr::Conditional {
+                    test,
+                    consequent,
+                    alternate,
+                } => {
+                    stack.push(*test);
+                    stack.push(*consequent);
+                    stack.push(*alternate);
+                }
+                lyze_hir::Expr::Sequence(es) => stack.extend(es.iter().copied()),
+                lyze_hir::Expr::Function(f) if self.stmts_have_dynamic_this_write(&f.body) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 }

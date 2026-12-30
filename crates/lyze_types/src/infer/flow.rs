@@ -116,6 +116,14 @@ pub(super) struct FlagImplication {
     pub(super) narrowed_ty: TypeId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PathUpperBound {
+    pub(super) var: BindingId,
+    pub(super) var_rev: u32,
+    pub(super) arr_path: AccessPath,
+    pub(super) root_rev: u32,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct FlowEnv {
     pub(super) bindings: Vec<TypeId>,
@@ -123,6 +131,7 @@ pub(super) struct FlowEnv {
     pub(super) this_rev: u32,
     pub(super) path_narrowings: FxHashMap<AccessPath, TypeId>,
     pub(super) path_aliases: FxHashMap<BindingId, PathAlias>,
+    pub(super) path_upper_bounds: Vec<PathUpperBound>,
     pub(super) flag_implications: Vec<FlagImplication>,
     pub(super) predicate_aliases: FxHashMap<BindingId, StoredPredicate>,
     pub(super) regex_last_index_set: FxHashSet<BindingId>,
@@ -139,6 +148,7 @@ impl FlowEnv {
             this_rev: 0,
             path_narrowings: FxHashMap::default(),
             path_aliases: FxHashMap::default(),
+            path_upper_bounds: Vec::new(),
             flag_implications: Vec::new(),
             predicate_aliases: FxHashMap::default(),
             regex_last_index_set: FxHashSet::default(),
@@ -205,15 +215,75 @@ impl FlowEnv {
 
     pub(super) fn invalidate_path_prefix(&mut self, prefix: &AccessPath) {
         self.path_narrowings.retain(|k, _| !k.starts_with(prefix));
+        self.path_upper_bounds
+            .retain(|u| !u.arr_path.starts_with(prefix));
     }
 
     pub(super) fn invalidate_path_children(&mut self, prefix: &AccessPath) {
         self.path_narrowings
             .retain(|k, _| !k.is_strict_child_of(prefix));
+        self.path_upper_bounds
+            .retain(|u| !u.arr_path.starts_with(prefix));
     }
 
     pub(super) fn invalidate_root(&mut self, root: &AccessRoot) {
         self.path_narrowings.retain(|k, _| &k.root != root);
+        self.path_upper_bounds.retain(|u| &u.arr_path.root != root);
+    }
+
+    pub(super) fn record_path_upper_bound(&mut self, var: BindingId, arr_path: AccessPath) {
+        let var_rev = self.get_rev(var);
+        let root_rev = self.get_root_rev(&arr_path.root);
+        self.path_upper_bounds
+            .retain(|u| !(u.var == var && u.arr_path == arr_path));
+        self.path_upper_bounds.push(PathUpperBound {
+            var,
+            var_rev,
+            arr_path,
+            root_rev,
+        });
+    }
+
+    pub(super) fn has_valid_path_upper_bound(
+        &self,
+        var: BindingId,
+        var_rev: u32,
+        arr_path: &AccessPath,
+    ) -> bool {
+        let root_rev = self.get_root_rev(&arr_path.root);
+        self.path_upper_bounds.iter().any(|u| {
+            u.var == var
+                && u.var_rev == var_rev
+                && &u.arr_path == arr_path
+                && u.root_rev == root_rev
+        })
+    }
+
+    pub(super) fn refresh_upper_bound_rev_for_decrement(
+        &mut self,
+        var: BindingId,
+        old_rev: u32,
+        new_rev: u32,
+    ) {
+        for u in &mut self.path_upper_bounds {
+            if u.var == var && u.var_rev == old_rev {
+                u.var_rev = new_rev;
+            }
+        }
+        let mut updated_alloc = false;
+        for edge in &self.heap.upper_bounds {
+            if edge.var == var && edge.var_rev == old_rev {
+                updated_alloc = true;
+                break;
+            }
+        }
+        if updated_alloc {
+            for edge in &mut self.heap_mut().upper_bounds {
+                if edge.var == var && edge.var_rev == old_rev {
+                    edge.var_rev = new_rev;
+                }
+            }
+        }
     }
 
     pub(super) fn record_path_alias(&mut self, alias: BindingId, target: AccessPath) {
@@ -382,6 +452,16 @@ impl FlowEnv {
                 }
             }
         }
+        let path_upper_bounds =
+            if self.path_upper_bounds.is_empty() || other.path_upper_bounds.is_empty() {
+                Vec::new()
+            } else {
+                self.path_upper_bounds
+                    .iter()
+                    .filter(|u| other.path_upper_bounds.contains(u))
+                    .cloned()
+                    .collect()
+            };
         let mut flag_implications = Vec::new();
         if !self.flag_implications.is_empty() && !other.flag_implications.is_empty() {
             for imp in &self.flag_implications {
@@ -426,6 +506,7 @@ impl FlowEnv {
             this_rev: self.this_rev.max(other.this_rev),
             path_narrowings,
             path_aliases,
+            path_upper_bounds,
             flag_implications,
             predicate_aliases,
             regex_last_index_set,
@@ -570,12 +651,33 @@ impl<'a> InferCtx<'a> {
                 },
             ))
         };
+        let path_upper_bounds =
+            if entry.path_upper_bounds.is_empty() || back.path_upper_bounds.is_empty() {
+                Vec::new()
+            } else {
+                entry
+                    .path_upper_bounds
+                    .iter()
+                    .filter_map(|u| {
+                        let matched = back.path_upper_bounds.iter().find(|b| {
+                            b.var == u.var && b.arr_path == u.arr_path && b.root_rev == u.root_rev
+                        })?;
+                        let mut kept = u.clone();
+                        kept.var_rev = bind_rev
+                            .get(u.var.0 as usize)
+                            .copied()
+                            .unwrap_or(matched.var_rev);
+                        Some(kept)
+                    })
+                    .collect()
+            };
         FlowEnv {
             bindings,
             bind_rev,
             this_rev: entry.this_rev.max(back.this_rev),
             path_narrowings,
             path_aliases,
+            path_upper_bounds,
             flag_implications,
             predicate_aliases,
             regex_last_index_set,

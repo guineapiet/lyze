@@ -12,7 +12,7 @@ impl<'a> InferCtx<'a> {
         prop: &str,
         obj_ty: TypeId,
         env: &FlowEnv,
-    ) {
+    ) -> bool {
         let is_this = match &self.hir.exprs[object.0 as usize] {
             Expr::This => true,
             Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
@@ -63,15 +63,15 @@ impl<'a> InferCtx<'a> {
             _ => (false, None),
         };
         if !is_readonly {
-            return;
+            return false;
         }
         if is_this && let Some(cur_nom) = self.current_class_nominal.last().copied() {
             if let Some(def_nom) = owner_nom {
                 if self.store.is_nominal_subtype(cur_nom, def_nom) {
-                    return;
+                    return false;
                 }
             } else {
-                return;
+                return false;
             }
         }
         self.emit(
@@ -80,6 +80,7 @@ impl<'a> InferCtx<'a> {
             format!("Cannot assign to `{prop}` because it is a read-only property"),
             None,
         );
+        true
     }
 
     pub(super) fn try_infer_proto_fn_assign(

@@ -11,34 +11,71 @@ impl<'a> InferCtx<'a> {
         obj_expr: ExprId,
         idx_expr: ExprId,
         idx_ty: TypeId,
+        pre_update: Option<(BindingId, u32)>,
         env: &FlowEnv,
     ) -> bool {
-        let Some(alloc) = self.expr_alloc_id(obj_expr, env) else {
-            return false;
-        };
-        let Some(HeapFact::Array(arr_fact)) = env.heap.get(alloc) else {
-            return false;
-        };
-        if let Some(nd) = self.store.as_num_domain(idx_ty)
-            && arr_fact.is_index_in_bounds(&nd)
+        let idx_nd = self.store.as_num_domain(idx_ty);
+        let non_neg_int = idx_nd.as_ref().is_some_and(|nd| {
+            nd.is_int
+                && nd.nan == crate::domain::NanState::Absent
+                && nd.min_bound().is_some_and(|b| match b.val {
+                    crate::domain::BoundVal::Finite(bits) => f64::from_bits(bits) >= 0.0,
+                    _ => false,
+                })
+        });
+        let idx_var_and_rev = pre_update.or_else(|| {
+            if let Expr::Ident { ref_id } = self.hir.exprs[idx_expr.0 as usize]
+                && let Some(idx_b) = self.hir.references[ref_id.0 as usize].resolved
+            {
+                Some((idx_b, env.get_rev(idx_b)))
+            } else {
+                None
+            }
+        });
+
+        let obj_alloc = self.expr_alloc_id(obj_expr, env);
+        if let Some(alloc) = obj_alloc
+            && let Some(HeapFact::Array(arr_fact)) = env.heap.get(alloc)
         {
-            return true;
+            if let Some(nd) = &idx_nd
+                && arr_fact.is_index_in_bounds(nd)
+            {
+                return true;
+            }
+            if arr_fact.dense
+                && non_neg_int
+                && let Some((idx_b, check_rev)) = idx_var_and_rev
+                && env.heap.has_valid_upper_bound(idx_b, check_rev, alloc)
+            {
+                return true;
+            }
         }
-        if arr_fact.dense
-            && let Expr::Ident { ref_id } = self.hir.exprs[idx_expr.0 as usize]
-            && let Some(idx_b) = self.hir.references[ref_id.0 as usize].resolved
-            && let Some(nd) = self.store.as_num_domain(idx_ty)
-            && nd.is_int
-            && nd.nan == crate::domain::NanState::Absent
-            && nd.min_bound().is_some_and(|b| match b.val {
-                crate::domain::BoundVal::Finite(bits) => f64::from_bits(bits) >= 0.0,
-                _ => false,
-            })
-            && env
-                .heap
-                .has_valid_upper_bound(idx_b, env.get_rev(idx_b), alloc)
-        {
-            return true;
+
+        if let Some(obj_path) = self.extract_access_path(obj_expr) {
+            if non_neg_int
+                && let Some(nd) = &idx_nd
+                && let Some(crate::domain::BoundVal::Finite(max_bits)) =
+                    nd.max_bound().map(|b| b.val)
+                && let Some(len_path) = obj_path.extend("length".into())
+                && let Some(len_ty) = env.get_path(&len_path)
+                && let Some(len_nd) = self.store.as_num_domain(len_ty)
+                && len_nd.nan == crate::domain::NanState::Absent
+                && let Some(crate::domain::BoundVal::Finite(min_len_bits)) =
+                    len_nd.min_bound().map(|b| b.val)
+            {
+                let min_len = f64::from_bits(min_len_bits);
+                let max_idx = f64::from_bits(max_bits);
+                if min_len >= 1.0 && max_idx < min_len {
+                    return true;
+                }
+            }
+            if obj_alloc.is_none()
+                && non_neg_int
+                && let Some((idx_b, check_rev)) = idx_var_and_rev
+                && env.has_valid_path_upper_bound(idx_b, check_rev, &obj_path)
+            {
+                return true;
+            }
         }
         false
     }
@@ -49,17 +86,13 @@ impl<'a> InferCtx<'a> {
         truthy: bool,
         env: &mut FlowEnv,
     ) {
-        if !truthy {
-            return;
-        }
-        let Expr::Binary {
-            op: BinaryOp::Lt,
-            left,
-            right,
-        } = self.hir.exprs[expr_id.0 as usize]
-        else {
+        let Expr::Binary { op, left, right } = self.hir.exprs[expr_id.0 as usize] else {
             return;
         };
+        let is_lt_len = (op == BinaryOp::Lt && truthy) || (op == BinaryOp::Gte && !truthy);
+        if !is_lt_len {
+            return;
+        }
         let Expr::Ident { ref_id: idx_ref } = self.hir.exprs[left.0 as usize] else {
             return;
         };
@@ -72,11 +105,13 @@ impl<'a> InferCtx<'a> {
         if &**prop != "length" {
             return;
         }
-        let Some(arr_alloc) = self.expr_alloc_id(*object, env) else {
-            return;
-        };
-        let rev = env.get_rev(idx_b);
-        env.heap_mut().record_upper_bound(idx_b, rev, arr_alloc);
+        if let Some(arr_alloc) = self.expr_alloc_id(*object, env) {
+            let rev = env.get_rev(idx_b);
+            env.heap_mut().record_upper_bound(idx_b, rev, arr_alloc);
+        }
+        if let Some(arr_path) = self.extract_access_path(*object) {
+            env.record_path_upper_bound(idx_b, arr_path);
+        }
     }
 
     pub(in crate::infer) fn apply_tuple_correlation_narrowing(

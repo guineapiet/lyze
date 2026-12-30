@@ -76,11 +76,13 @@ impl<'a> InferCtx<'a> {
             let ty = self.store.union([inner, TypeStore::UNDEFINED]);
             return self.record_expr(expr_id, ty);
         }
-        if self.is_strict_nullish_deref(obj_ty) {
+        if self.is_strict_nullish_deref(obj_ty)
+            && (self.options.strict || !self.is_nullable_lifecycle_expr(object))
+        {
             self.emit(
                 TypeDiagCode::NullableAccess,
                 object,
-                format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                self.format_nullable_access("Object", obj_ty),
                 Some("Narrow with a null check or use optional chaining `?.`".to_string()),
             );
             let non_null = self.store.remove_nullish(obj_ty);
@@ -124,11 +126,13 @@ impl<'a> InferCtx<'a> {
             return self.record_expr(expr_id, ty);
         }
 
-        if self.is_strict_nullish_deref(obj_ty) {
+        if self.is_strict_nullish_deref(obj_ty)
+            && (self.options.strict || !self.is_nullable_lifecycle_expr(object))
+        {
             self.emit(
                 TypeDiagCode::NullableAccess,
                 object,
-                format!("Object is possibly `{}`", self.store.display(obj_ty)),
+                self.format_nullable_access("Object", obj_ty),
                 Some("Narrow with a null check or use optional chaining `?.`".to_string()),
             );
             let non_null = self.store.remove_nullish(obj_ty);
@@ -222,6 +226,20 @@ impl<'a> InferCtx<'a> {
                 break;
             }
         }
+    }
+
+    pub(in crate::infer) fn is_nullable_lifecycle_expr(&self, expr_id: ExprId) -> bool {
+        let Expr::Member { object, prop, .. } = &self.hir.exprs[expr_id.0 as usize] else {
+            return false;
+        };
+        let obj_ty = self.expr_types[object.0 as usize];
+        let Ty::Object(obj) = self.store.get(obj_ty) else {
+            return false;
+        };
+        let Some(nom) = obj.nominal else {
+            return false;
+        };
+        self.store.is_nullable_lifecycle_field(nom, prop)
     }
 
     pub(in crate::infer) fn is_strict_nullish_deref(&self, ty: TypeId) -> bool {

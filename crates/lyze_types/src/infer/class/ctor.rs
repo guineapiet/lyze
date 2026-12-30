@@ -23,6 +23,7 @@ impl<'a> InferCtx<'a> {
         placeholder_null_fields: &mut HashSet<Box<str>>,
         uninit_declared_fields: &mut HashSet<Box<str>>,
         bound_own_methods: &mut HashSet<Box<str>>,
+        bound_method_aliases: &mut Vec<(Box<str>, Box<str>)>,
     ) -> (Vec<ParamTy>, Option<TypeId>, ArityMode, Vec<TypeId>) {
         let mut ctor_params = Vec::new();
         let mut ctor_rest = None;
@@ -248,11 +249,23 @@ impl<'a> InferCtx<'a> {
                 self.record_expr(eid, val_ty);
                 if let Expr::Call { callee, .. } = &self.hir.exprs[value.0 as usize]
                     && let Expr::Member {
-                        prop: call_prop, ..
+                        object: bind_obj,
+                        prop: call_prop,
+                        ..
                     } = &self.hir.exprs[callee.0 as usize]
                     && call_prop.as_ref() == "bind"
                 {
                     bound_own_methods.insert(prop.clone());
+                    if let Expr::Member {
+                        object: target_obj,
+                        prop: target_method,
+                        ..
+                    } = &self.hir.exprs[bind_obj.0 as usize]
+                        && matches!(self.hir.exprs[target_obj.0 as usize], Expr::This)
+                        && target_method.as_ref() != prop.as_ref()
+                    {
+                        bound_method_aliases.push((prop.clone(), target_method.clone()));
+                    }
                 }
                 if ann_ty.is_none() && annotated_fields.contains(&prop) {
                     if let Some(existing) = instance_props.get_mut(&prop) {

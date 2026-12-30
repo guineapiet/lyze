@@ -211,7 +211,7 @@ impl<'a> InferCtx<'a> {
             self.emit(
                 TypeDiagCode::NullableAccess,
                 callee,
-                format!("Value is possibly `{}`", self.store.display(callee_ty)),
+                self.format_nullable_access("Value", callee_ty),
                 Some("Check for null/undefined before calling or use `?.()`".to_string()),
             );
             let non_null = self.store.remove_nullish(callee_ty);

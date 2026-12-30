@@ -39,14 +39,7 @@ impl<'a> InferCtx<'a> {
             }
             let merged_non_null = self.store.union(non_null_tys);
             if let Some(entry) = instance_props.get_mut(prop_name) {
-                if self.options.strict {
-                    entry.ty = self.store.union([entry.ty, merged_non_null]);
-                } else if matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined) {
-                    entry.ty = merged_non_null;
-                } else {
-                    let stripped = self.store.remove_nullish(entry.ty);
-                    entry.ty = self.store.union([stripped, merged_non_null]);
-                }
+                entry.ty = self.store.union([entry.ty, merged_non_null]);
             }
         }
     }

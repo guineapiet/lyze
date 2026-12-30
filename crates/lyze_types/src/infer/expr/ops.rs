@@ -44,13 +44,14 @@ impl<'a> InferCtx<'a> {
         {
             let _ = self.infer_member_probe(arg, object, &prop, optional, env);
             let obj_ty = self.expr_types[object.0 as usize];
-            self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
-            if !self.check_frozen_mutation(
-                expr_id,
-                object,
-                &format!("delete property `{prop}`"),
-                env,
-            ) && let Some(alloc) = self.expr_alloc_id(object, env)
+            if !self.check_readonly_write(expr_id, object, &prop, obj_ty, env)
+                && !self.check_frozen_mutation(
+                    expr_id,
+                    object,
+                    &format!("delete property `{prop}`"),
+                    env,
+                )
+                && let Some(alloc) = self.expr_alloc_id(object, env)
             {
                 if let Some(crate::heap::HeapFact::Shape(sf)) = env.heap_mut().get_mut(alloc) {
                     sf.delete_prop(&prop);
@@ -89,13 +90,14 @@ impl<'a> InferCtx<'a> {
                 match self.hir.exprs[arg.0 as usize].clone() {
                     Expr::Member { object, prop, .. } => {
                         let obj_ty = self.expr_types[object.0 as usize];
-                        self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
-                        if !self.check_frozen_mutation(
-                            expr_id,
-                            object,
-                            &format!("delete property `{prop}`"),
-                            env,
-                        ) && let Some(alloc) = self.expr_alloc_id(object, env)
+                        if !self.check_readonly_write(expr_id, object, &prop, obj_ty, env)
+                            && !self.check_frozen_mutation(
+                                expr_id,
+                                object,
+                                &format!("delete property `{prop}`"),
+                                env,
+                            )
+                            && let Some(alloc) = self.expr_alloc_id(object, env)
                         {
                             if let Some(crate::heap::HeapFact::Shape(sf)) =
                                 env.heap_mut().get_mut(alloc)
@@ -537,6 +539,7 @@ impl<'a> InferCtx<'a> {
                 self.check_typeof_typo(expr_id, left, right);
                 if self.store.is_disjoint(l_ty, r_ty)
                     && !self.is_nullable_lifecycle_cmp(left, l_ty, right, r_ty)
+                    && !self.is_oob_undef_cmp(left, l_ty, right, r_ty)
                 {
                     self.emit(
                         TypeDiagCode::ImpossibleComparison,
@@ -562,6 +565,59 @@ impl<'a> InferCtx<'a> {
             | BinaryOp::In
             | BinaryOp::Instanceof => TypeStore::BOOLEAN,
         }
+    }
+
+    fn is_array_like_ty(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Array(_) | Ty::Tuple(_) => true,
+            Ty::Object(o) => o.nominal.is_some_and(|n| {
+                self.store.is_stdlib_nominal(n)
+                    && (crate::ty::is_numeric_typed_array_name(self.store.nominal_name(n))
+                        || matches!(
+                            self.store.nominal_name(n),
+                            "BigInt64Array" | "BigUint64Array" | "ReadonlyArray"
+                        ))
+            }),
+            Ty::Union(ms) => ms
+                .iter()
+                .filter(|&&m| !matches!(self.store.get(m), Ty::Null | Ty::Undefined))
+                .any(|&m| self.is_array_like_ty(m)),
+            _ => false,
+        }
+    }
+
+    pub(in crate::infer) fn is_oob_undef_expr(&self, expr_id: ExprId) -> bool {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .is_some_and(|b| self.oob_undef_bindings.contains(&b)),
+            Expr::Index { object, .. } => {
+                let obj_ty = self.expr_types[object.0 as usize];
+                self.is_array_like_ty(obj_ty)
+            }
+            Expr::Call { callee, .. } => {
+                let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] else {
+                    return false;
+                };
+                if !matches!(prop.as_ref(), "pop" | "shift" | "at") {
+                    return false;
+                }
+                let obj_ty = self.expr_types[object.0 as usize];
+                self.is_array_like_ty(obj_ty)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_oob_undef_cmp(&self, left: ExprId, l_ty: TypeId, right: ExprId, r_ty: TypeId) -> bool {
+        let target = if matches!(self.store.get(r_ty), Ty::Undefined) {
+            Some(left)
+        } else if matches!(self.store.get(l_ty), Ty::Undefined) {
+            Some(right)
+        } else {
+            None
+        };
+        target.is_some_and(|eid| self.is_oob_undef_expr(eid))
     }
 
     fn is_nullable_lifecycle_cmp(

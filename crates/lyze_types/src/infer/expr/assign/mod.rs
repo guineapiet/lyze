@@ -117,6 +117,11 @@ impl<'a> InferCtx<'a> {
                             }
                         }
                     };
+                    if matches!(op, AssignOp::Assign) && self.is_oob_undef_expr(value) {
+                        self.oob_undef_bindings.insert(b);
+                    } else {
+                        self.oob_undef_bindings.remove(&b);
+                    }
                     if !self.promote_straight_line_if_uninit(b, result_ty, env) {
                         self.assign_binding_both(env, b, result_ty);
                     }
@@ -236,7 +241,9 @@ impl<'a> InferCtx<'a> {
                     }
                     let obj_ty = env.get_binding(b);
                     self.check_member_visibility(expr_id, obj_ty, &prop);
-                    self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
+                    if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
+                        return val_ty;
+                    }
                     match self.store.get(obj_ty).clone() {
                         Ty::Object(obj) => {
                             let is_const_local = matches!(
@@ -452,7 +459,9 @@ impl<'a> InferCtx<'a> {
                 } else {
                     let obj_ty = self.infer_expr(object, env, None);
                     self.check_member_visibility(expr_id, obj_ty, &prop);
-                    self.check_readonly_write(expr_id, object, &prop, obj_ty, env);
+                    if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
+                        return val_ty;
+                    }
                     if let Some(obj_path) = self.extract_access_path(object) {
                         if let AccessRoot::Binding(b) = obj_path.root
                             && obj_path.props.len() == 1
@@ -478,6 +487,12 @@ impl<'a> InferCtx<'a> {
                         }
                         if obj_path.root == AccessRoot::This {
                             env.bump_this_rev();
+                            if obj_path.props.is_empty()
+                                && matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                                && let Some(&nom) = self.current_class_nominal.last()
+                            {
+                                self.empty_arr_fields.insert((nom, prop.clone()));
+                            }
                         }
                         if let Some(full_path) = obj_path.extend(prop.clone()) {
                             let prop_narrow_ty = match op {

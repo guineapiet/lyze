@@ -152,6 +152,15 @@ impl<'a> InferCtx<'a> {
                 }
             }
 
+            if let Pattern::Ident(b) = decl.pattern {
+                if let Some(init_expr) = decl.init
+                    && self.is_oob_undef_expr(init_expr)
+                {
+                    self.oob_undef_bindings.insert(b);
+                } else {
+                    self.oob_undef_bindings.remove(&b);
+                }
+            }
             let final_ty = self.normalize_value_ty(final_ty);
             self.bind_pattern(&decl.pattern, final_ty, env);
             if self.options.trace_flow
@@ -185,6 +194,24 @@ impl<'a> InferCtx<'a> {
                 self.mark_uninit_placeholder(*b, init_ty);
             }
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init) {
+                if let Expr::Binary {
+                    op: lyze_hir::BinaryOp::Sub,
+                    left,
+                    right,
+                } = self.hir.exprs[init_expr.0 as usize]
+                    && let Expr::Number(bits) = self.hir.exprs[right.0 as usize]
+                    && f64::from_bits(bits) == 1.0
+                    && let Expr::Member { object, prop, .. } = &self.hir.exprs[left.0 as usize]
+                    && &**prop == "length"
+                {
+                    if let Some(arr_alloc) = self.expr_alloc_id(*object, env) {
+                        let rev = env.get_rev(*b);
+                        env.heap_mut().record_upper_bound(*b, rev, arr_alloc);
+                    }
+                    if let Some(arr_path) = self.extract_access_path(*object) {
+                        env.record_path_upper_bound(*b, arr_path);
+                    }
+                }
                 if let Some((pid, fact)) = self.pending_expr_fact.take()
                     && pid == init_expr
                 {

@@ -324,12 +324,15 @@ impl<'a> InferCtx<'a> {
                 if non_null_tys.is_empty() {
                     continue;
                 }
+                if non_null_tys
+                    .iter()
+                    .any(|&t| matches!(self.store.get(t), Ty::Array(e) if *e == TypeStore::NEVER))
+                {
+                    self.empty_arr_fields.insert((nom, prop_name.clone()));
+                }
                 let merged_non_null = self.store.union(non_null_tys);
                 if let Some(entry) = instance_props.get_mut(&prop_name) {
-                    if entry.ty == TypeStore::UNKNOWN
-                        || (is_placeholder
-                            && matches!(self.store.get(entry.ty), Ty::Null | Ty::Undefined))
-                    {
+                    if entry.ty == TypeStore::UNKNOWN {
                         entry.ty = merged_non_null;
                         updated = true;
                     } else if is_placeholder {
