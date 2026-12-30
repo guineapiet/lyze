@@ -288,3 +288,44 @@ pub(super) fn collect_unit_exports(
     }
     map.into_iter().collect()
 }
+
+pub(super) fn collect_regex_exports(
+    hir: &HirUnit,
+    binding_regex: &HashMap<BindingId, (Box<str>, Box<str>)>,
+) -> Vec<(Box<str>, Box<str>, Box<str>)> {
+    if binding_regex.is_empty() {
+        return Vec::new();
+    }
+    let mut map: BTreeMap<Box<str>, (Box<str>, Box<str>)> = BTreeMap::new();
+    for &stmt_id in &hir.root_stmts {
+        if let Stmt::ExportNamed {
+            source: None,
+            specifiers,
+            decl,
+        } = &hir.stmts[stmt_id.0 as usize]
+        {
+            if let Some(d) = decl
+                && let Stmt::VarDecl { declarators, .. } = &hir.stmts[d.0 as usize]
+            {
+                for declarator in declarators {
+                    if let Pattern::Ident(b) = declarator.pattern
+                        && let Some((pat, flags)) = binding_regex.get(&b)
+                        && let Some(binding) = hir.bindings.get(b.0 as usize)
+                    {
+                        map.insert(binding.name.clone(), (pat.clone(), flags.clone()));
+                    }
+                }
+            }
+            for (_, exported, binding_opt) in specifiers {
+                if let Some(b) = binding_opt
+                    && let Some((pat, flags)) = binding_regex.get(b)
+                {
+                    map.insert(exported.clone(), (pat.clone(), flags.clone()));
+                }
+            }
+        }
+    }
+    map.into_iter()
+        .map(|(name, (pat, flags))| (name, pat, flags))
+        .collect()
+}

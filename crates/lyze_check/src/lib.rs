@@ -160,6 +160,7 @@ fn check_file_impl(
             if !is_dts {
                 let host_ctx = host_context_for_file(db, file);
                 let mut imported_nominals = Vec::new();
+                let mut imported_regexes = Vec::new();
                 let imported_types = resolve_unit_imports(
                     db,
                     file,
@@ -169,6 +170,7 @@ fn check_file_impl(
                     host_ctx,
                     Some(&mut diagnostics),
                     &mut imported_nominals,
+                    &mut imported_regexes,
                 );
                 let cjs_requires =
                     resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
@@ -179,6 +181,7 @@ fn check_file_impl(
                     external_globals: Vec::new(),
                     imported_nominals,
                     imported_types,
+                    imported_regexes,
                     cjs_requires,
                     html_dom: None,
                     trace_flow: false,
@@ -269,6 +272,7 @@ fn infer_file_units_impl(
             let env_kind = standalone_env_kind(db, file, kind);
             let host_ctx = host_context_for_file(db, file);
             let mut imported_nominals = Vec::new();
+            let mut imported_regexes = Vec::new();
             let imported_types = resolve_unit_imports(
                 db,
                 file,
@@ -278,6 +282,7 @@ fn infer_file_units_impl(
                 host_ctx,
                 None,
                 &mut imported_nominals,
+                &mut imported_regexes,
             );
             let cjs_requires =
                 resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
@@ -290,6 +295,7 @@ fn infer_file_units_impl(
                     external_globals: Vec::new(),
                     imported_nominals,
                     imported_types,
+                    imported_regexes,
                     cjs_requires,
                     html_dom: None,
                     trace_flow,

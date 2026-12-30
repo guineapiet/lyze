@@ -11,7 +11,7 @@ use super::{DeferredClosure, LifecycleFrame};
 pub(crate) use super::deps::sort_class_methods;
 
 impl<'a> InferCtx<'a> {
-    pub(in crate::infer) fn drain_lifecycle_frame(&mut self, env: Option<&mut FlowEnv>) {
+    pub(in crate::infer) fn drain_lifecycle_frame(&mut self, mut env: Option<&mut FlowEnv>) {
         let Some(frame) = self.lifecycle_frames.pop() else {
             return;
         };
@@ -24,14 +24,23 @@ impl<'a> InferCtx<'a> {
             .collect();
 
         let saved_checked_fns = frame.checked_fns.clone();
+        let mut deferred_fn_decls: Vec<BindingId> = Vec::new();
         let all_checked_fns: HashSet<BindingId> = if !unchecked.is_empty()
-            && let Some(env_ref) = env
+            && let Some(env_ref) = env.as_deref_mut()
         {
+            let deferred_writes: HashSet<BindingId> = frame
+                .deferred
+                .iter()
+                .flat_map(|dc| collect_fn_deps(self.hir, &dc.func).writes)
+                .filter(|b| self.is_uninit_placeholder(*b))
+                .collect();
             let n = unchecked.len();
             let deps: Vec<FnDeps> = unchecked
                 .iter()
                 .map(|(_, f)| collect_fn_deps(self.hir, f))
                 .collect();
+            let fn_decl_writes: HashSet<BindingId> =
+                deps.iter().flat_map(|d| d.writes.iter().copied()).collect();
             let b_to_idx: HashMap<BindingId, usize> = unchecked
                 .iter()
                 .enumerate()
@@ -71,6 +80,14 @@ impl<'a> InferCtx<'a> {
             self.lifecycle_frames.push(saved_frame);
             for idx in order {
                 let (b, _) = &unchecked[idx];
+                let awaits_deferred = deps[idx]
+                    .reads
+                    .iter()
+                    .any(|r| deferred_writes.contains(r) && !fn_decl_writes.contains(r));
+                if awaits_deferred {
+                    deferred_fn_decls.push(*b);
+                    continue;
+                }
                 self.infer_frame_fn_decl(*b, env_ref, false);
             }
             self.lifecycle_frames
@@ -81,7 +98,7 @@ impl<'a> InferCtx<'a> {
             saved_checked_fns
         };
 
-        if frame.deferred.is_empty() {
+        if frame.deferred.is_empty() && deferred_fn_decls.is_empty() {
             return;
         }
         let saved_suppress = self.suppress_diagnostics;
@@ -90,6 +107,33 @@ impl<'a> InferCtx<'a> {
         for idx in deferred_order {
             let dc = &frame.deferred[idx];
             self.drain_one_deferred_closure(dc, &all_checked_fns);
+        }
+        if !deferred_fn_decls.is_empty()
+            && let Some(env_ref) = env
+        {
+            for &b in &self.promoted_bindings {
+                if (b.0 as usize) < env_ref.bindings.len()
+                    && let Some(&promoted_ty) = self.base_binding_types.get(b.0 as usize)
+                    && promoted_ty != TypeStore::UNKNOWN
+                    && !self.store.is_nullable(promoted_ty)
+                    && self.store.is_nullable(env_ref.bindings[b.0 as usize])
+                {
+                    env_ref.set_binding(b, promoted_ty);
+                }
+            }
+            let saved_frame = LifecycleFrame {
+                fn_decls: frame.fn_decls,
+                fn_order: frame.fn_order,
+                checked_fns: all_checked_fns,
+                fn_writes: frame.fn_writes,
+                deferred: Vec::new(),
+                is_module_root: frame.is_module_root,
+            };
+            self.lifecycle_frames.push(saved_frame);
+            for b in deferred_fn_decls {
+                self.infer_frame_fn_decl(b, env_ref, false);
+            }
+            self.lifecycle_frames.pop();
         }
         self.suppress_diagnostics = saved_suppress;
     }

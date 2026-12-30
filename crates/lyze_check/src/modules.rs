@@ -33,6 +33,7 @@ pub struct HostContext<'db> {
 pub struct ModuleSummary {
     pub exports: Vec<(Box<str>, ExportedTy)>,
     pub nominals: Vec<ExportedNominalDef>,
+    pub regex_exports: Vec<(Box<str>, Box<str>, Box<str>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -219,11 +220,13 @@ pub fn module_summary<'db>(
         return Arc::new(ModuleSummary {
             exports,
             nominals: Vec::new(),
+            regex_exports: Vec::new(),
         });
     }
     let html_host = html_host_of(db, host_ctx);
 
     let mut imported_nominals = Vec::new();
+    let mut imported_regexes = Vec::new();
     let imported_types = resolve_unit_imports(
         db,
         file,
@@ -233,6 +236,7 @@ pub fn module_summary<'db>(
         host_ctx,
         None,
         &mut imported_nominals,
+        &mut imported_regexes,
     );
     let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
 
@@ -251,6 +255,7 @@ pub fn module_summary<'db>(
             external_globals: Vec::new(),
             imported_nominals: imported_nominals.clone(),
             imported_types,
+            imported_regexes,
             cjs_requires,
             html_dom: None,
             trace_flow: false,
@@ -262,6 +267,11 @@ pub fn module_summary<'db>(
     merge_nominals(&mut nominals, &inference.exported_nominals);
 
     let mut exports: BTreeMap<Box<str>, ExportedTy> = inference.exports.into_iter().collect();
+    let mut regex_exports: BTreeMap<Box<str>, (Box<str>, Box<str>)> = inference
+        .exported_regexes
+        .into_iter()
+        .map(|(n, p, f)| (n, (p, f)))
+        .collect();
 
     for &stmt_id in &hir.root_stmts {
         match &hir.stmts[stmt_id.0 as usize] {
@@ -279,6 +289,13 @@ pub fn module_summary<'db>(
                                 .cloned()
                                 .unwrap_or(ExportedTy::Dynamic(DynamicReason::UnannotatedParam));
                             exports.insert(exported.clone(), ty);
+                            if let Some((_, p, f)) = target_summary
+                                .regex_exports
+                                .iter()
+                                .find(|(n, _, _)| n.as_ref() == local.as_ref())
+                            {
+                                regex_exports.insert(exported.clone(), (p.clone(), f.clone()));
+                            }
                         }
                     } else {
                         for (_, exported, _) in specifiers {
@@ -345,6 +362,10 @@ pub fn module_summary<'db>(
     Arc::new(ModuleSummary {
         exports: exports.into_iter().collect(),
         nominals,
+        regex_exports: regex_exports
+            .into_iter()
+            .map(|(n, (p, f))| (n, p, f))
+            .collect(),
     })
 }
 
@@ -361,6 +382,7 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
             external_globals: Vec::new(),
             imported_nominals: Vec::new(),
             imported_types: Vec::new(),
+            imported_regexes: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
             trace_flow: false,
@@ -473,6 +495,7 @@ pub(crate) fn resolve_unit_imports<'db>(
     host_ctx: HostContext<'db>,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
     imported_nominals: &mut Vec<ExportedNominalDef>,
+    imported_regexes: &mut Vec<(BindingId, Box<str>, Box<str>)>,
 ) -> Vec<(BindingId, ExportedTy)> {
     let html_host = html_host_of(db, host_ctx);
     let mut imported_types = Vec::new();
@@ -504,6 +527,13 @@ pub(crate) fn resolve_unit_imports<'db>(
                                     lookup_export(&target_summary.exports, &spec.imported)
                                 {
                                     imported_types.push((spec.local, ty.clone()));
+                                    if let Some((_, p, f)) = target_summary
+                                        .regex_exports
+                                        .iter()
+                                        .find(|(n, _, _)| n.as_ref() == spec.imported.as_ref())
+                                    {
+                                        imported_regexes.push((spec.local, p.clone(), f.clone()));
+                                    }
                                 } else {
                                     if check_exports && let Some(diags) = diagnostics.as_deref_mut()
                                     {

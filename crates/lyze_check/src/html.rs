@@ -235,6 +235,7 @@ fn process_embedded_script(
     let unit_sm = unit_source_map(db, unit);
 
     let mut imported_nominals = Vec::new();
+    let mut imported_regexes = Vec::new();
     let imported_types = if script.kind == ScriptKind::Module {
         let canonical = crate::modules::canonical_importmap_host(db, file);
         let host_ctx = HostContext::new(db, HostContextKind::HtmlHost(canonical));
@@ -247,6 +248,7 @@ fn process_embedded_script(
             host_ctx,
             diagnostics.as_deref_mut(),
             &mut imported_nominals,
+            &mut imported_regexes,
         )
     } else {
         Vec::new()
@@ -267,6 +269,7 @@ fn process_embedded_script(
             external_globals,
             imported_nominals,
             imported_types,
+            imported_regexes,
             cjs_requires: Vec::new(),
             html_dom,
             trace_flow,

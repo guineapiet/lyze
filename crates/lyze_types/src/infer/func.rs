@@ -19,7 +19,14 @@ impl<'a> InferCtx<'a> {
                 && let Some(&base_ty) = self.base_binding_types.get(i)
                 && base_ty != TypeStore::UNKNOWN
             {
-                captured.bindings[i] = base_ty;
+                let cur_ty = env.bindings[i];
+                let keep_setup_promoted = self.setup_call_depth > 0
+                    && self.is_uninit_placeholder(b_id)
+                    && cur_ty != TypeStore::UNKNOWN
+                    && !self.store.is_nullable(cur_ty);
+                if !keep_setup_promoted {
+                    captured.bindings[i] = base_ty;
+                }
             }
         }
         captured.path_narrowings.retain(|p, _| match p.root {

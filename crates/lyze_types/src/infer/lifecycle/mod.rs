@@ -135,6 +135,7 @@ impl<'a> InferCtx<'a> {
             *slot = new_ty;
         }
         self.binding_states.insert(b, BindingState::Initialized);
+        self.promoted_bindings.insert(b);
         if self.options.trace_flow {
             let from_fn = from_fn.unwrap_or_default();
             self.trace_event(

@@ -129,6 +129,20 @@ pub(crate) fn render_human(
             if shown >= limit {
                 break 'outer;
             }
+            if diag_has_long_line(&res.text, diag, 4096) {
+                let (line, col) = line_col_1based(&res.text, diag.span.start);
+                let sev = match diag.severity {
+                    Severity::Error => "error",
+                    Severity::Warning => "warning",
+                };
+                writeln!(
+                    handle,
+                    "{display_path}:{line}:{col}: {sev}[{}]: {}",
+                    diag.code, diag.message
+                )?;
+                shown += 1;
+                continue;
+            }
             let report = build_miette_report(&display_path, &res.text, diag);
             let mut rendered = String::new();
             if handler
@@ -164,6 +178,47 @@ pub(crate) fn render_human(
     }
 
     Ok(())
+}
+
+fn diag_has_long_line(text: &str, diag: &Diagnostic, max_len: usize) -> bool {
+    if source_line_exceeds(text, diag.span.start, max_len)
+        || source_line_exceeds(text, diag.span.end, max_len)
+    {
+        return true;
+    }
+    diag.labels.iter().any(|l| {
+        source_line_exceeds(text, l.span.start, max_len)
+            || source_line_exceeds(text, l.span.end, max_len)
+    })
+}
+
+fn source_line_exceeds(text: &str, offset: u32, max_len: usize) -> bool {
+    let bytes = text.as_bytes();
+    let pos = (offset as usize).min(bytes.len());
+    let start = bytes[..pos]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let end = bytes[pos..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |i| pos + i);
+    end.saturating_sub(start) > max_len
+}
+
+fn line_col_1based(text: &str, offset: u32) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let pos = (offset as usize).min(bytes.len());
+    let mut line = 1usize;
+    let mut line_start = 0usize;
+    for (i, &b) in bytes[..pos].iter().enumerate() {
+        if b == b'\n' {
+            line += 1;
+            line_start = i + 1;
+        }
+    }
+    let col = pos - line_start + 1;
+    (line, col)
 }
 
 fn build_miette_report(display_path: &str, text: &Arc<str>, diag: &Diagnostic) -> Report {

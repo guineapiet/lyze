@@ -211,6 +211,7 @@ impl<'a> InferCtx<'a> {
         let mut env = dc.def_env.clone();
         env.terminated = false;
         let mut mutated_after: HashSet<BindingId> = HashSet::new();
+        let mut assigned_nullable_after: HashSet<BindingId> = HashSet::new();
 
         for entry in self.write_log.iter().skip(dc.capture_mark) {
             if entry.is_for_let_update {
@@ -221,9 +222,21 @@ impl<'a> InferCtx<'a> {
                 continue;
             }
             mutated_after.insert(b);
+            if self.store.is_nullable(entry.ty) {
+                assigned_nullable_after.insert(b);
+            }
             let cur = env.bindings[b.0 as usize];
             if cur != entry.ty {
-                let joined = if let (Some(na), Some(nb)) = (
+                let joined = if self.promoted_bindings.contains(&b)
+                    && matches!(
+                        self.store.get(cur),
+                        crate::ty::Ty::Undefined | crate::ty::Ty::Null
+                    )
+                    && entry.ty != TypeStore::UNKNOWN
+                    && !self.store.is_nullable(entry.ty)
+                {
+                    entry.ty
+                } else if let (Some(na), Some(nb)) = (
                     self.store.as_num_domain(cur),
                     self.store.as_num_domain(entry.ty),
                 ) {
@@ -291,6 +304,20 @@ impl<'a> InferCtx<'a> {
                     && (b.0 as usize) < env.bindings.len()
                 {
                     env.bindings[b.0 as usize] = updated;
+                }
+            }
+        }
+        for &b in &self.promoted_bindings {
+            if !assigned_nullable_after.contains(&b)
+                && (b.0 as usize) < env.bindings.len()
+                && let Some(&promoted_ty) = self.base_binding_types.get(b.0 as usize)
+                && promoted_ty != TypeStore::UNKNOWN
+                && !self.store.is_nullable(promoted_ty)
+                && self.store.is_nullable(env.bindings[b.0 as usize])
+            {
+                env.bindings[b.0 as usize] = promoted_ty;
+                if let Some(rev) = env.bind_rev.get_mut(b.0 as usize) {
+                    *rev = rev.wrapping_add(1);
                 }
             }
         }

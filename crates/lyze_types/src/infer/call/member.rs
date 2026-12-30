@@ -203,15 +203,8 @@ impl<'a> InferCtx<'a> {
                 if let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) {
                     results.push(pt);
                 } else if matches!(self.store.get(m), Ty::Object(obj) if obj.open)
-                    || (!self.options.strict
-                        && matches!(
-                            self.store.get(m),
-                            Ty::Object(obj)
-                                if obj.nominal.is_some_and(|nom| {
-                                    self.store.is_stdlib_nominal(nom)
-                                        && self.store.nominal_name(nom) == "Window"
-                                })
-                        ))
+                    || matches!(self.store.get(m), Ty::Callable(c) if c.open)
+                    || (!self.options.strict && self.is_non_strict_open_stdlib(m))
                 {
                     any_missing_open = true;
                 } else {
@@ -244,15 +237,7 @@ impl<'a> InferCtx<'a> {
             pt
         } else if matches!(self.store.get(ty), Ty::Object(obj) if obj.open)
             || matches!(self.store.get(ty), Ty::Callable(c) if c.open)
-            || (!self.options.strict
-                && matches!(
-                    self.store.get(ty),
-                    Ty::Object(obj)
-                        if obj.nominal.is_some_and(|nom| {
-                            self.store.is_stdlib_nominal(nom)
-                                && self.store.nominal_name(nom) == "Window"
-                        })
-                ))
+            || (!self.options.strict && self.is_non_strict_open_stdlib(ty))
         {
             TypeStore::DYNAMIC_OPEN_PROP
         } else {
@@ -305,6 +290,18 @@ impl<'a> InferCtx<'a> {
             }
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
             _ => TypeStore::DYNAMIC_UNRESOLVED,
+        }
+    }
+
+    fn is_non_strict_open_stdlib(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Object(obj) => obj.nominal.is_some_and(|nom| {
+                self.store.is_stdlib_nominal(nom) && self.store.nominal_name(nom) == "Window"
+            }),
+            Ty::Callable(c) => c.nominal.is_some_and(|nom| {
+                self.store.is_stdlib_nominal(nom) && self.store.nominal_name(nom) == "Function"
+            }),
+            _ => false,
         }
     }
 }

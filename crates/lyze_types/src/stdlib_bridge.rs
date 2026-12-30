@@ -25,7 +25,11 @@ fn ensure_stdlib_nominal_inner(
         if let Some(inst) = store.nominal_instance_ty(nom) {
             return inst;
         }
-        let inst = store.object_full(Vec::new(), None, Some(nom));
+        let inst = if iface_name == "Function" {
+            make_function_instance(store, nom)
+        } else {
+            store.object_full(Vec::new(), None, Some(nom))
+        };
         store.set_nominal_instance_ty(nom, inst);
         return inst;
     }
@@ -50,16 +54,7 @@ fn ensure_stdlib_nominal_inner(
 
     if iface_name == "Function" {
         let nom = store.new_stdlib_nominal("Function", parent_nom);
-        let any_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), TypeStore::ANY);
-        let inst = store.callable(CallableTy {
-            call_sigs: vec![any_sig.clone()],
-            ctor_sigs: vec![any_sig],
-            is_abstract_ctor: false,
-            static_props: Vec::new(),
-            prototype_ty: None,
-            nominal: Some(nom),
-            open: true,
-        });
+        let inst = make_function_instance(store, nom);
         store.set_nominal_instance_ty(nom, inst);
         return inst;
     }
@@ -104,6 +99,19 @@ fn ensure_stdlib_nominal_inner(
     } else {
         placeholder
     }
+}
+
+fn make_function_instance(store: &mut TypeStore, nom: NominalId) -> TypeId {
+    let any_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), TypeStore::ANY);
+    store.callable(CallableTy {
+        call_sigs: vec![any_sig.clone()],
+        ctor_sigs: vec![any_sig],
+        is_abstract_ctor: false,
+        static_props: Vec::new(),
+        prototype_ty: None,
+        nominal: Some(nom),
+        open: false,
+    })
 }
 
 fn convert_fn_sig(store: &mut TypeStore, sig: &StdlibFnSig, depth: u8) -> FnSig {

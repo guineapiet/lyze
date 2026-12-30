@@ -695,3 +695,19 @@ fn cli_check_stats_human_and_json() {
     assert!(val["epistemic_stats"]["total_exprs"].as_u64().unwrap() > 0);
     assert!(val["epistemic_stats"]["concrete"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn cli_check_human_long_line_no_panic() {
+    let dir = TempDir::new("long_line");
+    let mut src = String::with_capacity(36_000);
+    src.push_str("const a = null; a.foo(); const pad = '");
+    src.push_str(&"x".repeat(35_000));
+    src.push_str("';\n");
+    let js_file = dir.write("minified.js", &src);
+
+    let human = run_lyze(&["check", "--format=human", js_file.to_str().unwrap()]);
+    assert_eq!(human.status.code(), Some(1));
+    let out = String::from_utf8_lossy(&human.stdout);
+    assert!(out.contains("minified.js:1:"), "{out}");
+    assert!(out.contains("error[nullable-access]"), "{out}");
+}

@@ -111,6 +111,7 @@ pub struct InferOptions {
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
     pub imported_nominals: Vec<ExportedNominalDef>,
     pub imported_types: Vec<(BindingId, ExportedTy)>,
+    pub imported_regexes: Vec<(BindingId, Box<str>, Box<str>)>,
     pub cjs_requires: Vec<(Box<str>, ExportedTy)>,
     pub html_dom: Option<HtmlDomContext>,
     pub trace_flow: bool,
@@ -126,6 +127,7 @@ impl Default for InferOptions {
             external_globals: Vec::new(),
             imported_nominals: Vec::new(),
             imported_types: Vec::new(),
+            imported_regexes: Vec::new(),
             cjs_requires: Vec::new(),
             html_dom: None,
             trace_flow: false,
@@ -143,6 +145,7 @@ pub struct UnitInferenceResult {
     pub top_level_types: Vec<(Box<str>, ExportedTy)>,
     pub exports: Vec<(Box<str>, ExportedTy)>,
     pub exported_nominals: Vec<ExportedNominalDef>,
+    pub exported_regexes: Vec<(Box<str>, Box<str>, Box<str>)>,
     pub diagnostics: Vec<TypeDiagnostic>,
     pub total_expr_count: u32,
     pub dynamic_expr_count: u32,
@@ -219,6 +222,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) in_setup_fn_stack: HashSet<BindingId>,
     pub(super) setup_call_depth: u8,
     pub(super) binding_states: HashMap<BindingId, BindingState>,
+    pub(super) promoted_bindings: HashSet<BindingId>,
     pub(super) flow_events: Vec<FlowEvent>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
 }
@@ -329,6 +333,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         in_setup_fn_stack: HashSet::new(),
         setup_call_depth: 0,
         binding_states: HashMap::new(),
+        promoted_bindings: HashSet::new(),
         flow_events: Vec::new(),
         current_narrow_cond: None,
     };
@@ -344,6 +349,10 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         let ty = import_ty(&mut ctx.store, exp_ty);
         ctx.define_binding_both(&mut env, *binding_id, ty);
         ctx.seeded_imports.insert(*binding_id);
+    }
+    for (binding_id, pattern, flags) in &options.imported_regexes {
+        ctx.binding_regex
+            .insert(*binding_id, (pattern.clone(), flags.clone()));
     }
 
     ctx.predeclare_hoisted(&mut env);
@@ -400,6 +409,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         ctx.diagnostics.clear();
     }
 
+    let exported_regexes = exports::collect_regex_exports(hir, &ctx.binding_regex);
+
     UnitInferenceResult {
         store: ctx.store,
         expr_types: ctx.expr_types,
@@ -408,6 +419,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         top_level_types,
         exports,
         exported_nominals: arena.nominals,
+        exported_regexes,
         diagnostics: ctx.diagnostics,
         total_expr_count,
         dynamic_expr_count,

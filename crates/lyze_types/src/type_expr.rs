@@ -425,7 +425,7 @@ pub(crate) fn eval_type_expr(
         }
         TypeExpr::Named { name, args: _ } => {
             if &**name == "Function" {
-                return store.function(FnSig::simple(vec![], Some(TypeStore::ANY), TypeStore::ANY));
+                return crate::stdlib_bridge::ensure_stdlib_nominal(store, "Function");
             }
             if let Some(def) = typedefs.get(name) {
                 return eval_type_expr(
