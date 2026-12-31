@@ -32,6 +32,7 @@ pub enum ResolveMode {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ResolutionResult {
     LocalFile(PathBuf),
+    NodeBuiltin(Box<str>),
     ExternalUrl(Box<str>),
     Unresolved,
 }
@@ -351,35 +352,6 @@ fn to_definitely_typed_specifier(specifier: &str) -> Option<String> {
     Some(format!("@types/{specifier}"))
 }
 
-fn is_node_builtin(specifier: &str) -> bool {
-    matches!(
-        specifier,
-        "fs" | "path"
-            | "url"
-            | "os"
-            | "crypto"
-            | "http"
-            | "https"
-            | "stream"
-            | "util"
-            | "events"
-            | "buffer"
-            | "child_process"
-            | "net"
-            | "tls"
-            | "zlib"
-            | "readline"
-            | "timers"
-            | "worker_threads"
-            | "assert"
-            | "process"
-            | "vm"
-            | "fs/promises"
-            | "timers/promises"
-            | "stream/promises"
-    )
-}
-
 pub fn resolve_specifier(
     db: &dyn Db,
     from_file: SourceFile,
@@ -426,7 +398,10 @@ pub fn resolve_specifier(
     }
 
     if specifier.starts_with("node:") {
-        return ResolutionResult::ExternalUrl(specifier.into());
+        return match lyze_stdlib::StdlibRegistry::global().has_node_module_spec(specifier) {
+            Some(canonical) => ResolutionResult::NodeBuiltin(canonical.into()),
+            None => ResolutionResult::Unresolved,
+        };
     }
 
     let cleaned = if is_url_like(specifier) {
@@ -487,10 +462,12 @@ pub fn resolve_specifier(
     }
     match resolved {
         Ok(resolution) => ResolutionResult::LocalFile(canonicalize_or_normalize(resolution.path())),
-        Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),
-        Err(_) => match try_self_package_fallback(db, from_file, cleaned, mode) {
-            Some(path) => ResolutionResult::LocalFile(path),
-            None => ResolutionResult::Unresolved,
+        Err(_) => match lyze_stdlib::StdlibRegistry::global().lookup_bare_node_module(cleaned) {
+            Some(canonical) => ResolutionResult::NodeBuiltin(canonical.into()),
+            None => match try_self_package_fallback(db, from_file, cleaned, mode) {
+                Some(path) => ResolutionResult::LocalFile(path),
+                None => ResolutionResult::Unresolved,
+            },
         },
     }
 }

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use oxc_ast::ast::{
     BindingPattern, FormalParameters, Function, PropertyKey, TSMethodSignature, TSSignature,
     TSType, TSTypeName, TSTypeParameterDeclaration, TSTypeParameterInstantiation,
+    TSTypePredicateName,
 };
 
 use crate::model::{
@@ -71,14 +72,14 @@ pub(crate) fn extend_type_params(
 pub(crate) fn lower_function_sig(pool: &mut StringPool, func: &Function<'_>) -> StdlibFnSig {
     let tps = extend_type_params(pool, &[], func.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &func.params, &tps);
-    let ret = func
-        .return_type
-        .as_ref()
-        .map(|r| lower_ts_type_with_ctx(pool, &r.type_annotation, None, &tps))
-        .unwrap_or(StdlibType::Void);
+    let (ret, type_predicate) = match func.return_type.as_ref() {
+        Some(r) => lower_return_type(pool, &r.type_annotation, &func.params, &tps),
+        None => (StdlibType::Void, None),
+    };
     StdlibFnSig {
         params,
         ret: Box::new(ret),
+        type_predicate,
     }
 }
 
@@ -89,15 +90,51 @@ pub(crate) fn lower_method_sig(
 ) -> StdlibFnSig {
     let tps = extend_type_params(pool, outer_tps, method.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &method.params, &tps);
-    let ret = method
-        .return_type
-        .as_ref()
-        .map(|r| lower_ts_type_with_ctx(pool, &r.type_annotation, None, &tps))
-        .unwrap_or(StdlibType::Any);
+    let (ret, type_predicate) = match method.return_type.as_ref() {
+        Some(r) => lower_return_type(pool, &r.type_annotation, &method.params, &tps),
+        None => (StdlibType::Any, None),
+    };
     StdlibFnSig {
         params,
         ret: Box::new(ret),
+        type_predicate,
     }
+}
+
+pub(crate) fn lower_return_type(
+    pool: &mut StringPool,
+    ty: &TSType<'_>,
+    params: &FormalParameters<'_>,
+    tps: &[TypeParamEntry],
+) -> (StdlibType, Option<(u8, Option<Box<StdlibType>>, bool)>) {
+    if let TSType::TSTypePredicate(pred) = ty {
+        let param_idx = match &pred.parameter_name {
+            TSTypePredicateName::Identifier(id) => params
+                .items
+                .iter()
+                .position(|item| {
+                    matches!(&item.pattern, BindingPattern::BindingIdentifier(bid) if bid.name == id.name)
+                })
+                .and_then(|i| u8::try_from(i).ok()),
+            TSTypePredicateName::This(_) => None,
+        };
+        let pred_ty = pred.type_annotation.as_ref().map(|ann| {
+            Box::new(lower_ts_type_with_ctx(
+                pool,
+                &ann.type_annotation,
+                None,
+                tps,
+            ))
+        });
+        let ret = if pred.asserts {
+            StdlibType::Void
+        } else {
+            StdlibType::Boolean
+        };
+        let tp = param_idx.map(|idx| (idx, pred_ty, pred.asserts));
+        return (ret, tp);
+    }
+    (lower_ts_type_with_ctx(pool, ty, None, tps), None)
 }
 
 pub(crate) fn lower_formal_params(
@@ -206,6 +243,40 @@ pub(crate) fn lower_ts_type_with_ctx(
                 .collect();
             StdlibType::Union(elems)
         }
+        TSType::TSIntersectionType(inter) => lower_intersection_type(pool, inter, ctx, tps),
+        TSType::TSConditionalType(cond) => {
+            let t = lower_ts_type_with_ctx(pool, &cond.true_type, ctx, tps);
+            let f = lower_ts_type_with_ctx(pool, &cond.false_type, ctx, tps);
+            if matches!(t, StdlibType::Never) {
+                f
+            } else if matches!(f, StdlibType::Never) || t == f {
+                t
+            } else {
+                StdlibType::Union(vec![t, f])
+            }
+        }
+        TSType::TSMappedType(mapped) => match &mapped.type_annotation {
+            Some(ann) => {
+                StdlibType::IndexRecord(Box::new(lower_ts_type_with_ctx(pool, ann, ctx, tps)))
+            }
+            None => StdlibType::Any,
+        },
+        TSType::TSIndexedAccessType(ia) => {
+            if let TSType::TSTypeReference(r) = &ia.object_type {
+                let name = ts_type_name_str(&r.type_name);
+                match name.as_str() {
+                    "HTMLElementTagNameMap" => {
+                        return StdlibType::Named(pool.intern("HTMLElement"));
+                    }
+                    "SVGElementTagNameMap" => return StdlibType::Named(pool.intern("SVGElement")),
+                    "MathMLElementTagNameMap" => {
+                        return StdlibType::Named(pool.intern("MathMLElement"));
+                    }
+                    _ => {}
+                }
+            }
+            StdlibType::Any
+        }
         TSType::TSParenthesizedType(p) => {
             lower_ts_type_with_ctx(pool, &p.type_annotation, ctx, tps)
         }
@@ -218,111 +289,15 @@ pub(crate) fn lower_ts_type_with_ctx(
         TSType::TSFunctionType(f) => {
             let inner_tps = extend_type_params(pool, tps, f.type_parameters.as_deref(), false);
             let params = lower_formal_params(pool, &f.params, &inner_tps);
-            let ret = lower_ts_type_with_ctx(pool, &f.return_type.type_annotation, ctx, &inner_tps);
+            let (ret, type_predicate) =
+                lower_return_type(pool, &f.return_type.type_annotation, &f.params, &inner_tps);
             StdlibType::Fn(StdlibFnSig {
                 params,
                 ret: Box::new(ret),
+                type_predicate,
             })
         }
-        TSType::TSTypeLiteral(lit) => {
-            let mut props = Vec::new();
-            let mut ctor_sigs = Vec::new();
-            let mut index_val = None;
-            for member in &lit.members {
-                match member {
-                    TSSignature::TSPropertySignature(p) => {
-                        if let Some(name_str) = property_key_name(&p.key) {
-                            let name = pool.intern(&name_str);
-                            let ty = p
-                                .type_annotation
-                                .as_ref()
-                                .map(|a| lower_ts_type_with_ctx(pool, &a.type_annotation, ctx, tps))
-                                .unwrap_or(StdlibType::Any);
-                            let (doc, def) = match ctx {
-                                Some((source, file_idx)) => (
-                                    extract_leading_jsdoc(source, p.span.start)
-                                        .map(|d| pool.intern(&d)),
-                                    Some(DefLoc {
-                                        file_idx,
-                                        start: p.span.start,
-                                        end: p.span.end,
-                                    }),
-                                ),
-                                None => (None, None),
-                            };
-                            props.push(StdlibProp {
-                                name,
-                                ty,
-                                optional: p.optional,
-                                readonly: p.readonly,
-                                doc,
-                                def,
-                            });
-                        }
-                    }
-                    TSSignature::TSMethodSignature(m) => {
-                        if let Some(name_str) = property_key_name(&m.key) {
-                            let name = pool.intern(&name_str);
-                            let sig = lower_method_sig(pool, m, tps);
-                            let (doc, def) = match ctx {
-                                Some((source, file_idx)) => (
-                                    extract_leading_jsdoc(source, m.span.start)
-                                        .map(|d| pool.intern(&d)),
-                                    Some(DefLoc {
-                                        file_idx,
-                                        start: m.span.start,
-                                        end: m.span.end,
-                                    }),
-                                ),
-                                None => (None, None),
-                            };
-                            props.push(StdlibProp {
-                                name,
-                                ty: StdlibType::Fn(sig),
-                                optional: m.optional,
-                                readonly: false,
-                                doc,
-                                def,
-                            });
-                        }
-                    }
-                    TSSignature::TSConstructSignatureDeclaration(ctor) => {
-                        let inner_tps =
-                            extend_type_params(pool, tps, ctor.type_parameters.as_deref(), false);
-                        let params = lower_formal_params(pool, &ctor.params, &inner_tps);
-                        let ret = ctor
-                            .return_type
-                            .as_ref()
-                            .map(|r| {
-                                lower_ts_type_with_ctx(pool, &r.type_annotation, ctx, &inner_tps)
-                            })
-                            .unwrap_or(StdlibType::Any);
-                        ctor_sigs.push(StdlibFnSig {
-                            params,
-                            ret: Box::new(ret),
-                        });
-                    }
-                    TSSignature::TSIndexSignature(idx) => {
-                        index_val = Some(lower_ts_type_with_ctx(
-                            pool,
-                            &idx.type_annotation.type_annotation,
-                            ctx,
-                            tps,
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            if !ctor_sigs.is_empty() {
-                return StdlibType::CtorObject { props, ctor_sigs };
-            }
-            if props.is_empty()
-                && let Some(val_ty) = index_val
-            {
-                return StdlibType::IndexRecord(Box::new(val_ty));
-            }
-            StdlibType::Object(props)
-        }
+        TSType::TSTypeLiteral(lit) => lower_type_literal(pool, lit, ctx, tps),
         TSType::TSTypeQuery(q) => {
             if let oxc_ast::ast::TSTypeQueryExprName::IdentifierReference(id) = &q.expr_name {
                 StdlibType::Named(pool.intern(id.name.as_str()))
@@ -332,6 +307,146 @@ pub(crate) fn lower_ts_type_with_ctx(
         }
         _ => StdlibType::Any,
     }
+}
+
+fn lower_intersection_type(
+    pool: &mut StringPool,
+    inter: &oxc_ast::ast::TSIntersectionType<'_>,
+    ctx: Option<(&str, u16)>,
+    tps: &[TypeParamEntry],
+) -> StdlibType {
+    let mut merged_props: Vec<StdlibProp> = Vec::new();
+    let mut first_named: Option<StdlibType> = None;
+    for member in &inter.types {
+        match lower_ts_type_with_ctx(pool, member, ctx, tps) {
+            StdlibType::Object(props) => {
+                for p in props {
+                    if !merged_props.iter().any(|existing| existing.name == p.name) {
+                        merged_props.push(p);
+                    }
+                }
+            }
+            n @ (StdlibType::Named(_) | StdlibType::NamedArgs(_, _)) => {
+                if first_named.is_none() {
+                    first_named = Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !merged_props.is_empty() {
+        StdlibType::Object(merged_props)
+    } else if let Some(n) = first_named {
+        n
+    } else {
+        StdlibType::Any
+    }
+}
+
+fn lower_type_literal(
+    pool: &mut StringPool,
+    lit: &oxc_ast::ast::TSTypeLiteral<'_>,
+    ctx: Option<(&str, u16)>,
+    tps: &[TypeParamEntry],
+) -> StdlibType {
+    let mut props = Vec::new();
+    let mut ctor_sigs = Vec::new();
+    let mut index_val = None;
+    for member in &lit.members {
+        match member {
+            TSSignature::TSPropertySignature(p) => {
+                if let Some(name_str) = property_key_name(&p.key) {
+                    let name = pool.intern(&name_str);
+                    let ty = p
+                        .type_annotation
+                        .as_ref()
+                        .map(|a| lower_ts_type_with_ctx(pool, &a.type_annotation, ctx, tps))
+                        .unwrap_or(StdlibType::Any);
+                    let (doc, def) = match ctx {
+                        Some((source, file_idx)) => (
+                            extract_leading_jsdoc(source, p.span.start).map(|d| pool.intern(&d)),
+                            Some(DefLoc {
+                                file_idx,
+                                start: p.span.start,
+                                end: p.span.end,
+                            }),
+                        ),
+                        None => (None, None),
+                    };
+                    props.push(StdlibProp {
+                        name,
+                        ty,
+                        optional: p.optional,
+                        readonly: p.readonly,
+                        doc,
+                        def,
+                    });
+                }
+            }
+            TSSignature::TSMethodSignature(m) => {
+                if let Some(name_str) = property_key_name(&m.key) {
+                    let name = pool.intern(&name_str);
+                    let sig = lower_method_sig(pool, m, tps);
+                    let (doc, def) = match ctx {
+                        Some((source, file_idx)) => (
+                            extract_leading_jsdoc(source, m.span.start).map(|d| pool.intern(&d)),
+                            Some(DefLoc {
+                                file_idx,
+                                start: m.span.start,
+                                end: m.span.end,
+                            }),
+                        ),
+                        None => (None, None),
+                    };
+                    props.push(StdlibProp {
+                        name,
+                        ty: StdlibType::Fn(sig),
+                        optional: m.optional,
+                        readonly: false,
+                        doc,
+                        def,
+                    });
+                }
+            }
+            TSSignature::TSConstructSignatureDeclaration(ctor) => {
+                let inner_tps =
+                    extend_type_params(pool, tps, ctor.type_parameters.as_deref(), false);
+                let params = lower_formal_params(pool, &ctor.params, &inner_tps);
+                let ret = ctor
+                    .return_type
+                    .as_ref()
+                    .map(|r| lower_ts_type_with_ctx(pool, &r.type_annotation, ctx, &inner_tps))
+                    .unwrap_or(StdlibType::Any);
+                ctor_sigs.push(StdlibFnSig {
+                    params,
+                    ret: Box::new(ret),
+                    type_predicate: None,
+                });
+            }
+            TSSignature::TSIndexSignature(idx) => {
+                index_val = Some(lower_ts_type_with_ctx(
+                    pool,
+                    &idx.type_annotation.type_annotation,
+                    ctx,
+                    tps,
+                ));
+            }
+            _ => {}
+        }
+    }
+    if !ctor_sigs.is_empty() {
+        return StdlibType::CtorObject {
+            props,
+            call_sigs: Vec::new(),
+            ctor_sigs,
+        };
+    }
+    if props.is_empty()
+        && let Some(val_ty) = index_val
+    {
+        return StdlibType::IndexRecord(Box::new(val_ty));
+    }
+    StdlibType::Object(props)
 }
 
 fn lower_type_ref(
@@ -408,7 +523,16 @@ fn lower_type_ref(
                     .unwrap_or(StdlibType::Any);
                 return StdlibType::IndexRecord(Box::new(v));
             }
-            _ => {}
+            _ => {
+                let lowered_args: Vec<StdlibType> = args
+                    .params
+                    .iter()
+                    .map(|t| lower_ts_type(pool, t, tps))
+                    .collect();
+                if !lowered_args.is_empty() {
+                    return StdlibType::NamedArgs(pool.intern(&name), lowered_args);
+                }
+            }
         }
     }
     StdlibType::Named(pool.intern(&name))

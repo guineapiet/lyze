@@ -19,16 +19,25 @@ pub(crate) fn span_len(span: TextSpan) -> u32 {
 }
 
 pub(crate) fn env_kind_for_file(db: &dyn Db, file: SourceFile) -> EnvKind {
-    let is_cjs = file.kind(db) == FileKind::Js
-        && file
-            .path(db)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cjs"));
-    if is_cjs {
-        EnvKind::NodeCjs
-    } else {
-        EnvKind::Universal
+    if file.kind(db) != FileKind::Js {
+        return EnvKind::Universal;
+    }
+    let ext = file
+        .path(db)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("cjs") => EnvKind::NodeCjs,
+        Some("mjs") => EnvKind::IsomorphicEsm,
+        _ => {
+            let hir = unit_hir(db, JsUnit::Standalone(file));
+            if hir.is_module {
+                EnvKind::IsomorphicEsm
+            } else {
+                EnvKind::Universal
+            }
+        }
     }
 }
 

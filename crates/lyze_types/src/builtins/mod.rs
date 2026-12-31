@@ -2,13 +2,13 @@ mod dom;
 pub(crate) mod exceptions;
 mod list;
 mod lookup;
-mod node;
 mod primitives;
 
 use std::collections::HashMap;
 
 use crate::domain::NumDomain;
 use crate::stdlib_bridge::{ensure_stdlib_nominal, materialize_stdlib_global};
+use crate::stdlib_node::build_buffer_instance_ty;
 use crate::ty::{FnSig, NominalId, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
 pub(crate) use self::dom::abort_signal_with_reason;
@@ -16,14 +16,30 @@ use self::dom::{build_dom_overlay, make_error_hierarchy};
 use self::exceptions::apply_global_effects;
 pub use self::list::list_properties;
 pub use self::lookup::lookup_member_on_type;
-use self::node::build_buffer_instance_ty;
-pub use self::node::{is_node_builtin_specifier, node_builtin_exports};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum EnvKind {
     Browser,
     NodeCjs,
+    IsomorphicEsm,
     Universal,
+}
+
+impl EnvKind {
+    pub fn include_dom(self) -> bool {
+        !matches!(self, EnvKind::NodeCjs)
+    }
+
+    pub fn include_node(self) -> bool {
+        matches!(
+            self,
+            EnvKind::NodeCjs | EnvKind::IsomorphicEsm | EnvKind::Universal
+        )
+    }
+
+    pub fn include_node_cjs(self) -> bool {
+        matches!(self, EnvKind::NodeCjs | EnvKind::Universal)
+    }
 }
 
 pub(crate) struct Builtins {
@@ -311,14 +327,18 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         re_ty,
         vec![syn_err],
     );
-    let url_ctor = fn_ctor_obj(
-        store,
-        "URL",
-        vec![param("url", str_), opt_param("base", str_)],
-        None,
-        dom.url_ty,
-        vec![type_err],
-    );
+    let url_ctor = materialize_stdlib_global(store, "URL", env)
+        .map(|(t, _)| t)
+        .unwrap_or_else(|| {
+            fn_ctor_obj(
+                store,
+                "URL",
+                vec![param("url", str_), opt_param("base", str_)],
+                None,
+                dom.url_ty,
+                vec![type_err],
+            )
+        });
     let res_ctor = fn_ctor_obj(
         store,
         "Response",
@@ -446,7 +466,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         globals.insert(k.into(), v);
     }
 
-    if matches!(env, EnvKind::Browser | EnvKind::Universal) {
+    if env.include_dom() {
         let img_ty = ensure_stdlib_nominal(store, "HTMLImageElement");
         let img_ctor = fn_ctor_obj(
             store,
@@ -483,7 +503,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         }
     }
 
-    if matches!(env, EnvKind::NodeCjs | EnvKind::Universal) {
+    if env.include_node() {
         let env_obj = store.object_full(vec![], Some(str_or_undef), None);
         let versions_obj = store.object_full(vec![], Some(str_), None);
         let proc_exit = fn_ty(store, vec![opt_param("code", num)], TypeStore::NEVER);
@@ -534,7 +554,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         ]);
         let uint8_ty = ensure_stdlib_nominal(store, "Uint8Array");
         let uint8_arr = store.array(uint8_ty);
-        let buf_instance = build_buffer_instance_ty(store, uint8_ty, num, str_, bool_);
+        let buf_instance = build_buffer_instance_ty(store);
         let buf_from = fn_ty(
             store,
             vec![param("data", unknown), opt_param("encoding", str_)],
@@ -585,16 +605,22 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         ]);
         let require_fn = fn_ty(store, vec![param("id", str_)], any);
         for (k, v) in [
-            ("require", require_fn),
-            ("module", module_ty),
-            ("exports", any),
-            ("__dirname", str_),
-            ("__filename", str_),
             ("process", process_ty),
             ("Buffer", buffer_ctor),
             ("global", any),
         ] {
             globals.insert(k.into(), v);
+        }
+        if env.include_node_cjs() {
+            for (k, v) in [
+                ("require", require_fn),
+                ("module", module_ty),
+                ("exports", any),
+                ("__dirname", str_),
+                ("__filename", str_),
+            ] {
+                globals.insert(k.into(), v);
+            }
         }
     }
 
@@ -602,7 +628,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         "globalThis".into(),
         match env {
             EnvKind::Browser => dom.window_ty,
-            EnvKind::NodeCjs | EnvKind::Universal => any,
+            EnvKind::NodeCjs | EnvKind::IsomorphicEsm | EnvKind::Universal => any,
         },
     );
 
@@ -629,9 +655,12 @@ pub(super) fn store_parent(store: &TypeStore, nom: Option<NominalId>) -> Option<
 pub fn builtin_globals(store: &mut TypeStore, env: EnvKind) -> Vec<(Box<str>, TypeId)> {
     let builtins = populate_builtins(store, env);
     let mut map = builtins.globals;
-    let include_dom = !matches!(env, EnvKind::NodeCjs);
     let extra_names: Vec<Box<str>> = lyze_stdlib::StdlibRegistry::global()
-        .global_names(include_dom)
+        .global_names_for_packs(
+            env.include_dom(),
+            env.include_node(),
+            env.include_node_cjs(),
+        )
         .filter(|name| !map.contains_key(*name))
         .map(Box::from)
         .collect();

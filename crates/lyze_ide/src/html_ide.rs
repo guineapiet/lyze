@@ -54,6 +54,9 @@ pub(crate) fn hover_html_attr_or_importmap(
         {
             let contents = match resolve_html_script_src(db, file, src) {
                 ResolutionResult::LocalFile(path) => format!("Script: `{}`", path.display()),
+                ResolutionResult::NodeBuiltin(name) => {
+                    format!("Built-in Node.js module: `node:{name}`")
+                }
                 ResolutionResult::ExternalUrl(url) => format!("External script: `{url}`"),
                 ResolutionResult::Unresolved => format!("unresolved script `{src}`"),
             };
@@ -120,6 +123,7 @@ pub(crate) fn hover_html_attr_or_importmap(
 fn format_importmap_target(db: &dyn Db, html_file: SourceFile, raw_val: &str) -> String {
     match resolve_html_script_src(db, html_file, raw_val) {
         ResolutionResult::LocalFile(path) => format!("Module: `{}`", path.display()),
+        ResolutionResult::NodeBuiltin(name) => format!("Built-in Node.js module: `node:{name}`"),
         ResolutionResult::ExternalUrl(url) => format!("External URL: `{url}`"),
         ResolutionResult::Unresolved => format!("unresolved target `{raw_val}`"),
     }

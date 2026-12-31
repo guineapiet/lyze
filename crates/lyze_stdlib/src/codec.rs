@@ -3,18 +3,19 @@ use miniz_oxide::inflate::decompress_to_vec_zlib;
 
 use crate::model::{
     DefLoc, StdlibAlias, StdlibFnSig, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember,
-    StdlibPack, StdlibParam, StdlibProp, StdlibSourceBundle, StdlibSourceFile, StdlibType,
+    StdlibModule, StdlibPack, StdlibParam, StdlibProp, StdlibSourceBundle, StdlibSourceFile,
+    StdlibType,
 };
 
-const INDEX_MAGIC: &[u8; 4] = b"LZS1";
+pub(crate) const INDEX_MAGIC: &[u8; 4] = b"LZS2";
 const SOURCES_MAGIC: &[u8; 4] = b"LZF1";
 
-struct Writer {
-    buf: Vec<u8>,
+pub(crate) struct Writer {
+    pub(crate) buf: Vec<u8>,
 }
 
 impl Writer {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
@@ -31,6 +32,10 @@ impl Writer {
     }
 
     fn write_u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn write_u32_le(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -87,6 +92,15 @@ impl Writer {
         for item in items {
             f(self, item);
         }
+    }
+
+    fn write_prop(&mut self, p: &StdlibProp) {
+        self.write_u32_varint(p.name);
+        self.write_type(&p.ty);
+        let flags = u8::from(p.optional) | (u8::from(p.readonly) << 1);
+        self.write_u8(flags);
+        self.write_opt_u32(p.doc);
+        self.write_opt_def(p.def);
     }
 
     fn write_type(&mut self, ty: &StdlibType) {
@@ -154,14 +168,7 @@ impl Writer {
             }
             StdlibType::Object(props) => {
                 self.write_u8(24);
-                self.write_vec(props, |w, p| {
-                    w.write_u32_varint(p.name);
-                    w.write_type(&p.ty);
-                    let flags = u8::from(p.optional) | (u8::from(p.readonly) << 1);
-                    w.write_u8(flags);
-                    w.write_opt_u32(p.doc);
-                    w.write_opt_def(p.def);
-                });
+                self.write_vec(props, Self::write_prop);
             }
             StdlibType::IndexRecord(inner) => {
                 self.write_u8(25);
@@ -171,17 +178,20 @@ impl Writer {
                 self.write_u8(26);
                 self.write_u8(*idx);
             }
-            StdlibType::CtorObject { props, ctor_sigs } => {
+            StdlibType::CtorObject {
+                props,
+                call_sigs,
+                ctor_sigs,
+            } => {
                 self.write_u8(27);
-                self.write_vec(props, |w, p| {
-                    w.write_u32_varint(p.name);
-                    w.write_type(&p.ty);
-                    let flags = u8::from(p.optional) | (u8::from(p.readonly) << 1);
-                    w.write_u8(flags);
-                    w.write_opt_u32(p.doc);
-                    w.write_opt_def(p.def);
-                });
+                self.write_vec(props, Self::write_prop);
+                self.write_vec(call_sigs, Self::write_fn_sig);
                 self.write_vec(ctor_sigs, Self::write_fn_sig);
+            }
+            StdlibType::NamedArgs(n, args) => {
+                self.write_u8(28);
+                self.write_u32_varint(*n);
+                self.write_vec(args, Self::write_type);
             }
         }
     }
@@ -194,6 +204,17 @@ impl Writer {
             w.write_u8(flags);
         });
         self.write_type(&sig.ret);
+        match &sig.type_predicate {
+            None => self.write_u8(0),
+            Some((param_idx, ty, is_asserts)) => {
+                let tag = if ty.is_some() { 2 } else { 1 } | (u8::from(*is_asserts) << 2);
+                self.write_u8(tag);
+                self.write_u8(*param_idx);
+                if let Some(t) = ty {
+                    self.write_type(t);
+                }
+            }
+        }
     }
 
     fn write_member(&mut self, m: &StdlibMember) {
@@ -204,19 +225,24 @@ impl Writer {
         self.write_opt_u32(m.doc);
         self.write_opt_def(m.def);
     }
+
+    fn patch_u32_le(&mut self, pos: usize, value: u32) {
+        let bytes = value.to_le_bytes();
+        self.buf[pos..pos + 4].copy_from_slice(&bytes);
+    }
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+    pub(crate) fn new(bytes: &'a [u8], pos: usize) -> Self {
+        Self { bytes, pos }
     }
 
-    fn read_fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub(crate) fn read_fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
         let end = self.pos.checked_add(N)?;
         let slice = self.bytes.get(self.pos..end)?;
         self.pos = end;
@@ -241,6 +267,10 @@ impl<'a> Reader<'a> {
         Some(u16::from_le_bytes(self.read_fixed()?))
     }
 
+    pub(crate) fn read_u32_le(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.read_fixed()?))
+    }
+
     fn read_u32_varint(&mut self) -> Option<u32> {
         let mut result = 0u32;
         let mut shift = 0u32;
@@ -257,11 +287,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn read_u64(&mut self) -> Option<u64> {
+    pub(crate) fn read_u64(&mut self) -> Option<u64> {
         Some(u64::from_le_bytes(self.read_fixed()?))
     }
 
-    fn read_str(&mut self) -> Option<Box<str>> {
+    pub(crate) fn read_str(&mut self) -> Option<Box<str>> {
         let len = self.read_u32_varint()? as usize;
         let end = self.pos.checked_add(len)?;
         let slice = self.bytes.get(self.pos..end)?;
@@ -302,6 +332,8 @@ impl<'a> Reader<'a> {
         match self.read_u8()? {
             0 => Some(StdlibPack::Es),
             1 => Some(StdlibPack::Dom),
+            2 => Some(StdlibPack::Node),
+            3 => Some(StdlibPack::NodeCjs),
             _ => None,
         }
     }
@@ -313,6 +345,22 @@ impl<'a> Reader<'a> {
             out.push(f(self)?);
         }
         Some(out)
+    }
+
+    fn read_prop(&mut self) -> Option<StdlibProp> {
+        let name = self.read_u32_varint()?;
+        let ty = self.read_type()?;
+        let flags = self.read_u8()?;
+        let doc = self.read_opt_u32()?;
+        let def = self.read_opt_def()?;
+        Some(StdlibProp {
+            name,
+            ty,
+            optional: (flags & 1) != 0,
+            readonly: (flags & 2) != 0,
+            doc,
+            def,
+        })
     }
 
     fn read_type(&mut self) -> Option<StdlibType> {
@@ -342,41 +390,23 @@ impl<'a> Reader<'a> {
             21 => StdlibType::Union(self.read_vec(Self::read_type)?),
             22 => StdlibType::Fn(self.read_fn_sig()?),
             23 => StdlibType::Overloaded(self.read_vec(Self::read_fn_sig)?),
-            24 => StdlibType::Object(self.read_vec(|r| {
-                let name = r.read_u32_varint()?;
-                let ty = r.read_type()?;
-                let flags = r.read_u8()?;
-                let doc = r.read_opt_u32()?;
-                let def = r.read_opt_def()?;
-                Some(StdlibProp {
-                    name,
-                    ty,
-                    optional: (flags & 1) != 0,
-                    readonly: (flags & 2) != 0,
-                    doc,
-                    def,
-                })
-            })?),
+            24 => StdlibType::Object(self.read_vec(Self::read_prop)?),
             25 => StdlibType::IndexRecord(Box::new(self.read_type()?)),
             26 => StdlibType::TypeParam(self.read_u8()?),
             27 => {
-                let props = self.read_vec(|r| {
-                    let name = r.read_u32_varint()?;
-                    let ty = r.read_type()?;
-                    let flags = r.read_u8()?;
-                    let doc = r.read_opt_u32()?;
-                    let def = r.read_opt_def()?;
-                    Some(StdlibProp {
-                        name,
-                        ty,
-                        optional: (flags & 1) != 0,
-                        readonly: (flags & 2) != 0,
-                        doc,
-                        def,
-                    })
-                })?;
+                let props = self.read_vec(Self::read_prop)?;
+                let call_sigs = self.read_vec(Self::read_fn_sig)?;
                 let ctor_sigs = self.read_vec(Self::read_fn_sig)?;
-                StdlibType::CtorObject { props, ctor_sigs }
+                StdlibType::CtorObject {
+                    props,
+                    call_sigs,
+                    ctor_sigs,
+                }
+            }
+            28 => {
+                let name = self.read_u32_varint()?;
+                let args = self.read_vec(Self::read_type)?;
+                StdlibType::NamedArgs(name, args)
             }
             _ => return None,
         };
@@ -396,7 +426,25 @@ impl<'a> Reader<'a> {
             })
         })?;
         let ret = Box::new(self.read_type()?);
-        Some(StdlibFnSig { params, ret })
+        let pred_tag = self.read_u8()?;
+        let type_predicate = if pred_tag == 0 {
+            None
+        } else {
+            let is_asserts = (pred_tag & 4) != 0;
+            let has_ty = (pred_tag & 3) == 2;
+            let param_idx = self.read_u8()?;
+            let pred_ty = if has_ty {
+                Some(Box::new(self.read_type()?))
+            } else {
+                None
+            };
+            Some((param_idx, pred_ty, is_asserts))
+        };
+        Some(StdlibFnSig {
+            params,
+            ret,
+            type_predicate,
+        })
     }
 
     fn read_member(&mut self) -> Option<StdlibMember> {
@@ -414,22 +462,171 @@ impl<'a> Reader<'a> {
             def,
         })
     }
+
+    pub(crate) fn read_interface(&mut self) -> Option<StdlibInterface> {
+        let name = self.read_u32_varint()?;
+        let pack = self.read_pack()?;
+        let type_param_count = self.read_u8()?;
+        let extends = self.read_vec(Self::read_u32_varint)?;
+        let members = self.read_vec(Self::read_member)?;
+        let call_sigs = self.read_vec(Self::read_fn_sig)?;
+        let ctor_sigs = self.read_vec(Self::read_fn_sig)?;
+        let string_index_sig = match self.read_u8()? {
+            0 => None,
+            1 => Some(self.read_type()?),
+            _ => return None,
+        };
+        let number_index_sig = match self.read_u8()? {
+            0 => None,
+            1 => Some(self.read_type()?),
+            _ => return None,
+        };
+        let doc = self.read_opt_u32()?;
+        let def = self.read_opt_def()?;
+        Some(StdlibInterface {
+            name,
+            pack,
+            type_param_count,
+            extends,
+            members,
+            call_sigs,
+            ctor_sigs,
+            string_index_sig,
+            number_index_sig,
+            doc,
+            def,
+        })
+    }
+
+    pub(crate) fn read_global(&mut self) -> Option<StdlibGlobal> {
+        Some(StdlibGlobal {
+            name: self.read_u32_varint()?,
+            pack: self.read_pack()?,
+            ty: self.read_type()?,
+            ctor_instance: self.read_opt_u32()?,
+            doc: self.read_opt_u32()?,
+            def: self.read_opt_def()?,
+        })
+    }
+
+    pub(crate) fn read_alias(&mut self) -> Option<StdlibAlias> {
+        Some(StdlibAlias {
+            name: self.read_u32_varint()?,
+            pack: self.read_pack()?,
+            type_param_count: self.read_u8()?,
+            ty: self.read_type()?,
+            doc: self.read_opt_u32()?,
+            def: self.read_opt_def()?,
+        })
+    }
+
+    pub(crate) fn read_module(&mut self) -> Option<StdlibModule> {
+        let name = self.read_u32_varint()?;
+        let bare_allowed = self.read_bool()?;
+        let exports = self.read_vec(Self::read_prop)?;
+        let default_ty = match self.read_u8()? {
+            0 => None,
+            1 => Some(self.read_type()?),
+            _ => return None,
+        };
+        let doc = self.read_opt_u32()?;
+        let def = self.read_opt_def()?;
+        Some(StdlibModule {
+            name,
+            bare_allowed,
+            exports,
+            default_ty,
+            doc,
+            def,
+        })
+    }
 }
 
 pub fn encode_index_compressed(index: &StdlibIndex) -> Vec<u8> {
     let mut w = Writer::new();
     w.write_bytes_raw(INDEX_MAGIC);
     w.write_u64(index.version_hash);
-    w.write_vec(&index.strings, |w, s| w.write_str(s));
+    let hdr_pos = w.buf.len();
+    for _ in 0..6 {
+        w.write_u32_le(0);
+    }
+
+    let str_table_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos, str_table_off);
+    w.write_u32_le(index.strings.len() as u32);
+    let mut str_bytes = Vec::new();
+    w.write_u32_le(0);
+    for s in &index.strings {
+        w.write_u32_le(str_bytes.len() as u32);
+        str_bytes.extend_from_slice(s.as_bytes());
+    }
+    w.write_u32_le(str_bytes.len() as u32);
+    let str_len_pos = str_table_off as usize + 4;
+    w.patch_u32_le(str_len_pos, str_bytes.len() as u32);
+    w.write_bytes_raw(&str_bytes);
+
+    let files_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos + 4, files_off);
     w.write_vec(&index.files, |w, s| w.write_str(s));
-    w.write_vec(&index.interfaces, |w, iface| {
+
+    let iface_dir_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos + 8, iface_dir_off);
+    w.write_u32_le(index.interfaces.len() as u32);
+    let iface_dir_entries_pos = w.buf.len();
+    for iface in &index.interfaces {
+        w.write_u32_le(iface.name);
+        w.write_u8(iface.pack as u8);
+        w.write_u32_le(0);
+    }
+
+    let global_dir_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos + 12, global_dir_off);
+    w.write_u32_le(index.globals.len() as u32);
+    let global_dir_entries_pos = w.buf.len();
+    for g in &index.globals {
+        w.write_u32_le(g.name);
+        w.write_u8(g.pack as u8);
+        w.write_u32_le(0);
+    }
+
+    let alias_dir_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos + 16, alias_dir_off);
+    w.write_u32_le(index.aliases.len() as u32);
+    let alias_dir_entries_pos = w.buf.len();
+    for a in &index.aliases {
+        w.write_u32_le(a.name);
+        w.write_u8(a.pack as u8);
+        w.write_u32_le(0);
+    }
+
+    let module_dir_off = w.buf.len() as u32;
+    w.patch_u32_le(hdr_pos + 20, module_dir_off);
+    w.write_u32_le(index.modules.len() as u32);
+    let module_dir_entries_pos = w.buf.len();
+    for m in &index.modules {
+        w.write_u32_le(m.name);
+        w.write_u8(u8::from(m.bare_allowed));
+        w.write_u32_le(0);
+    }
+
+    for (i, iface) in index.interfaces.iter().enumerate() {
+        let off = w.buf.len() as u32;
+        w.patch_u32_le(iface_dir_entries_pos + i * 9 + 5, off);
         w.write_u32_varint(iface.name);
         w.write_pack(iface.pack);
+        w.write_u8(iface.type_param_count);
         w.write_vec(&iface.extends, |w, id| w.write_u32_varint(*id));
         w.write_vec(&iface.members, Writer::write_member);
         w.write_vec(&iface.call_sigs, Writer::write_fn_sig);
         w.write_vec(&iface.ctor_sigs, Writer::write_fn_sig);
-        match &iface.index_sig {
+        match &iface.string_index_sig {
+            None => w.write_u8(0),
+            Some(t) => {
+                w.write_u8(1);
+                w.write_type(t);
+            }
+        }
+        match &iface.number_index_sig {
             None => w.write_u8(0),
             Some(t) => {
                 w.write_u8(1);
@@ -438,88 +635,48 @@ pub fn encode_index_compressed(index: &StdlibIndex) -> Vec<u8> {
         }
         w.write_opt_u32(iface.doc);
         w.write_opt_def(iface.def);
-    });
-    w.write_vec(&index.globals, |w, g| {
+    }
+
+    for (i, g) in index.globals.iter().enumerate() {
+        let off = w.buf.len() as u32;
+        w.patch_u32_le(global_dir_entries_pos + i * 9 + 5, off);
         w.write_u32_varint(g.name);
         w.write_pack(g.pack);
         w.write_type(&g.ty);
         w.write_opt_u32(g.ctor_instance);
         w.write_opt_u32(g.doc);
         w.write_opt_def(g.def);
-    });
-    w.write_vec(&index.aliases, |w, a| {
+    }
+
+    for (i, a) in index.aliases.iter().enumerate() {
+        let off = w.buf.len() as u32;
+        w.patch_u32_le(alias_dir_entries_pos + i * 9 + 5, off);
         w.write_u32_varint(a.name);
         w.write_pack(a.pack);
+        w.write_u8(a.type_param_count);
         w.write_type(&a.ty);
         w.write_opt_u32(a.doc);
         w.write_opt_def(a.def);
-    });
-    compress_to_vec_zlib(&w.buf, 9)
-}
-
-pub fn decode_index_compressed(compressed: &[u8]) -> Option<StdlibIndex> {
-    let raw = decompress_to_vec_zlib(compressed).ok()?;
-    let mut r = Reader::new(&raw);
-    let magic = r.read_fixed::<4>()?;
-    if &magic != INDEX_MAGIC {
-        return None;
     }
-    let version_hash = r.read_u64()?;
-    let strings = r.read_vec(Reader::read_str)?;
-    let files = r.read_vec(Reader::read_str)?;
-    let interfaces = r.read_vec(|r| {
-        let name = r.read_u32_varint()?;
-        let pack = r.read_pack()?;
-        let extends = r.read_vec(Reader::read_u32_varint)?;
-        let members = r.read_vec(Reader::read_member)?;
-        let call_sigs = r.read_vec(Reader::read_fn_sig)?;
-        let ctor_sigs = r.read_vec(Reader::read_fn_sig)?;
-        let index_sig = match r.read_u8()? {
-            0 => None,
-            1 => Some(r.read_type()?),
-            _ => return None,
-        };
-        let doc = r.read_opt_u32()?;
-        let def = r.read_opt_def()?;
-        Some(StdlibInterface {
-            name,
-            pack,
-            extends,
-            members,
-            call_sigs,
-            ctor_sigs,
-            index_sig,
-            doc,
-            def,
-        })
-    })?;
-    let globals = r.read_vec(|r| {
-        Some(StdlibGlobal {
-            name: r.read_u32_varint()?,
-            pack: r.read_pack()?,
-            ty: r.read_type()?,
-            ctor_instance: r.read_opt_u32()?,
-            doc: r.read_opt_u32()?,
-            def: r.read_opt_def()?,
-        })
-    })?;
-    let aliases = r.read_vec(|r| {
-        Some(StdlibAlias {
-            name: r.read_u32_varint()?,
-            pack: r.read_pack()?,
-            ty: r.read_type()?,
-            doc: r.read_opt_u32()?,
-            def: r.read_opt_def()?,
-        })
-    })?;
-    Some(StdlibIndex {
-        version_hash,
-        strings,
-        files,
-        interfaces,
-        globals,
-        aliases,
-    })
+
+    for (i, m) in index.modules.iter().enumerate() {
+        let off = w.buf.len() as u32;
+        w.patch_u32_le(module_dir_entries_pos + i * 9 + 5, off);
+        w.write_u32_varint(m.name);
+        w.write_bool(m.bare_allowed);
+        w.write_vec(&m.exports, Writer::write_prop);
+        match &m.default_ty {
+            None => w.write_u8(0),
+            Some(t) => {
+                w.write_u8(1);
+                w.write_type(t);
+            }
+        }
+        w.write_opt_u32(m.doc);
+        w.write_opt_def(m.def);
+    }
+
+    compress_to_vec_zlib(&w.buf, 9)
 }
 
 pub fn encode_sources_compressed(bundle: &StdlibSourceBundle) -> Vec<u8> {
@@ -535,7 +692,7 @@ pub fn encode_sources_compressed(bundle: &StdlibSourceBundle) -> Vec<u8> {
 
 pub fn decode_sources_compressed(compressed: &[u8]) -> Option<StdlibSourceBundle> {
     let raw = decompress_to_vec_zlib(compressed).ok()?;
-    let mut r = Reader::new(&raw);
+    let mut r = Reader::new(&raw, 0);
     let magic = r.read_fixed::<4>()?;
     if &magic != SOURCES_MAGIC {
         return None;

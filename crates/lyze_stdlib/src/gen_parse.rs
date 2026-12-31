@@ -3,27 +3,31 @@ use std::collections::{HashMap, HashSet};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     BindingPattern, Function, Statement, TSInterfaceDeclaration, TSNamespaceDeclaration,
-    TSNamespaceDeclarationBody, TSSignature, VariableDeclarator,
+    TSNamespaceDeclarationBody, TSSignature, TSTypeAliasDeclaration, VariableDeclarator,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 use crate::gen_types::{
     StringPool, extend_type_params, extract_leading_jsdoc, fnv1a_bundle_hash, lower_formal_params,
-    lower_function_sig, lower_method_sig, lower_ts_type, lower_ts_type_with_ctx, merge_fn_type,
-    merge_member, property_key_name, ts_type_name_str,
+    lower_function_sig, lower_method_sig, lower_return_type, lower_ts_type, lower_ts_type_with_ctx,
+    merge_fn_type, merge_member, property_key_name, ts_type_name_str,
 };
 use crate::model::{
     DefLoc, StdlibAlias, StdlibFnSig, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember,
-    StdlibPack, StdlibSourceBundle, StdlibSourceFile, StdlibType,
+    StdlibModule, StdlibPack, StdlibSourceBundle, StdlibSourceFile, StdlibType,
 };
 
 pub struct Builder {
-    pool: StringPool,
+    pub(crate) pool: StringPool,
     files: Vec<Box<str>>,
-    interfaces: HashMap<u32, StdlibInterface>,
-    globals: HashMap<u32, StdlibGlobal>,
-    aliases: HashMap<u32, StdlibAlias>,
+    pub(crate) interfaces: HashMap<u32, StdlibInterface>,
+    pub(crate) globals: HashMap<u32, StdlibGlobal>,
+    pub(crate) aliases: HashMap<u32, StdlibAlias>,
+    pub(crate) modules: HashMap<u32, StdlibModule>,
+    pub(crate) module_reexports: HashMap<u32, Vec<u32>>,
+    pub(crate) module_default_reexports: HashMap<u32, u32>,
+    pub(crate) module_member_reexports: HashMap<u32, (u32, u32)>,
     overlay_docs: HashMap<u32, u32>,
 }
 
@@ -41,6 +45,10 @@ impl Builder {
             interfaces: HashMap::new(),
             globals: HashMap::new(),
             aliases: HashMap::new(),
+            modules: HashMap::new(),
+            module_reexports: HashMap::new(),
+            module_default_reexports: HashMap::new(),
+            module_member_reexports: HashMap::new(),
             overlay_docs: HashMap::new(),
         }
     }
@@ -74,6 +82,7 @@ impl Builder {
         self.resolve_ctor_instances();
         self.inherit_member_docs();
         self.promote_window_globals();
+        self.finalize_modules();
 
         let mut interfaces: Vec<StdlibInterface> = self.interfaces.into_values().collect();
         for iface in &mut interfaces {
@@ -90,6 +99,9 @@ impl Builder {
         let mut aliases: Vec<StdlibAlias> = self.aliases.into_values().collect();
         aliases.sort_by(|a, b| self.pool.get(a.name).cmp(self.pool.get(b.name)));
 
+        let mut modules: Vec<StdlibModule> = self.modules.into_values().collect();
+        modules.sort_by(|a, b| self.pool.get(a.name).cmp(self.pool.get(b.name)));
+
         let version_hash = fnv1a_bundle_hash(&source_files);
         let index = StdlibIndex {
             version_hash,
@@ -98,6 +110,7 @@ impl Builder {
             interfaces,
             globals,
             aliases,
+            modules,
         };
         let bundle = StdlibSourceBundle {
             version_hash,
@@ -127,8 +140,11 @@ impl Builder {
         }
         let iface = self.interfaces.get(&iface_id)?;
         for sig in &iface.ctor_sigs {
-            if let StdlibType::Named(ret_id) = sig.ret.as_ref() {
-                return Some(*ret_id);
+            match sig.ret.as_ref() {
+                StdlibType::Named(ret_id) | StdlibType::NamedArgs(ret_id, _) => {
+                    return Some(*ret_id);
+                }
+                _ => {}
             }
         }
         for &parent in &iface.extends {
@@ -239,7 +255,7 @@ impl Builder {
         }
     }
 
-    fn visit_statement(
+    pub(crate) fn visit_statement(
         &mut self,
         stmt: &Statement<'_>,
         source: &str,
@@ -266,31 +282,56 @@ impl Builder {
             Statement::FunctionDeclaration(decl) => {
                 self.visit_function_decl(decl, source, file_idx, pack, is_overlay);
             }
+            Statement::ClassDeclaration(decl) if !is_overlay => {
+                let _ = self.visit_class_decl(decl, source, file_idx, pack, false);
+            }
             Statement::TSTypeAliasDeclaration(decl) if !is_overlay => {
-                let name = self.pool.intern(decl.id.name.as_str());
-                let tps =
-                    extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), false);
-                let ty = lower_ts_type(&mut self.pool, &decl.type_annotation, &tps);
-                let doc =
-                    extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
-                let def = DefLoc {
-                    file_idx,
-                    start: decl.span.start,
-                    end: decl.span.end,
-                };
-                self.aliases.entry(name).or_insert(StdlibAlias {
-                    name,
-                    pack,
-                    ty,
-                    doc,
-                    def: Some(def),
-                });
+                self.visit_type_alias(decl, source, file_idx, pack);
             }
             Statement::TSNamespaceDeclaration(decl) if !is_overlay => {
                 self.visit_namespace(decl, source, file_idx, pack);
             }
+            Statement::TSExternalModuleDeclaration(decl) => {
+                self.visit_external_module_decl(decl, source, file_idx, pack, is_overlay);
+            }
+            Statement::TSGlobalDeclaration(decl) => {
+                for s in &decl.body.body {
+                    self.visit_statement(s, source, file_idx, pack, is_overlay);
+                }
+            }
             _ => {}
         }
+    }
+
+    pub(crate) fn visit_type_alias(
+        &mut self,
+        decl: &TSTypeAliasDeclaration<'_>,
+        source: &str,
+        file_idx: u16,
+        pack: StdlibPack,
+    ) {
+        let name = self.pool.intern(decl.id.name.as_str());
+        let type_param_count = decl
+            .type_parameters
+            .as_ref()
+            .map(|tp| tp.params.len().min(255) as u8)
+            .unwrap_or(0);
+        let tps = extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), false);
+        let ty = lower_ts_type(&mut self.pool, &decl.type_annotation, &tps);
+        let doc = extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
+        let def = DefLoc {
+            file_idx,
+            start: decl.span.start,
+            end: decl.span.end,
+        };
+        self.aliases.entry(name).or_insert(StdlibAlias {
+            name,
+            pack,
+            type_param_count,
+            ty,
+            doc,
+            def: Some(def),
+        });
     }
 
     fn visit_var_declarator(
@@ -397,14 +438,49 @@ impl Builder {
         }
     }
 
-    fn visit_interface(
+    pub(crate) fn visit_interface(
         &mut self,
         decl: &TSInterfaceDeclaration<'_>,
         source: &str,
         file_idx: u16,
         pack: StdlibPack,
     ) {
-        let name = self.pool.intern(decl.id.name.as_str());
+        self.visit_interface_with_prefix(decl, source, file_idx, pack, None);
+    }
+
+    pub(crate) fn visit_interface_with_prefix(
+        &mut self,
+        decl: &TSInterfaceDeclaration<'_>,
+        source: &str,
+        file_idx: u16,
+        pack: StdlibPack,
+        ns_prefix: Option<&str>,
+    ) {
+        let name = match ns_prefix {
+            Some("NodeJS")
+                if matches!(
+                    decl.id.name.as_str(),
+                    "ReadableStream"
+                        | "WritableStream"
+                        | "TransformStream"
+                        | "ReadableWritablePair"
+                        | "ReadWriteStream"
+                        | "Readable"
+                        | "Writable"
+                        | "Duplex"
+                        | "Transform"
+                        | "Timer"
+                        | "Timeout"
+                        | "Immediate"
+                        | "Global"
+                        | "Process"
+                ) =>
+            {
+                let q = format!("NodeJS.{}", decl.id.name.as_str());
+                self.pool.intern(&q)
+            }
+            _ => self.pool.intern(decl.id.name.as_str()),
+        };
         let doc = extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
         let def = DefLoc {
             file_idx,
@@ -418,12 +494,18 @@ impl Builder {
             extends.push(self.pool.intern(&parent_name));
         }
 
+        let type_param_count = decl
+            .type_parameters
+            .as_ref()
+            .map(|tp| tp.params.len().min(255) as u8)
+            .unwrap_or(0);
         let iface_tps =
-            extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), true);
+            extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), false);
         let mut members = Vec::new();
         let mut call_sigs = Vec::new();
         let mut ctor_sigs = Vec::new();
-        let mut index_sig = None;
+        let mut string_index_sig = None;
+        let mut number_index_sig = None;
 
         for sig in &decl.body.body {
             match sig {
@@ -483,14 +565,19 @@ impl Builder {
                         false,
                     );
                     let params = lower_formal_params(&mut self.pool, &call.params, &tps);
-                    let ret = call
-                        .return_type
-                        .as_ref()
-                        .map(|r| lower_ts_type(&mut self.pool, &r.type_annotation, &tps))
-                        .unwrap_or(StdlibType::Any);
+                    let (ret, type_predicate) = match call.return_type.as_ref() {
+                        Some(r) => lower_return_type(
+                            &mut self.pool,
+                            &r.type_annotation,
+                            &call.params,
+                            &tps,
+                        ),
+                        None => (StdlibType::Any, None),
+                    };
                     call_sigs.push(StdlibFnSig {
                         params,
                         ret: Box::new(ret),
+                        type_predicate,
                     });
                 }
                 TSSignature::TSConstructSignatureDeclaration(ctor) => {
@@ -509,14 +596,24 @@ impl Builder {
                     ctor_sigs.push(StdlibFnSig {
                         params,
                         ret: Box::new(ret),
+                        type_predicate: None,
                     });
                 }
                 TSSignature::TSIndexSignature(idx) => {
-                    index_sig = Some(lower_ts_type(
+                    let is_num = matches!(
+                        idx.parameter.type_annotation.type_annotation,
+                        oxc_ast::ast::TSType::TSNumberKeyword(_)
+                    );
+                    let ty = lower_ts_type(
                         &mut self.pool,
                         &idx.type_annotation.type_annotation,
                         &iface_tps,
-                    ));
+                    );
+                    if is_num {
+                        number_index_sig = Some(ty);
+                    } else {
+                        string_index_sig = Some(ty);
+                    }
                 }
             }
         }
@@ -527,16 +624,21 @@ impl Builder {
             .or_insert_with(|| StdlibInterface {
                 name,
                 pack,
+                type_param_count,
                 extends: Vec::new(),
                 members: Vec::new(),
                 call_sigs: Vec::new(),
                 ctor_sigs: Vec::new(),
-                index_sig: None,
+                string_index_sig: None,
+                number_index_sig: None,
                 doc: None,
                 def: Some(def),
             });
         if pack == StdlibPack::Es {
             entry.pack = StdlibPack::Es;
+        }
+        if entry.type_param_count == 0 && type_param_count > 0 {
+            entry.type_param_count = type_param_count;
         }
         if entry.doc.is_none() {
             entry.doc = doc;
@@ -551,8 +653,11 @@ impl Builder {
         }
         entry.call_sigs.extend(call_sigs);
         entry.ctor_sigs.extend(ctor_sigs);
-        if index_sig.is_some() && entry.index_sig.is_none() {
-            entry.index_sig = index_sig;
+        if string_index_sig.is_some() && entry.string_index_sig.is_none() {
+            entry.string_index_sig = string_index_sig;
+        }
+        if number_index_sig.is_some() && entry.number_index_sig.is_none() {
+            entry.number_index_sig = number_index_sig;
         }
     }
 
@@ -578,7 +683,13 @@ impl Builder {
         for stmt in &block.body {
             match stmt {
                 Statement::TSInterfaceDeclaration(idecl) => {
-                    self.visit_interface(idecl, source, file_idx, pack);
+                    self.visit_interface_with_prefix(
+                        idecl,
+                        source,
+                        file_idx,
+                        pack,
+                        Some(decl.id.name.as_str()),
+                    );
                 }
                 Statement::VariableDeclaration(vdecl) => {
                     let m_doc = extract_leading_jsdoc(source, vdecl.span.start)
@@ -645,11 +756,13 @@ impl Builder {
         let iface = self.interfaces.entry(ns_name).or_insert(StdlibInterface {
             name: ns_name,
             pack,
+            type_param_count: 0,
             extends: Vec::new(),
             members: Vec::new(),
             call_sigs: Vec::new(),
             ctor_sigs: Vec::new(),
-            index_sig: None,
+            string_index_sig: None,
+            number_index_sig: None,
             doc: ns_doc,
             def: Some(ns_def),
         });

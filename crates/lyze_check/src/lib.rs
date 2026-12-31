@@ -20,7 +20,7 @@ use lyze_hir::{
 };
 use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
 
-use crate::builtins::{is_builtin_global, is_node_cjs_global};
+use crate::builtins::is_builtin_global;
 pub use crate::deps::hydrate_reachable_dependencies;
 pub use crate::explain::{
     BindingFlowSummary, CallableAnatomy, ExplainDiag, ExplainReport, HotspotEntry, PointExplain,
@@ -81,16 +81,25 @@ impl Diagnostic {
 }
 
 fn standalone_env_kind(db: &dyn Db, file: SourceFile, kind: FileKind) -> EnvKind {
-    let is_cjs = kind == FileKind::Js
-        && file
-            .path(db)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cjs"));
-    if is_cjs {
-        EnvKind::NodeCjs
-    } else {
-        EnvKind::Universal
+    if kind != FileKind::Js {
+        return EnvKind::Universal;
+    }
+    let ext = file
+        .path(db)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("cjs") => EnvKind::NodeCjs,
+        Some("mjs") => EnvKind::IsomorphicEsm,
+        _ => {
+            let hir = unit_hir(db, JsUnit::Standalone(file));
+            if hir.is_module {
+                EnvKind::IsomorphicEsm
+            } else {
+                EnvKind::Universal
+            }
+        }
     }
 }
 
@@ -152,7 +161,7 @@ fn check_file_impl(
                 &source_map,
                 0,
                 is_dts,
-                |name| is_builtin_global(name, env_kind) || is_node_cjs_global(name),
+                |name| is_builtin_global(name, env_kind),
                 is_dts,
                 &mut diagnostics,
             );

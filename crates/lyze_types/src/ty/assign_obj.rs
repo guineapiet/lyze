@@ -125,6 +125,20 @@ impl TypeStore {
                 && !do_.properties.is_empty()
                 && !do_.properties.iter().any(|p| p.name.starts_with('#'))
             {
+            } else if so.nominal.is_none()
+                && !self.is_stdlib_nominal(dn)
+                && !self.is_nominal_strict_closed(dn)
+                && do_.properties.is_empty()
+                && let Some(def) = self.pending_nominals.get(&dn)
+                && !def.properties.is_empty()
+                && !def.properties.iter().any(|p| p.name.starts_with('#'))
+                && def.properties.iter().all(|dp| {
+                    dp.optional
+                        || so.string_index.is_some()
+                        || so.properties.iter().any(|sp| sp.name == dp.name)
+                })
+            {
+                return true;
             } else {
                 return false;
             }

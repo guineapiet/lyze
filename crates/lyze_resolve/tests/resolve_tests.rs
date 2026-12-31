@@ -322,15 +322,19 @@ fn jsconfig_paths_auto_discovery_and_node_builtins() {
     );
     assert_eq!(
         resolve_specifier(&db, entry, "node:fs", ResolveMode::Esm, None),
-        ResolutionResult::ExternalUrl("node:fs".into())
+        ResolutionResult::NodeBuiltin("fs".into())
     );
     assert_eq!(
         resolve_specifier(&db, entry, "fs", ResolveMode::Esm, None),
-        ResolutionResult::ExternalUrl("fs".into())
+        ResolutionResult::NodeBuiltin("fs".into())
     );
     assert_eq!(
         resolve_specifier(&db, entry, "fs/promises", ResolveMode::Esm, None),
-        ResolutionResult::ExternalUrl("fs/promises".into())
+        ResolutionResult::NodeBuiltin("fs/promises".into())
+    );
+    assert_eq!(
+        resolve_specifier(&db, entry, "node:does_not_exist", ResolveMode::Esm, None),
+        ResolutionResult::Unresolved
     );
     assert_eq!(
         resolve_specifier(&db, entry, "unknown-bare-pkg", ResolveMode::Esm, None),

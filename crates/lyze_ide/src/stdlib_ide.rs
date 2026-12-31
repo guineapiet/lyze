@@ -75,6 +75,7 @@ pub(crate) fn global_def(name: &str, include_dom: bool) -> Option<Location> {
 pub(crate) fn interface_name_for_ty(store: &TypeStore, ty: TypeId) -> Option<&str> {
     match store.get(ty) {
         Ty::Object(obj) => obj.nominal.map(|nom| store.nominal_name(nom)),
+        Ty::Callable(c) => c.nominal.map(|nom| store.nominal_name(nom)),
         Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => Some("String"),
         Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => Some("Number"),
         Ty::Boolean | Ty::BoolLiteral(_) => Some("Boolean"),

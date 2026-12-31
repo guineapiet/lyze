@@ -890,6 +890,7 @@ version = "0.1.0"
 dependencies = [
  "lyze_db",
  "lyze_hir",
+ "lyze_stdlib",
  "oxc_resolver",
  "rustc-hash",
  "salsa",

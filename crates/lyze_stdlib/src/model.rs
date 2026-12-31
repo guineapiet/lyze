@@ -3,6 +3,8 @@
 pub enum StdlibPack {
     Es = 0,
     Dom = 1,
+    Node = 2,
+    NodeCjs = 3,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,6 +32,7 @@ pub enum StdlibType {
     NumberLit(u64),
     BoolLit(bool),
     Named(u32),
+    NamedArgs(u32, Vec<StdlibType>),
     Array(Box<StdlibType>),
     Tuple(Vec<StdlibType>),
     Promise(Box<StdlibType>),
@@ -41,6 +44,7 @@ pub enum StdlibType {
     Object(Vec<StdlibProp>),
     CtorObject {
         props: Vec<StdlibProp>,
+        call_sigs: Vec<StdlibFnSig>,
         ctor_sigs: Vec<StdlibFnSig>,
     },
     IndexRecord(Box<StdlibType>),
@@ -69,6 +73,7 @@ pub struct StdlibParam {
 pub struct StdlibFnSig {
     pub params: Vec<StdlibParam>,
     pub ret: Box<StdlibType>,
+    pub type_predicate: Option<(u8, Option<Box<StdlibType>>, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,11 +90,13 @@ pub struct StdlibMember {
 pub struct StdlibInterface {
     pub name: u32,
     pub pack: StdlibPack,
+    pub type_param_count: u8,
     pub extends: Vec<u32>,
     pub members: Vec<StdlibMember>,
     pub call_sigs: Vec<StdlibFnSig>,
     pub ctor_sigs: Vec<StdlibFnSig>,
-    pub index_sig: Option<StdlibType>,
+    pub string_index_sig: Option<StdlibType>,
+    pub number_index_sig: Option<StdlibType>,
     pub doc: Option<u32>,
     pub def: Option<DefLoc>,
 }
@@ -108,7 +115,18 @@ pub struct StdlibGlobal {
 pub struct StdlibAlias {
     pub name: u32,
     pub pack: StdlibPack,
+    pub type_param_count: u8,
     pub ty: StdlibType,
+    pub doc: Option<u32>,
+    pub def: Option<DefLoc>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StdlibModule {
+    pub name: u32,
+    pub bare_allowed: bool,
+    pub exports: Vec<StdlibProp>,
+    pub default_ty: Option<StdlibType>,
     pub doc: Option<u32>,
     pub def: Option<DefLoc>,
 }
@@ -121,6 +139,7 @@ pub struct StdlibIndex {
     pub interfaces: Vec<StdlibInterface>,
     pub globals: Vec<StdlibGlobal>,
     pub aliases: Vec<StdlibAlias>,
+    pub modules: Vec<StdlibModule>,
 }
 
 #[derive(Clone, Debug, Default)]

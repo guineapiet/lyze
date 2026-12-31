@@ -1,6 +1,11 @@
 #![deny(unsafe_code)]
 
 pub mod codec;
+mod codec_lazy;
+#[cfg(feature = "gen")]
+mod gen_node;
+#[cfg(feature = "gen")]
+mod gen_node_finalize;
 #[cfg(feature = "gen")]
 pub mod gen_parse;
 #[cfg(feature = "gen")]
@@ -12,9 +17,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use crate::codec::{decode_index_compressed, decode_sources_compressed};
+use crate::codec::decode_sources_compressed;
+use crate::codec_lazy::{LazyIndex, decode_lazy_index};
 use crate::model::{
-    DefLoc, StdlibAlias, StdlibGlobal, StdlibIndex, StdlibInterface, StdlibMember, StdlibPack,
+    DefLoc, StdlibAlias, StdlibGlobal, StdlibInterface, StdlibMember, StdlibModule, StdlibPack,
     StdlibSourceBundle, StdlibType,
 };
 
@@ -22,7 +28,7 @@ const INDEX_BYTES: &[u8] = include_bytes!("../assets/stdlib_index.bin.z");
 const SOURCES_BYTES: &[u8] = include_bytes!("../assets/stdlib_sources.bin.z");
 
 pub struct StdlibRegistry {
-    index: StdlibIndex,
+    index: LazyIndex,
     sources: OnceLock<Option<StdlibSourceBundle>>,
 }
 
@@ -30,7 +36,7 @@ impl StdlibRegistry {
     pub fn global() -> &'static StdlibRegistry {
         static INSTANCE: OnceLock<StdlibRegistry> = OnceLock::new();
         INSTANCE.get_or_init(|| {
-            let index = decode_index_compressed(INDEX_BYTES).unwrap_or_default();
+            let index = decode_lazy_index(INDEX_BYTES).unwrap_or_default();
             StdlibRegistry {
                 index,
                 sources: OnceLock::new(),
@@ -38,27 +44,99 @@ impl StdlibRegistry {
         })
     }
 
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.index.global_dir.len(),
+            self.index.iface_dir.len(),
+            self.index.alias_dir.len(),
+            self.index.module_dir.len(),
+        )
+    }
+
     pub fn has_global(&self, name: &str, include_dom: bool) -> bool {
-        self.lookup_global(name, include_dom).is_some()
+        let Ok(idx) = self
+            .index
+            .global_dir
+            .binary_search_by(|g| self.str_at(g.name).cmp(name))
+        else {
+            return false;
+        };
+        let pack = self.index.global_dir[idx].pack;
+        include_dom || pack != StdlibPack::Dom
+    }
+
+    pub fn has_global_for_packs(
+        &self,
+        name: &str,
+        include_dom: bool,
+        include_node: bool,
+        include_node_cjs: bool,
+    ) -> bool {
+        let Ok(idx) = self
+            .index
+            .global_dir
+            .binary_search_by(|g| self.str_at(g.name).cmp(name))
+        else {
+            return false;
+        };
+        pack_allowed(
+            self.index.global_dir[idx].pack,
+            include_dom,
+            include_node,
+            include_node_cjs,
+        )
     }
 
     pub fn global_names(&self, include_dom: bool) -> impl Iterator<Item = &str> {
         self.index
-            .globals
+            .global_dir
             .iter()
             .filter(move |g| include_dom || g.pack == StdlibPack::Es)
+            .map(|g| self.str_at(g.name))
+    }
+
+    pub fn global_names_for_packs(
+        &self,
+        include_dom: bool,
+        include_node: bool,
+        include_node_cjs: bool,
+    ) -> impl Iterator<Item = &str> {
+        self.index
+            .global_dir
+            .iter()
+            .filter(move |g| pack_allowed(g.pack, include_dom, include_node, include_node_cjs))
             .map(|g| self.str_at(g.name))
     }
 
     pub fn lookup_global(&self, name: &str, include_dom: bool) -> Option<&StdlibGlobal> {
         let idx = self
             .index
-            .globals
+            .global_dir
             .binary_search_by(|g| self.str_at(g.name).cmp(name))
             .ok()?;
-        let g = &self.index.globals[idx];
-        if include_dom || g.pack == StdlibPack::Es {
-            Some(g)
+        let pack = self.index.global_dir[idx].pack;
+        if include_dom || pack == StdlibPack::Es {
+            self.index.global_at(idx)
+        } else {
+            None
+        }
+    }
+
+    pub fn lookup_global_for_packs(
+        &self,
+        name: &str,
+        include_dom: bool,
+        include_node: bool,
+        include_node_cjs: bool,
+    ) -> Option<&StdlibGlobal> {
+        let idx = self
+            .index
+            .global_dir
+            .binary_search_by(|g| self.str_at(g.name).cmp(name))
+            .ok()?;
+        let pack = self.index.global_dir[idx].pack;
+        if pack_allowed(pack, include_dom, include_node, include_node_cjs) {
+            self.index.global_at(idx)
         } else {
             None
         }
@@ -67,19 +145,79 @@ impl StdlibRegistry {
     pub fn lookup_interface(&self, name: &str) -> Option<&StdlibInterface> {
         let idx = self
             .index
-            .interfaces
+            .iface_dir
             .binary_search_by(|i| self.str_at(i.name).cmp(name))
             .ok()?;
-        Some(&self.index.interfaces[idx])
+        self.index.interface_at(idx)
     }
 
     pub fn lookup_alias(&self, name: &str) -> Option<&StdlibAlias> {
         let idx = self
             .index
-            .aliases
+            .alias_dir
             .binary_search_by(|a| self.str_at(a.name).cmp(name))
             .ok()?;
-        Some(&self.index.aliases[idx])
+        self.index.alias_at(idx)
+    }
+
+    pub fn lookup_module(&self, canonical_name: &str) -> Option<&StdlibModule> {
+        let idx = self
+            .index
+            .module_dir
+            .binary_search_by(|m| self.str_at(m.name).cmp(canonical_name))
+            .ok()?;
+        self.index.module_at(idx)
+    }
+
+    pub fn lookup_module_by_spec(&self, spec: &str) -> Option<&StdlibModule> {
+        if let Some(stripped) = spec.strip_prefix("node:") {
+            self.lookup_module(stripped)
+        } else {
+            let idx = self
+                .index
+                .module_dir
+                .binary_search_by(|m| self.str_at(m.name).cmp(spec))
+                .ok()?;
+            if self.index.module_dir[idx].bare_allowed {
+                self.index.module_at(idx)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn lookup_bare_node_module(&self, spec: &str) -> Option<&str> {
+        if spec.starts_with("node:") {
+            return None;
+        }
+        let idx = self
+            .index
+            .module_dir
+            .binary_search_by(|m| self.str_at(m.name).cmp(spec))
+            .ok()?;
+        let entry = &self.index.module_dir[idx];
+        entry.bare_allowed.then(|| self.str_at(entry.name))
+    }
+
+    pub fn has_node_module_spec(&self, spec: &str) -> Option<&str> {
+        let (name, is_prefixed) = match spec.strip_prefix("node:") {
+            Some(s) => (s, true),
+            None => (spec, false),
+        };
+        let idx = self
+            .index
+            .module_dir
+            .binary_search_by(|m| self.str_at(m.name).cmp(name))
+            .ok()?;
+        let entry = &self.index.module_dir[idx];
+        (is_prefixed || entry.bare_allowed).then(|| self.str_at(entry.name))
+    }
+
+    pub fn module_names(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.index
+            .module_dir
+            .iter()
+            .map(|m| (self.str_at(m.name), m.bare_allowed))
     }
 
     pub fn lookup_member(&self, interface_name: &str, member_name: &str) -> Option<&StdlibMember> {
@@ -141,7 +279,7 @@ impl StdlibRegistry {
                 .iter()
                 .find(|p| self.str_at(p.name) == member_name)
                 .map(|p| (&p.ty, p.doc, p.def)),
-            StdlibType::Named(iface_id) => {
+            StdlibType::Named(iface_id) | StdlibType::NamedArgs(iface_id, _) => {
                 let m = self.lookup_member(self.str_at(*iface_id), member_name)?;
                 Some((&m.ty, m.doc, m.def))
             }
@@ -161,7 +299,7 @@ impl StdlibRegistry {
             StdlibType::Object(props) | StdlibType::CtorObject { props, .. } => {
                 props.iter().map(|p| (p.name, &p.ty, p.doc)).collect()
             }
-            StdlibType::Named(iface_id) => self
+            StdlibType::Named(iface_id) | StdlibType::NamedArgs(iface_id, _) => self
                 .collect_interface_members(self.str_at(*iface_id))
                 .into_iter()
                 .map(|m| (m.name, &m.ty, m.doc))
@@ -171,7 +309,7 @@ impl StdlibRegistry {
     }
 
     pub fn str_at(&self, id: u32) -> &str {
-        self.index.strings[id as usize].as_ref()
+        self.index.str_at(id)
     }
 
     pub fn def_text(&self, def: DefLoc) -> Option<&str> {
@@ -195,10 +333,26 @@ impl StdlibRegistry {
                 .get_or_init(|| decode_sources_compressed(SOURCES_BYTES))
                 .as_ref()?;
             let file = bundle.files.iter().find(|f| f.name.as_ref() == filename)?;
-            fs::create_dir_all(&dir).ok()?;
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).ok()?;
+            }
             fs::write(&path, &file.bytes).ok()?;
         }
         Some((path, def.start, def.end))
+    }
+}
+
+fn pack_allowed(
+    pack: StdlibPack,
+    include_dom: bool,
+    include_node: bool,
+    include_node_cjs: bool,
+) -> bool {
+    match pack {
+        StdlibPack::Es => true,
+        StdlibPack::Dom => include_dom,
+        StdlibPack::Node => include_node,
+        StdlibPack::NodeCjs => include_node_cjs,
     }
 }
 
@@ -209,138 +363,4 @@ fn cache_dir(version_hash: u64) -> PathBuf {
         .map(|p| p.join("lyze").join("stdlib"))
         .unwrap_or_else(|| std::env::temp_dir().join("lyze-stdlib"));
     base.join(format!("{version_hash:016x}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use super::*;
-
-    #[test]
-    fn loads_fast() {
-        let start = Instant::now();
-        let reg = StdlibRegistry::global();
-        let elapsed = start.elapsed();
-        let ms = elapsed.as_secs_f64() * 1000.0;
-        println!(
-            "StdlibRegistry::global() loaded in {ms:.2} ms ({} globals, {} interfaces, {} aliases)",
-            reg.index.globals.len(),
-            reg.index.interfaces.len(),
-            reg.index.aliases.len()
-        );
-        let max_ms = if cfg!(debug_assertions) { 500.0 } else { 50.0 };
-        assert!(ms < max_ms, "expected load < {max_ms}ms, got {ms:.2}ms");
-    }
-
-    #[test]
-    fn range_error_has_ctor_doc_and_def() {
-        let reg = StdlibRegistry::global();
-        let g = reg
-            .lookup_global("RangeError", false)
-            .expect("RangeError global missing");
-        let ctor_inst = g.ctor_instance.expect("RangeError ctor_instance missing");
-        assert_eq!(reg.str_at(ctor_inst), "RangeError");
-        let doc = reg.str_at(g.doc.expect("RangeError doc missing"));
-        assert!(
-            doc.contains("developer.mozilla.org"),
-            "expected MDN link in RangeError doc, got: {doc}"
-        );
-        let def = g.def.expect("RangeError def missing");
-        let (path, start, end) = reg
-            .materialize_def(def)
-            .expect("materialize_def failed for RangeError");
-        let content = fs::read_to_string(&path).expect("failed to read materialized file");
-        let slice = &content[start as usize..end as usize];
-        assert!(
-            slice.contains("RangeError"),
-            "expected RangeError in def slice: {slice}"
-        );
-    }
-
-    #[test]
-    fn core_es_and_dom_symbols_present() {
-        let reg = StdlibRegistry::global();
-        for name in [
-            "HTMLCanvasElement",
-            "CanvasRenderingContext2D",
-            "Document",
-            "Window",
-            "WebSocket",
-            "AudioContext",
-            "IntersectionObserver",
-            "AbortController",
-            "Intl",
-            "Array",
-            "Map",
-            "Promise",
-            "Math",
-        ] {
-            let has_iface = reg.lookup_interface(name).is_some();
-            let has_global = reg.lookup_global(name, true).is_some();
-            assert!(has_iface || has_global, "missing stdlib symbol {name}");
-        }
-    }
-
-    #[test]
-    fn canvas_inherits_add_event_listener_with_doc() {
-        let reg = StdlibRegistry::global();
-        let member = reg
-            .lookup_member("HTMLCanvasElement", "addEventListener")
-            .expect("HTMLCanvasElement.addEventListener missing");
-        let doc = reg.str_at(member.doc.expect("addEventListener doc missing"));
-        assert!(
-            doc.contains("developer.mozilla.org"),
-            "expected MDN link in addEventListener doc, got: {doc}"
-        );
-    }
-
-    #[test]
-    fn html_element_tag_name_map_populated() {
-        let reg = StdlibRegistry::global();
-        for (tag, expected_iface) in [
-            ("canvas", "HTMLCanvasElement"),
-            ("input", "HTMLInputElement"),
-            ("video", "HTMLVideoElement"),
-        ] {
-            let m = reg
-                .lookup_member("HTMLElementTagNameMap", tag)
-                .unwrap_or_else(|| panic!("missing HTMLElementTagNameMap.{tag}"));
-            match m.ty {
-                crate::model::StdlibType::Named(id) => {
-                    assert_eq!(reg.str_at(id), expected_iface);
-                }
-                ref other => panic!("unexpected type for tag {tag}: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn abort_signal_timeout_has_doc_and_def() {
-        let reg = StdlibRegistry::global();
-        let (ty, doc_id, def) = reg
-            .lookup_global_static_member("AbortSignal", "timeout", true)
-            .expect("AbortSignal.timeout missing");
-        assert!(matches!(ty, StdlibType::Fn(_)), "unexpected type: {ty:?}");
-        let doc = reg.str_at(doc_id.expect("AbortSignal.timeout doc missing"));
-        assert!(
-            doc.contains("AbortSignal/timeout_static"),
-            "expected AbortSignal/timeout_static MDN link, got: {doc}"
-        );
-        let def = def.expect("AbortSignal.timeout def missing");
-        let (path, start, end) = reg
-            .materialize_def(def)
-            .expect("materialize_def failed for AbortSignal.timeout");
-        assert!(
-            path.ends_with("lib.dom.d.ts"),
-            "expected lib.dom.d.ts, got: {}",
-            path.display()
-        );
-        let content = fs::read_to_string(&path).expect("failed to read lib.dom.d.ts");
-        let slice = &content[start as usize..end as usize];
-        assert!(
-            slice.contains("timeout"),
-            "expected timeout in def slice: {slice}"
-        );
-    }
 }

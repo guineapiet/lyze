@@ -418,6 +418,18 @@ pub fn module_summary<'db>(
                         }
                     }
                 }
+                ResolutionResult::NodeBuiltin(canonical) => {
+                    let node_ns = lyze_types::node_builtin_exports(&canonical);
+                    for (local, exported, _) in specifiers {
+                        let ty = node_ns
+                            .as_ref()
+                            .and_then(|ns| lookup_export(ns, local).cloned())
+                            .unwrap_or_else(|| {
+                                Arc::new(ExportedTy::Dynamic(DynamicReason::Unresolved))
+                            });
+                        exports.insert(exported.clone(), ty);
+                    }
+                }
                 ResolutionResult::ExternalUrl(_) => {
                     for (_, exported, _) in specifiers {
                         exports.insert(
@@ -445,6 +457,22 @@ pub fn module_summary<'db>(
                                 );
                             } else {
                                 for (name, ty) in target_summary.exports.iter() {
+                                    if name.as_ref() != "default" {
+                                        exports.insert(name.clone(), Arc::clone(ty));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ResolutionResult::NodeBuiltin(canonical) => {
+                        if let Some(node_ns) = lyze_types::node_builtin_exports(&canonical) {
+                            if let Some(ns_name) = exported {
+                                exports.insert(
+                                    ns_name.clone(),
+                                    Arc::new(build_namespace_export(&node_ns)),
+                                );
+                            } else {
+                                for (name, ty) in node_ns.iter() {
                                     if name.as_ref() != "default" {
                                         exports.insert(name.clone(), Arc::clone(ty));
                                     }

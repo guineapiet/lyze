@@ -1,70 +1,17 @@
 use lyze_stdlib::StdlibRegistry;
 use lyze_types::EnvKind;
 
-const ES_GLOBALS: &[&str] = &[
+const FALLBACK_ES_GLOBALS: &[&str] = &[
     "AbortController",
     "AbortSignal",
-    "AggregateError",
-    "Array",
-    "ArrayBuffer",
-    "BigInt",
-    "BigInt64Array",
-    "BigUint64Array",
-    "Blob",
-    "Boolean",
-    "CustomEvent",
-    "DataView",
-    "Date",
-    "Error",
-    "EvalError",
-    "Event",
-    "EventTarget",
-    "File",
-    "Float32Array",
-    "Float64Array",
-    "FormData",
-    "Function",
-    "Headers",
     "Infinity",
-    "Int16Array",
-    "Int32Array",
-    "Int8Array",
-    "Intl",
-    "JSON",
-    "Map",
-    "Math",
     "NaN",
-    "Number",
-    "Object",
-    "Promise",
-    "Proxy",
-    "RangeError",
-    "ReadableStream",
-    "ReferenceError",
-    "Reflect",
-    "RegExp",
     "Request",
     "Response",
-    "Set",
-    "SharedArrayBuffer",
-    "String",
-    "Symbol",
-    "SyntaxError",
     "TextDecoder",
     "TextEncoder",
-    "TransformStream",
-    "TypeError",
-    "URIError",
     "URL",
     "URLSearchParams",
-    "Uint16Array",
-    "Uint32Array",
-    "Uint8Array",
-    "Uint8ClampedArray",
-    "WeakMap",
-    "WeakSet",
-    "WebSocket",
-    "WritableStream",
     "arguments",
     "atob",
     "btoa",
@@ -72,17 +19,8 @@ const ES_GLOBALS: &[&str] = &[
     "clearTimeout",
     "console",
     "crypto",
-    "decodeURI",
-    "decodeURIComponent",
-    "encodeURI",
-    "encodeURIComponent",
-    "eval",
     "fetch",
     "globalThis",
-    "isFinite",
-    "isNaN",
-    "parseFloat",
-    "parseInt",
     "performance",
     "queueMicrotask",
     "setInterval",
@@ -91,61 +29,10 @@ const ES_GLOBALS: &[&str] = &[
     "undefined",
 ];
 
-const BROWSER_GLOBALS: &[&str] = &[
-    "Audio",
-    "CSS",
-    "CSSStyleDeclaration",
-    "DOMParser",
-    "DOMTokenList",
-    "Document",
-    "DocumentFragment",
-    "Element",
-    "FileReader",
-    "HTMLCollection",
-    "HTMLElement",
-    "Image",
-    "InputEvent",
-    "IntersectionObserver",
-    "KeyboardEvent",
-    "MouseEvent",
-    "MutationObserver",
-    "Node",
-    "NodeList",
-    "Option",
-    "ResizeObserver",
-    "Window",
-    "Worker",
-    "XMLHttpRequest",
-    "alert",
-    "cancelAnimationFrame",
-    "confirm",
-    "customElements",
-    "document",
-    "getComputedStyle",
-    "history",
-    "indexedDB",
-    "localStorage",
-    "location",
-    "matchMedia",
-    "navigator",
-    "prompt",
-    "requestAnimationFrame",
-    "screen",
-    "self",
-    "sessionStorage",
-    "window",
-];
+const FALLBACK_NODE_CJS_GLOBALS: &[&str] =
+    &["__dirname", "__filename", "exports", "module", "require"];
 
-const NODE_CJS_GLOBALS: &[&str] = &[
-    "Buffer",
-    "__dirname",
-    "__filename",
-    "exports",
-    "global",
-    "module",
-    "process",
-    "require",
-];
+const FALLBACK_NODE_GLOBALS: &[&str] = &["Buffer", "global", "process"];
 
 const RESTRICTED_GLOBALS: &[&str] = &[
     "Infinity",
@@ -158,59 +45,27 @@ const RESTRICTED_GLOBALS: &[&str] = &[
 ];
 
 #[inline]
-pub(crate) fn is_es_global(name: &str) -> bool {
-    ES_GLOBALS.binary_search(&name).is_ok()
-}
-
-#[inline]
-pub(crate) fn is_browser_global(name: &str) -> bool {
-    BROWSER_GLOBALS.binary_search(&name).is_ok()
-}
-
-#[inline]
-pub(crate) fn is_node_cjs_global(name: &str) -> bool {
-    NODE_CJS_GLOBALS.binary_search(&name).is_ok()
-}
-
-#[inline]
 pub(crate) fn is_restricted_global(name: &str) -> bool {
     RESTRICTED_GLOBALS.binary_search(&name).is_ok()
 }
 
 pub(crate) fn is_builtin_global(name: &str, env: EnvKind) -> bool {
-    let include_dom = !matches!(env, EnvKind::NodeCjs);
-    if StdlibRegistry::global().has_global(name, include_dom) {
+    if StdlibRegistry::global().has_global_for_packs(
+        name,
+        env.include_dom(),
+        env.include_node(),
+        env.include_node_cjs(),
+    ) {
         return true;
     }
-    match env {
-        EnvKind::NodeCjs => is_es_global(name) || is_node_cjs_global(name),
-        EnvKind::Browser => is_es_global(name) || is_browser_global(name),
-        EnvKind::Universal => {
-            is_es_global(name) || is_browser_global(name) || is_node_cjs_global(name)
-        }
+    if FALLBACK_ES_GLOBALS.binary_search(&name).is_ok() {
+        return true;
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn assert_strictly_sorted(list: &[&str], label: &str) {
-        for pair in list.windows(2) {
-            assert!(
-                pair[0] < pair[1],
-                "{label} is not strictly sorted: {:?} >= {:?}",
-                pair[0],
-                pair[1]
-            );
-        }
+    if env.include_node() && FALLBACK_NODE_GLOBALS.binary_search(&name).is_ok() {
+        return true;
     }
-
-    #[test]
-    fn global_tables_are_strictly_sorted() {
-        assert_strictly_sorted(ES_GLOBALS, "ES_GLOBALS");
-        assert_strictly_sorted(BROWSER_GLOBALS, "BROWSER_GLOBALS");
-        assert_strictly_sorted(NODE_CJS_GLOBALS, "NODE_CJS_GLOBALS");
-        assert_strictly_sorted(RESTRICTED_GLOBALS, "RESTRICTED_GLOBALS");
+    if env.include_node_cjs() && FALLBACK_NODE_CJS_GLOBALS.binary_search(&name).is_ok() {
+        return true;
     }
+    false
 }

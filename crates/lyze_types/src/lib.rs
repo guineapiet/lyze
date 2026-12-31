@@ -3,15 +3,13 @@ mod domain;
 mod heap;
 mod infer;
 mod stdlib_bridge;
+mod stdlib_node;
 mod summary;
 mod trace;
 mod ty;
 mod type_expr;
 
-pub use crate::builtins::{
-    EnvKind, builtin_globals, is_node_builtin_specifier, list_properties, lookup_member_on_type,
-    node_builtin_exports,
-};
+pub use crate::builtins::{EnvKind, builtin_globals, list_properties, lookup_member_on_type};
 pub use crate::domain::{
     BigIntDomain, BigIntInterval, Bound, BoundVal, CHAR_ALL, CHAR_ASCII_OTHER, CHAR_DIGIT,
     CHAR_IDENT_EXTRA, CHAR_LOWER, CHAR_NON_ASCII, CHAR_UPPER, CmpMask, Interval, NanState,
@@ -24,6 +22,7 @@ pub use crate::heap::{
 pub use crate::infer::{
     HtmlDomContext, InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
 };
+pub use crate::stdlib_node::{is_node_builtin_specifier, node_builtin_exports};
 pub use crate::summary::{
     BddArena, BddNode, CallEvalResult, CallThrowInfo, CallbackTemporal, CompiledSummary, ErrShape,
     EscapeKind, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, HeapDelta, ParamContract,

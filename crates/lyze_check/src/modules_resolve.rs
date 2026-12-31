@@ -261,6 +261,18 @@ pub(crate) fn resolve_unit_requires<'db>(
                             ));
                         }
                     }
+                    ResolutionResult::NodeBuiltin(canonical) => {
+                        let ty = lyze_types::node_builtin_exports(&canonical)
+                            .and_then(|ns| {
+                                lookup_export(&ns, "default")
+                                    .map(|t| (**t).clone())
+                                    .or_else(|| {
+                                        (!ns.is_empty()).then(|| build_namespace_export(&ns))
+                                    })
+                            })
+                            .unwrap_or(ExportedTy::Dynamic(DynamicReason::Unresolved));
+                        requires.push((spec.clone(), ty));
+                    }
                     ResolutionResult::ExternalUrl(_) => {
                         requires.push((
                             spec.clone(),
@@ -296,21 +308,6 @@ pub(crate) fn resolve_unit_imports<'db>(
     for &stmt_id in &hir.root_stmts {
         match &hir.stmts[stmt_id.0 as usize] {
             Stmt::ImportDecl { source, specifiers } => {
-                if source.starts_with("node:")
-                    && let Some(node_ns) = lyze_types::node_builtin_exports(source)
-                {
-                    for spec in specifiers {
-                        if spec.imported.as_ref() == "*" {
-                            imported_types.push((spec.local, build_namespace_export(&node_ns)));
-                        } else if let Some(ty) = lookup_export(&node_ns, &spec.imported) {
-                            imported_types.push((spec.local, (**ty).clone()));
-                        } else {
-                            imported_types
-                                .push((spec.local, ExportedTy::Dynamic(DynamicReason::Unresolved)));
-                        }
-                    }
-                    continue;
-                }
                 let res = resolve_module_target(db, from_file, source, html_host);
                 match res {
                     ResolutionResult::LocalFile(path) => {
@@ -380,8 +377,8 @@ pub(crate) fn resolve_unit_imports<'db>(
                             }
                         }
                     }
-                    ResolutionResult::ExternalUrl(_) => {
-                        if let Some(node_ns) = lyze_types::node_builtin_exports(source) {
+                    ResolutionResult::NodeBuiltin(canonical) => {
+                        if let Some(node_ns) = lyze_types::node_builtin_exports(&canonical) {
                             for spec in specifiers {
                                 if spec.imported.as_ref() == "*" {
                                     imported_types
@@ -399,9 +396,17 @@ pub(crate) fn resolve_unit_imports<'db>(
                             for spec in specifiers {
                                 imported_types.push((
                                     spec.local,
-                                    ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                                    ExportedTy::Dynamic(DynamicReason::Unresolved),
                                 ));
                             }
+                        }
+                    }
+                    ResolutionResult::ExternalUrl(_) => {
+                        for spec in specifiers {
+                            imported_types.push((
+                                spec.local,
+                                ExportedTy::Dynamic(DynamicReason::ExternalUrl),
+                            ));
                         }
                     }
                     ResolutionResult::Unresolved => {
@@ -457,7 +462,7 @@ pub(crate) fn resolve_unit_imports<'db>(
                             }
                         }
                     }
-                    ResolutionResult::ExternalUrl(_) => {}
+                    ResolutionResult::NodeBuiltin(_) | ResolutionResult::ExternalUrl(_) => {}
                     ResolutionResult::Unresolved => {
                         if let Some(diags) = diagnostics.as_deref_mut() {
                             diags.push(Diagnostic {

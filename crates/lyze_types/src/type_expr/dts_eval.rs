@@ -140,7 +140,11 @@ pub fn infer_typedef_exports_with_nominals(
     let jsdoc_vec = jsdoc_imports.to_vec();
     let jsdoc_ref = (!jsdoc_vec.is_empty()).then_some(&jsdoc_vec);
     let mut unsupported_count = 0u32;
-    let mut cache = TypeEvalCache::new_dts(file_hash);
+    let mut cache = TypeEvalCache {
+        file_hash,
+        is_dts: false,
+        ..TypeEvalCache::default()
+    };
     let mut arena = ExportArena::default();
 
     let exports = hir

@@ -317,7 +317,7 @@ fn run_html_file(
                             env.has_external_classic = true;
                         }
                     }
-                    ResolutionResult::ExternalUrl(_) => {
+                    ResolutionResult::NodeBuiltin(_) | ResolutionResult::ExternalUrl(_) => {
                         env.has_external_classic = true;
                     }
                     ResolutionResult::Unresolved => {
@@ -382,7 +382,7 @@ fn run_html_file(
                             env.has_external_classic = true;
                         }
                     }
-                    ResolutionResult::ExternalUrl(_) => {
+                    ResolutionResult::NodeBuiltin(_) | ResolutionResult::ExternalUrl(_) => {
                         env.has_external_classic = true;
                     }
                     ResolutionResult::Unresolved => {
