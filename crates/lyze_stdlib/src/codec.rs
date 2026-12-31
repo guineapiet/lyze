@@ -236,14 +236,21 @@ impl Writer {
     }
 }
 
+const MAX_RECURSION_DEPTH: u32 = 256;
+
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: u32,
 }
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8], pos: usize) -> Self {
-        Self { bytes, pos }
+        Self {
+            bytes,
+            pos,
+            depth: 0,
+        }
     }
 
     pub(crate) fn read_fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
@@ -368,6 +375,16 @@ impl<'a> Reader<'a> {
     }
 
     fn read_type(&mut self) -> Option<StdlibType> {
+        if self.depth >= MAX_RECURSION_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let result = self.read_type_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn read_type_inner(&mut self) -> Option<StdlibType> {
         let tag = self.read_u8()?;
         let ty = match tag {
             0 => StdlibType::String,

@@ -215,10 +215,7 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if matches!(self.store.get(recv_ty), Ty::Map(_, _)) {
-            let Ty::Map(_, val_ty) = self.store.get(recv_ty).clone() else {
-                unreachable!();
-            };
+        if let Ty::Map(_, val_ty) = self.store.get(recv_ty).clone() {
             let alloc = self.expr_alloc_id(receiver, env);
             match prop {
                 "set" if args.len() >= 2 => {

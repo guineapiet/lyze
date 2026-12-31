@@ -142,6 +142,17 @@ pub(super) struct FlowEnv {
 }
 
 impl FlowEnv {
+    pub(super) fn same_flow_state(&self, other: &FlowEnv) -> bool {
+        self.bindings == other.bindings
+            && self.terminated == other.terminated
+            && self.super_initialized == other.super_initialized
+            && self.path_narrowings == other.path_narrowings
+            && self.regex_last_index_set == other.regex_last_index_set
+            && self.map_has_facts == other.map_has_facts
+            && self.path_upper_bounds == other.path_upper_bounds
+            && (Arc::ptr_eq(&self.heap, &other.heap) || self.heap == other.heap)
+    }
+
     pub(super) fn new(binding_count: usize, init: TypeId) -> Self {
         Self {
             bindings: vec![init; binding_count],

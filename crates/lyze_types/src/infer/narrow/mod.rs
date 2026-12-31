@@ -178,7 +178,7 @@ impl<'a> InferCtx<'a> {
                                 "startsWith" => sd.narrow_starts_with(&lit, truthy),
                                 "endsWith" => sd.narrow_ends_with(&lit, truthy),
                                 "includes" => sd.narrow_includes(&lit, truthy),
-                                _ => unreachable!(),
+                                _ => return,
                             };
                             let next = self.store.refined_string(next_sd);
                             self.set_target_type(&target, next, env);
@@ -372,7 +372,7 @@ impl<'a> InferCtx<'a> {
                     BinaryOp::Lte => CmpMask::lte(),
                     BinaryOp::Gt => CmpMask::gt(),
                     BinaryOp::Gte => CmpMask::gte(),
-                    _ => unreachable!(),
+                    _ => return,
                 };
                 let mask = if truthy {
                     raw_mask

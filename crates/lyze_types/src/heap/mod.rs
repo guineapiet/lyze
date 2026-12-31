@@ -78,7 +78,7 @@ pub struct TupleCorrelation {
     pub rows: Vec<Vec<TypeId>>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeapOverlay {
     pub facts: Vec<Option<HeapFact>>,
     pub revs: Vec<u32>,

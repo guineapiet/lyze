@@ -177,7 +177,7 @@ fn apply_incremental_edit_utf8_and_utf16_emoji_crlf() {
         PositionEncoding::Utf8,
         "X",
     );
-    assert_eq!(edited_rev, "aX");
+    assert_eq!(edited_rev, "abcX");
 }
 
 #[test]

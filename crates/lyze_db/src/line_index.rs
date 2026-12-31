@@ -92,7 +92,8 @@ impl SourceLineIndex {
         let idx = Self::new(text);
         let a = idx.offset(start, encoding, text) as usize;
         let b = idx.offset(end, encoding, text) as usize;
-        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+        let s = a;
+        let e = b.max(a);
 
         let mut out = String::with_capacity(text.len().saturating_sub(e - s) + replacement.len());
         out.push_str(&text[..s]);

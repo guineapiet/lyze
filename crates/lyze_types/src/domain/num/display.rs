@@ -198,13 +198,8 @@ impl NumDomain {
         } else if self.intervals.len() == 2
             && matches!(self.intervals[0].lo.val, BoundVal::NegInf)
             && matches!(self.intervals[1].hi.val, BoundVal::PosInf)
-            && self
-                .is_hole_at(&self.intervals[0], &self.intervals[1])
-                .is_some()
+            && let Some(hole) = self.is_hole_at(&self.intervals[0], &self.intervals[1])
         {
-            let hole = self
-                .is_hole_at(&self.intervals[0], &self.intervals[1])
-                .unwrap();
             clauses.push(format!("!= {}", format_num(hole)));
             if self.is_int {
                 clauses.push("int".to_string());

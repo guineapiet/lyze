@@ -424,12 +424,50 @@ fn expr_uses_this_or_super(hir: &HirUnit, eid: ExprId) -> bool {
 }
 
 impl<'a> InferCtx<'a> {
+    fn stmt_may_return(&self, sid: StmtId) -> bool {
+        match &self.hir.stmts[sid.0 as usize] {
+            Stmt::Return(_) => true,
+            Stmt::Block(ss) => ss.iter().any(|&s| self.stmt_may_return(s)),
+            Stmt::If {
+                consequent,
+                alternate,
+                ..
+            } => {
+                self.stmt_may_return(*consequent)
+                    || alternate.is_some_and(|a| self.stmt_may_return(a))
+            }
+            Stmt::Try {
+                block,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                block.iter().any(|&s| self.stmt_may_return(s))
+                    || catch_body
+                        .as_ref()
+                        .is_some_and(|h| h.iter().any(|&s| self.stmt_may_return(s)))
+                    || finally_body
+                        .as_ref()
+                        .is_some_and(|f| f.iter().any(|&s| self.stmt_may_return(s)))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn enrich_this_field_deltas(
         &self,
         stmts: &[StmtId],
         exit_env: Option<&super::FlowEnv>,
         deltas: &mut Vec<(Box<str>, crate::ty::ExportedTy)>,
     ) {
+        let prefix = if stmts.len() > 1 {
+            &stmts[..stmts.len() - 1]
+        } else {
+            &[]
+        };
+        if prefix.iter().any(|&sid| self.stmt_may_return(sid)) {
+            return;
+        }
         if let Some(env) = exit_env {
             for (path, &ty) in &env.path_narrowings {
                 if path.root != super::flow::AccessRoot::This || path.props.len() != 1 {

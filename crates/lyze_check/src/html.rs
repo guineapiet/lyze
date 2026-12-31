@@ -50,6 +50,7 @@ fn process_embedded_script(
             Some(&unit_sm),
             base_offset,
             host_ctx,
+            options.analysis_mode(),
             diagnostics.as_deref_mut(),
             &mut imported_nominals,
             &mut imported_regexes,

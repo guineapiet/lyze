@@ -97,6 +97,16 @@ fn parse_bigint_literal(raw: &str) -> Option<i128> {
 
 impl<'src> Lowerer<'src> {
     pub(super) fn visit_expr(&mut self, expr: &Expression<'_>) -> ExprId {
+        if self.recursion_depth >= super::MAX_RECURSION_DEPTH {
+            return self.alloc_expr(Expr::Other, TextSpan::from(expr.span()));
+        }
+        self.recursion_depth += 1;
+        let id = self.visit_expr_inner(expr);
+        self.recursion_depth -= 1;
+        id
+    }
+
+    fn visit_expr_inner(&mut self, expr: &Expression<'_>) -> ExprId {
         let span = TextSpan::from(expr.span());
         let lowered = match expr {
             Expression::NullLiteral(_) => Expr::Null,

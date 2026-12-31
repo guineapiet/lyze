@@ -15,6 +15,20 @@ impl<'src> Lowerer<'src> {
         target_scope: ScopeId,
         kind: BindingKind,
     ) {
+        if self.recursion_depth >= super::MAX_RECURSION_DEPTH {
+            return;
+        }
+        self.recursion_depth += 1;
+        self.predeclare_pattern_inner(pattern, target_scope, kind);
+        self.recursion_depth -= 1;
+    }
+
+    fn predeclare_pattern_inner(
+        &mut self,
+        pattern: &BindingPattern<'_>,
+        target_scope: ScopeId,
+        kind: BindingKind,
+    ) {
         match pattern {
             BindingPattern::BindingIdentifier(ident) => {
                 let init_end = if kind.has_tdz() { u32::MAX } else { 0 };
@@ -85,6 +99,20 @@ impl<'src> Lowerer<'src> {
     }
 
     pub(super) fn lower_pattern_with_defaults(
+        &mut self,
+        pattern: &BindingPattern<'_>,
+        mark_written: bool,
+    ) -> Pattern {
+        if self.recursion_depth >= super::MAX_RECURSION_DEPTH {
+            return Pattern::Other;
+        }
+        self.recursion_depth += 1;
+        let out = self.lower_pattern_with_defaults_inner(pattern, mark_written);
+        self.recursion_depth -= 1;
+        out
+    }
+
+    fn lower_pattern_with_defaults_inner(
         &mut self,
         pattern: &BindingPattern<'_>,
         mark_written: bool,

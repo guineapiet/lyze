@@ -50,7 +50,19 @@ pub(crate) fn load_initial_workspace(db: &mut RootDatabase, params: &InitializeP
             continue;
         }
         for entry in WalkBuilder::new(root)
-            .filter_entry(|e| e.depth() == 0 || e.file_name() != "node_modules")
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                let name = e.file_name();
+                name != "node_modules"
+                    && name != ".git"
+                    && name != "dist"
+                    && name != "build"
+                    && name != "out"
+                    && name != ".next"
+                    && name != "coverage"
+            })
             .build()
         {
             let Ok(entry) = entry else {
@@ -150,9 +162,7 @@ pub(crate) fn handle_notification(
             else {
                 return;
             };
-            if updated.kind(&state.db) == FileKind::Html {
-                hydrate_reachable_dependencies(&mut state.db, &[updated]);
-            }
+            hydrate_reachable_dependencies(&mut state.db, &[updated]);
             if !state.pull_diagnostics {
                 publish_diagnostics(connection, state, updated, &uri);
             }

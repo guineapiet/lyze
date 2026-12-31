@@ -41,6 +41,7 @@ pub enum ResolutionResult {
 pub struct OverlayFs {
     files: Arc<FxHashMap<PathBuf, Arc<str>>>,
     known_files: Arc<FxHashSet<PathBuf>>,
+    removed_files: Arc<FxHashSet<PathBuf>>,
     dirs: Arc<FxHashSet<PathBuf>>,
 }
 
@@ -48,6 +49,7 @@ impl OverlayFs {
     pub fn from_db(db: &dyn Db) -> Self {
         let mut files = FxHashMap::default();
         let mut known_files = FxHashSet::default();
+        let mut removed_files = FxHashSet::default();
         let mut dirs = FxHashSet::default();
         let mut record_dirs = |norm: &Path| {
             let mut ancestor = norm.parent();
@@ -58,10 +60,14 @@ impl OverlayFs {
                 ancestor = dir.parent();
             }
         };
+        for path in db.removed_files() {
+            removed_files.insert(normalize_path(&path));
+        }
         for file in db.all_files() {
             let norm = normalize_path(file.path(db));
             record_dirs(&norm);
-            known_files.insert(norm);
+            known_files.insert(norm.clone());
+            files.insert(norm, file.text(db).clone());
         }
         for (path, text) in db.virtual_files() {
             let norm = normalize_path(&path);
@@ -72,6 +78,7 @@ impl OverlayFs {
         Self {
             files: Arc::new(files),
             known_files: Arc::new(known_files),
+            removed_files: Arc::new(removed_files),
             dirs: Arc::new(dirs),
         }
     }
@@ -87,6 +94,9 @@ impl FileSystem for OverlayFs {
         if let Some(text) = self.files.get(&norm) {
             return Ok(text.as_bytes().to_vec());
         }
+        if self.removed_files.contains(&norm) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
         fs::read(path)
     }
 
@@ -95,6 +105,9 @@ impl FileSystem for OverlayFs {
         if let Some(text) = self.files.get(&norm) {
             return Ok(text.to_string());
         }
+        if self.removed_files.contains(&norm) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
         fs::read_to_string(path)
     }
 
@@ -102,6 +115,9 @@ impl FileSystem for OverlayFs {
         let norm = normalize_path(path);
         if self.known_files.contains(&norm) {
             return Ok(FileMetadata::new(true, false, false));
+        }
+        if self.removed_files.contains(&norm) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
         }
         if self.dirs.contains(&norm) {
             return Ok(FileMetadata::new(false, true, false));
@@ -113,6 +129,9 @@ impl FileSystem for OverlayFs {
         let norm = normalize_path(path);
         if self.known_files.contains(&norm) {
             return Ok(FileMetadata::new(true, false, false));
+        }
+        if self.removed_files.contains(&norm) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
         }
         if self.dirs.contains(&norm) {
             return Ok(FileMetadata::new(false, true, false));

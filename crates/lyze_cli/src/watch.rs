@@ -46,8 +46,7 @@ fn apply_watch_updates(db: &mut RootDatabase, changed_paths: &[PathBuf]) -> bool
                 updated = true;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                if db.file_for_path(&path).is_some() {
-                    db.set_file(path, kind, Arc::<str>::from(""), Durability::LOW);
+                if db.remove_file(&path) {
                     updated = true;
                 }
             }

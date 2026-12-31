@@ -386,7 +386,7 @@ impl<'a> InferCtx<'a> {
                     .unwrap_or_else(|| self.placeholder_ty()),
                 _ => self.placeholder_ty(),
             },
-            ClassMethodKind::Set => unreachable!(),
+            ClassMethodKind::Set => return,
             ClassMethodKind::Method => m_fn_ty,
         };
         let has_setter_in_chain = instance_setter_names.contains(&method.name)

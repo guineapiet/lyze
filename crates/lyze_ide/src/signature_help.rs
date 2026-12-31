@@ -91,9 +91,9 @@ fn find_hir_call_at(
     let include_dom = stdlib_ide::include_dom_for_env(env);
     let documentation = match unit.hir.exprs.get(callee_idx) {
         Some(Expr::Ident { ref_id }) => match unit.hir.references.get(ref_id.0 as usize) {
-            Some(r) if r.resolved.is_some() => format_jsdoc_doc(
-                lookup_binding_jsdoc(db, file, &unit.hir, r.resolved.unwrap()).as_ref(),
-            ),
+            Some(r) if r.resolved.is_some() => r.resolved.and_then(|binding| {
+                format_jsdoc_doc(lookup_binding_jsdoc(db, file, &unit.hir, binding).as_ref())
+            }),
             Some(r) => stdlib_ide::global_doc(&r.name, include_dom).map(str::to_string),
             None => None,
         },

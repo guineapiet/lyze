@@ -239,6 +239,29 @@ impl<'a> SummaryCompiler<'a> {
             returns.clear();
         }
 
+        let common_this_field_deltas: super::super::ir::HeapDelta =
+            if let Some((_, _, first_deltas)) = returns.first() {
+                let mut out = Vec::new();
+                for (k, first_ty) in first_deltas {
+                    let mut merged = first_ty.clone();
+                    let mut in_all = true;
+                    for (_, _, other_deltas) in &returns[1..] {
+                        if let Some((_, other_ty)) = other_deltas.iter().find(|(ok, _)| ok == k) {
+                            merged = union_exported_ty(merged, other_ty.clone());
+                        } else {
+                            in_all = false;
+                            break;
+                        }
+                    }
+                    if in_all {
+                        out.push((k.clone(), merged));
+                    }
+                }
+                out
+            } else {
+                Vec::new()
+            };
+
         CompiledSummary {
             summary: super::super::ir::ExportedFnSummary {
                 nodes: new_nodes,
@@ -251,7 +274,7 @@ impl<'a> SummaryCompiler<'a> {
                 params: self.contracts,
                 inferred_params,
                 param_field_deltas: self.param_field_deltas,
-                this_field_deltas: self.this_field_deltas,
+                this_field_deltas: common_this_field_deltas,
                 is_async: self.is_async,
                 has_opaque_return,
             },

@@ -503,10 +503,10 @@ impl TypeStore {
             }
             (src_ty, Ty::Object(do_))
                 if do_.nominal.is_none()
-                    && self.extract_iterable_target_elem(do_).is_some()
-                    && !matches!(src_ty, Ty::Callable(_)) =>
+                    && !matches!(src_ty, Ty::Callable(_))
+                    && let Some((dest_elem, dest_is_async)) =
+                        self.extract_iterable_target_elem(do_) =>
             {
-                let (dest_elem, dest_is_async) = self.extract_iterable_target_elem(do_).unwrap();
                 if self.is_iterable_assignable(src_ty, dest_elem, dest_is_async, visited, depth + 1)
                 {
                     return true;

@@ -35,12 +35,21 @@ pub struct HostContext<'db> {
     pub kind: HostContextKind,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AnalysisMode {
+    #[default]
+    Default,
+    Strict,
+    Certified,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModuleSummary {
     pub exports: ExportedNamespace,
     pub type_exports: ExportedNamespace,
     pub nominals: Vec<Arc<ExportedNominalDef>>,
     pub regex_exports: Vec<(Box<str>, Box<str>, Box<str>)>,
+    pub is_provisional_cycle: bool,
 }
 
 impl Default for ModuleSummary {
@@ -50,6 +59,7 @@ impl Default for ModuleSummary {
             type_exports: Arc::from(Vec::new()),
             nominals: Vec::new(),
             regex_exports: Vec::new(),
+            is_provisional_cycle: false,
         }
     }
 }
@@ -78,14 +88,99 @@ fn html_host_of<'db>(db: &'db dyn Db, host_ctx: HostContext<'db>) -> Option<Sour
     }
 }
 
+fn join_exported_ty(a: &ExportedTy, b: &ExportedTy, depth: u32) -> ExportedTy {
+    if a == b {
+        return a.clone();
+    }
+    if matches!(a, ExportedTy::Never) {
+        return b.clone();
+    }
+    if matches!(b, ExportedTy::Never) {
+        return a.clone();
+    }
+    if depth >= 6 {
+        return ExportedTy::Unknown;
+    }
+    if let (ExportedTy::Callable(ca), ExportedTy::Callable(cb)) = (a, b)
+        && ca.call_sigs.len() == cb.call_sigs.len()
+        && ca.call_sigs.len() == 1
+        && ca.call_sigs[0].params.len() == cb.call_sigs[0].params.len()
+        && ca.call_sigs[0].params == cb.call_sigs[0].params
+        && ca.ctor_sigs.is_empty()
+        && cb.ctor_sigs.is_empty()
+    {
+        let mut merged = ca.clone();
+        let ret = join_exported_ty(&ca.call_sigs[0].ret, &cb.call_sigs[0].ret, depth + 1);
+        *merged.call_sigs[0].ret = ret;
+        return ExportedTy::Callable(merged);
+    }
+    let mut members = Vec::new();
+    let mut push_unique = |ty: &ExportedTy| {
+        if matches!(ty, ExportedTy::Never) {
+            return;
+        }
+        if !members.contains(ty) {
+            members.push(ty.clone());
+        }
+    };
+    match a {
+        ExportedTy::Union(items) => {
+            for item in items {
+                push_unique(item);
+            }
+        }
+        other => push_unique(other),
+    }
+    match b {
+        ExportedTy::Union(items) => {
+            for item in items {
+                push_unique(item);
+            }
+        }
+        other => push_unique(other),
+    }
+    if members.is_empty() {
+        ExportedTy::Never
+    } else if members.len() == 1 {
+        members.pop().unwrap_or(ExportedTy::Never)
+    } else if members.len() > 16 {
+        ExportedTy::Unknown
+    } else {
+        ExportedTy::Union(members)
+    }
+}
+
+fn join_namespaces(a: &ExportedNamespace, b: &ExportedNamespace) -> ExportedNamespace {
+    let mut map: BTreeMap<Box<str>, Arc<ExportedTy>> = BTreeMap::new();
+    for (k, v) in a.iter() {
+        map.insert(k.clone(), Arc::clone(v));
+    }
+    for (k, v) in b.iter() {
+        map.entry(k.clone())
+            .and_modify(|prev| {
+                if prev.as_ref() != v.as_ref() {
+                    *prev = Arc::new(join_exported_ty(prev, v, 0));
+                }
+            })
+            .or_insert_with(|| Arc::clone(v));
+    }
+    map.into_iter().collect::<Vec<_>>().into()
+}
+
 fn module_summary_cycle_initial<'db>(
     _db: &'db dyn Db,
     _id: salsa::Id,
     last_provisional_value: Option<&Arc<ModuleSummary>>,
     _file: SourceFile,
     _host_ctx: HostContext<'db>,
+    _mode: AnalysisMode,
 ) -> Arc<ModuleSummary> {
-    last_provisional_value.cloned().unwrap_or_default()
+    last_provisional_value.cloned().unwrap_or_else(|| {
+        Arc::new(ModuleSummary {
+            is_provisional_cycle: true,
+            ..ModuleSummary::default()
+        })
+    })
 }
 
 fn module_summary_cycle_fn<'db>(
@@ -95,11 +190,35 @@ fn module_summary_cycle_fn<'db>(
     value: Arc<ModuleSummary>,
     _file: SourceFile,
     _host_ctx: HostContext<'db>,
+    _mode: AnalysisMode,
 ) -> Arc<ModuleSummary> {
-    if cycle.iteration() >= 4 {
+    if cycle.iteration() >= 6 {
         return last_provisional_value.clone();
     }
-    value
+    if last_provisional_value.is_provisional_cycle {
+        return value;
+    }
+    let exports = join_namespaces(&last_provisional_value.exports, &value.exports);
+    let type_exports = join_namespaces(&last_provisional_value.type_exports, &value.type_exports);
+    let mut nominals = last_provisional_value.nominals.clone();
+    merge_nominals(&mut nominals, &value.nominals);
+    let mut regex_map: BTreeMap<Box<str>, (Box<str>, Box<str>)> = last_provisional_value
+        .regex_exports
+        .iter()
+        .map(|(n, p, f)| (n.clone(), (p.clone(), f.clone())))
+        .collect();
+    for (n, p, f) in &value.regex_exports {
+        regex_map
+            .entry(n.clone())
+            .or_insert_with(|| (p.clone(), f.clone()));
+    }
+    Arc::new(ModuleSummary {
+        exports,
+        type_exports,
+        nominals,
+        regex_exports: regex_map.into_iter().map(|(n, (p, f))| (n, p, f)).collect(),
+        is_provisional_cycle: false,
+    })
 }
 
 fn find_sibling_dts(db: &dyn Db, path: &std::path::Path) -> Option<SourceFile> {
@@ -200,20 +319,29 @@ fn merge_nominals(dst: &mut Vec<Arc<ExportedNominalDef>>, src: &[Arc<ExportedNom
     }
 }
 
-#[salsa::tracked(
-    cycle_fn = module_summary_cycle_fn,
-    cycle_initial = module_summary_cycle_initial
-)]
 pub fn module_summary<'db>(
     db: &'db dyn Db,
     file: SourceFile,
     host_ctx: HostContext<'db>,
 ) -> Arc<ModuleSummary> {
+    module_summary_with_mode(db, file, host_ctx, AnalysisMode::Default).clone()
+}
+
+#[salsa::tracked(
+    cycle_fn = module_summary_cycle_fn,
+    cycle_initial = module_summary_cycle_initial
+)]
+pub fn module_summary_with_mode<'db>(
+    db: &'db dyn Db,
+    file: SourceFile,
+    host_ctx: HostContext<'db>,
+    mode: AnalysisMode,
+) -> Arc<ModuleSummary> {
     if matches!(host_ctx.kind(db), HostContextKind::HtmlHost(_))
         && !file_depends_on_html_host(db, file)
     {
         let standalone = HostContext::new(db, HostContextKind::Standalone);
-        return module_summary(db, file, standalone).clone();
+        return module_summary_with_mode(db, file, standalone, mode).clone();
     }
     let unit = JsUnit::Standalone(file);
     let hir = unit_hir(db, unit);
@@ -230,7 +358,7 @@ pub fn module_summary<'db>(
                 && let Some(target) = target_file_preferring_dts(db, &path)
                 && target != file
             {
-                let target_summary = module_summary(db, target, host_ctx);
+                let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
                 merge_nominals(&mut imported_nominals, &target_summary.nominals);
                 for spec in specifiers {
                     let local_name = hir.bindings[spec.local.0 as usize].name.clone();
@@ -275,7 +403,7 @@ pub fn module_summary<'db>(
                         && let Some(target) = target_file_preferring_dts(db, &path)
                         && target != file
                     {
-                        let target_summary = module_summary(db, target, host_ctx);
+                        let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
                         merge_nominals(&mut nominals, &target_summary.nominals);
                         for (local, exported, _) in specifiers {
                             if let Some(ty) = lookup_export(&target_summary.exports, local) {
@@ -292,7 +420,7 @@ pub fn module_summary<'db>(
                         && let Some(target) = target_file_preferring_dts(db, &path)
                         && target != file
                     {
-                        let target_summary = module_summary(db, target, host_ctx);
+                        let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
                         merge_nominals(&mut nominals, &target_summary.nominals);
                         if let Some(alias) = exported {
                             export_map
@@ -322,6 +450,7 @@ pub fn module_summary<'db>(
             type_exports: Arc::from(Vec::new()),
             nominals,
             regex_exports: Vec::new(),
+            is_provisional_cycle: false,
         });
     }
     let html_host = html_host_of(db, host_ctx);
@@ -335,26 +464,32 @@ pub fn module_summary<'db>(
         None,
         0,
         host_ctx,
+        mode,
         None,
         &mut imported_nominals,
         &mut imported_regexes,
     );
-    let cjs_requires = resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
+    let cjs_requires =
+        resolve_unit_requires(db, file, &hir, host_ctx, mode, &mut imported_nominals);
     let jsdoc_imports =
-        resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
+        resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, mode, &mut imported_nominals);
 
     let env = match html_host {
         Some(_) => EnvKind::Browser,
         None => standalone_env_kind(db, file, file.kind(db)),
     };
 
-    let interface_only = file.text(db).len() > 256 * 1024;
+    let (strict, strict_null, strict_throws, interface_only) = match mode {
+        AnalysisMode::Default => (false, false, false, file.text(db).len() > 256 * 1024),
+        AnalysisMode::Strict => (true, true, false, file.text(db).len() > 256 * 1024),
+        AnalysisMode::Certified => (true, true, true, false),
+    };
     let inference = infer_unit(
         &hir,
         &InferOptions {
-            strict: false,
-            strict_null: false,
-            strict_throws: false,
+            strict,
+            strict_null,
+            strict_throws,
             env,
             file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
@@ -395,13 +530,19 @@ pub fn module_summary<'db>(
             } => match resolve_module_target(db, file, source, html_host) {
                 ResolutionResult::LocalFile(path) => {
                     if let Some(target) = target_file_preferring_dts(db, &path) {
-                        let target_summary = module_summary(db, target, host_ctx);
+                        let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
                         merge_nominals(&mut nominals, &target_summary.nominals);
                         for (local, exported, _) in specifiers {
                             let ty = lookup_export(&target_summary.exports, local)
                                 .cloned()
                                 .unwrap_or_else(|| {
-                                    Arc::new(ExportedTy::Dynamic(DynamicReason::UnannotatedParam))
+                                    if target_summary.is_provisional_cycle {
+                                        Arc::new(ExportedTy::Never)
+                                    } else {
+                                        Arc::new(ExportedTy::Dynamic(
+                                            DynamicReason::UnannotatedParam,
+                                        ))
+                                    }
                                 });
                             exports.insert(exported.clone(), ty);
                             if let Some((_, p, f)) = target_summary
@@ -451,7 +592,8 @@ pub fn module_summary<'db>(
                 match resolve_module_target(db, file, source, html_host) {
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
-                            let target_summary = module_summary(db, target, host_ctx);
+                            let target_summary =
+                                module_summary_with_mode(db, target, host_ctx, mode);
                             merge_nominals(&mut nominals, &target_summary.nominals);
                             if let Some(ns_name) = exported {
                                 exports.insert(
@@ -522,6 +664,7 @@ pub fn module_summary<'db>(
             .into_iter()
             .map(|(n, (p, f))| (n, p, f))
             .collect(),
+        is_provisional_cycle: false,
     })
 }
 

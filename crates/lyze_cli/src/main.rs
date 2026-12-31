@@ -126,6 +126,7 @@ fn check_and_render(
     args: &CheckArgs,
 ) -> std::io::Result<(usize, usize)> {
     let options = CheckOptions {
+        certified: false,
         strict: args.strict,
         strict_null: args.strict_null,
         strict_throws: args.strict_throws,

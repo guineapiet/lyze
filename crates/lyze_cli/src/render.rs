@@ -312,11 +312,19 @@ pub(crate) fn render_json(
             diagnostics: items,
             epistemic_stats: epistemic_stats.clone(),
         };
-        serde_json::to_writer_pretty(&mut handle, &payload).map_err(std::io::Error::other)?;
+        serde_json::to_writer_pretty(&mut handle, &payload).map_err(json_write_err)?;
     } else {
-        serde_json::to_writer_pretty(&mut handle, &items).map_err(std::io::Error::other)?;
+        serde_json::to_writer_pretty(&mut handle, &items).map_err(json_write_err)?;
     }
     writeln!(handle)
+}
+
+pub(crate) fn json_write_err(err: serde_json::Error) -> std::io::Error {
+    if err.io_error_kind() == Some(std::io::ErrorKind::BrokenPipe) {
+        std::io::Error::from(std::io::ErrorKind::BrokenPipe)
+    } else {
+        std::io::Error::other(err)
+    }
 }
 
 pub(crate) fn render_json_types(
@@ -410,6 +418,6 @@ pub(crate) fn render_json_types(
 
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    serde_json::to_writer_pretty(&mut handle, &dump).map_err(std::io::Error::other)?;
+    serde_json::to_writer_pretty(&mut handle, &dump).map_err(json_write_err)?;
     writeln!(handle)
 }

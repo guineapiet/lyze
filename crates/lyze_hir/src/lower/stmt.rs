@@ -38,6 +38,16 @@ impl<'src> Lowerer<'src> {
     }
 
     pub(super) fn visit_stmt(&mut self, stmt: &Statement<'_>) -> StmtId {
+        if self.recursion_depth >= super::MAX_RECURSION_DEPTH {
+            return self.alloc_stmt(Stmt::Empty, TextSpan::from(stmt.span()));
+        }
+        self.recursion_depth += 1;
+        let id = self.visit_stmt_inner(stmt);
+        self.recursion_depth -= 1;
+        id
+    }
+
+    fn visit_stmt_inner(&mut self, stmt: &Statement<'_>) -> StmtId {
         let span = TextSpan::from(stmt.span());
         let lowered = match stmt {
             Statement::BlockStatement(block) => {

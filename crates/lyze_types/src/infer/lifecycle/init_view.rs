@@ -206,15 +206,22 @@ fn analyze_stmts(
     }
 }
 
-fn is_early_return_guard(hir: &HirUnit, consequent: StmtId, alternate: Option<StmtId>) -> bool {
+fn is_reject_then_return_guard(
+    hir: &HirUnit,
+    consequent: StmtId,
+    alternate: Option<StmtId>,
+) -> bool {
     if alternate.is_some() {
         return false;
     }
     match &hir.stmts[consequent.0 as usize] {
-        Stmt::Return(_) => true,
-        Stmt::Block(ss) => ss
-            .last()
-            .is_some_and(|&last| matches!(hir.stmts[last.0 as usize], Stmt::Return(_))),
+        Stmt::Block(ss) if ss.len() >= 2 => {
+            let last_is_ret = matches!(hir.stmts[ss[ss.len() - 1].0 as usize], Stmt::Return(_));
+            let has_reject = ss[..ss.len() - 1].iter().any(|&sid| {
+                matches!(&hir.stmts[sid.0 as usize], Stmt::Expr(eid) if is_reject_call(hir, *eid))
+            });
+            last_is_ret && has_reject
+        }
         _ => false,
     }
 }
@@ -272,7 +279,7 @@ fn analyze_stmt(
             alternate,
             ..
         } => {
-            if is_early_return_guard(hir, *consequent, *alternate) {
+            if is_reject_then_return_guard(hir, *consequent, *alternate) {
                 return;
             }
             let mut then_s = InitWriteState {

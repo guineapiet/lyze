@@ -121,6 +121,8 @@ pub(super) fn property_key_static_name(key: &PropertyKey<'_>) -> Option<Box<str>
     }
 }
 
+pub(super) const MAX_RECURSION_DEPTH: u32 = 256;
+
 pub(super) struct Lowerer<'src> {
     pub(super) hir: HirUnit,
     pub(super) source_map: HirSourceMap,
@@ -129,6 +131,7 @@ pub(super) struct Lowerer<'src> {
     pub(super) scope_bindings: Vec<HashMap<Box<str>, BindingId>>,
     pub(super) predeclared: HashMap<(u32, u32), BindingId>,
     pub(super) order: u32,
+    pub(super) recursion_depth: u32,
     pub(super) source: &'src str,
     pub(super) comments: &'src [Comment],
 }
@@ -161,6 +164,7 @@ impl<'src> Lowerer<'src> {
             scope_bindings: vec![HashMap::new()],
             predeclared: HashMap::new(),
             order: 0,
+            recursion_depth: 0,
             source,
             comments,
         }

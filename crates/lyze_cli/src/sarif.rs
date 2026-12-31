@@ -247,6 +247,6 @@ pub(crate) fn render_sarif(
 
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    serde_json::to_writer_pretty(&mut handle, &log).map_err(std::io::Error::other)?;
+    serde_json::to_writer_pretty(&mut handle, &log).map_err(crate::render::json_write_err)?;
     writeln!(handle)
 }

@@ -567,7 +567,7 @@ impl<'a> SummaryCompiler<'a> {
                             "startsWith" => StrDomain::top().narrow_starts_with(lit, true),
                             "endsWith" => StrDomain::top().narrow_ends_with(lit, true),
                             "includes" => StrDomain::top().narrow_includes(lit, true),
-                            _ => unreachable!(),
+                            _ => StrDomain::top(),
                         };
                         return self.bdd.atom(GuardAtom::InStrDomain {
                             sym: recv,

@@ -17,7 +17,13 @@ impl<'a> InferCtx<'a> {
         if self.suppress_diagnostics {
             return;
         }
+        let captured: Vec<BindingId> = super::deps::collect_fn_deps(self.hir, func)
+            .reads
+            .into_iter()
+            .filter(|b| self.is_uninit_placeholder(*b))
+            .collect();
         if let Some(frame) = self.lifecycle_frames.last_mut() {
+            frame.pre_init_captured.extend(captured);
             frame.deferred.push(DeferredClosure {
                 expr_id,
                 func: func.clone(),
@@ -92,7 +98,13 @@ impl<'a> InferCtx<'a> {
         if self.suppress_diagnostics {
             return;
         }
+        let captured: Vec<BindingId> = super::deps::collect_fn_deps(self.hir, func)
+            .reads
+            .into_iter()
+            .filter(|b| self.is_uninit_placeholder(*b))
+            .collect();
         if let Some(frame) = self.lifecycle_frames.last_mut() {
+            frame.pre_init_captured.extend(captured);
             frame.deferred.push(DeferredClosure {
                 expr_id: ExprId(0),
                 func: func.clone(),

@@ -31,8 +31,8 @@ use crate::html::{
 };
 use crate::invariants::verify_file_invariants;
 pub use crate::modules::{
-    ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary, classic_script_summary,
-    host_context_for_file, module_summary,
+    AnalysisMode, ClassicScriptSummary, HostContext, HostContextKind, ModuleSummary,
+    classic_script_summary, host_context_for_file, module_summary, module_summary_with_mode,
 };
 use crate::modules::{resolve_unit_imports, resolve_unit_jsdoc_imports, resolve_unit_requires};
 pub(crate) use crate::rules::{check_unit_hir, push_type_diagnostics};
@@ -44,6 +44,19 @@ pub struct CheckOptions {
     pub strict_null: bool,
     pub strict_throws: bool,
     pub verify_invariants: bool,
+    pub certified: bool,
+}
+
+impl CheckOptions {
+    pub fn analysis_mode(&self) -> AnalysisMode {
+        if self.certified {
+            AnalysisMode::Certified
+        } else if self.strict {
+            AnalysisMode::Strict
+        } else {
+            AnalysisMode::Default
+        }
+    }
 }
 
 pub struct InferredUnit {
@@ -172,6 +185,7 @@ fn check_file_impl(
                 let host_ctx = host_context_for_file(db, file);
                 let mut imported_nominals = Vec::new();
                 let mut imported_regexes = Vec::new();
+                let mode = options.analysis_mode();
                 let imported_types = resolve_unit_imports(
                     db,
                     file,
@@ -179,14 +193,21 @@ fn check_file_impl(
                     Some(&source_map),
                     0,
                     host_ctx,
+                    mode,
                     Some(&mut diagnostics),
                     &mut imported_nominals,
                     &mut imported_regexes,
                 );
                 let cjs_requires =
-                    resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
-                let jsdoc_imports =
-                    resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
+                    resolve_unit_requires(db, file, &hir, host_ctx, mode, &mut imported_nominals);
+                let jsdoc_imports = resolve_unit_jsdoc_imports(
+                    db,
+                    file,
+                    &hir,
+                    host_ctx,
+                    mode,
+                    &mut imported_nominals,
+                );
                 let infer_opts = InferOptions {
                     strict: options.strict,
                     strict_null: options.strict_null,
@@ -292,6 +313,7 @@ fn infer_file_units_impl(
             let host_ctx = host_context_for_file(db, file);
             let mut imported_nominals = Vec::new();
             let mut imported_regexes = Vec::new();
+            let mode = options.analysis_mode();
             let imported_types = resolve_unit_imports(
                 db,
                 file,
@@ -299,14 +321,15 @@ fn infer_file_units_impl(
                 Some(&source_map),
                 0,
                 host_ctx,
+                mode,
                 None,
                 &mut imported_nominals,
                 &mut imported_regexes,
             );
             let cjs_requires =
-                resolve_unit_requires(db, file, &hir, host_ctx, &mut imported_nominals);
+                resolve_unit_requires(db, file, &hir, host_ctx, mode, &mut imported_nominals);
             let jsdoc_imports =
-                resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
+                resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, mode, &mut imported_nominals);
             let inference = infer_unit(
                 &hir,
                 &InferOptions {

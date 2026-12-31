@@ -540,7 +540,7 @@ impl<'a> InferCtx<'a> {
                     BinaryOp::BitXor => "^",
                     BinaryOp::Shl => "<<",
                     BinaryOp::Shr => ">>",
-                    _ => unreachable!(),
+                    _ => return TypeStore::ERROR,
                 };
                 if self.check_symbol_numeric_operand(expr_id, op_str, l_ty, Some(r_ty)) {
                     return TypeStore::NEVER;
@@ -561,7 +561,7 @@ impl<'a> InferCtx<'a> {
                             BinaryOp::BitXor => lb.bit_xor(&rb),
                             BinaryOp::Shl => lb.shl(&rb),
                             BinaryOp::Shr => lb.shr(&rb),
-                            _ => unreachable!(),
+                            _ => return TypeStore::BIGINT,
                         };
                         self.store.refined_bigint(out)
                     } else {

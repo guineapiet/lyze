@@ -260,9 +260,11 @@ impl TypeStore {
         }))
     }
 
-    pub fn overloaded(&mut self, sigs: Vec<FnSig>) -> TypeId {
-        if sigs.len() == 1 {
-            return self.function(sigs.into_iter().next().unwrap());
+    pub fn overloaded(&mut self, mut sigs: Vec<FnSig>) -> TypeId {
+        if sigs.len() == 1
+            && let Some(single) = sigs.pop()
+        {
+            return self.function(single);
         }
         let open = sigs.iter().any(|s| matches!(s.arity, ArityMode::PlainJs));
         let ctor_sigs: Vec<FnSig> = sigs

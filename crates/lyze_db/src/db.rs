@@ -3,10 +3,17 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use salsa::{Durability, Setter};
 
 use crate::file::{FileKind, SourceFile};
+
+#[salsa::input]
+pub struct WorkspaceManifest {
+    #[returns(ref)]
+    pub files: Arc<Vec<SourceFile>>,
+    pub file_set_version: u64,
+}
 
 pub fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -58,6 +65,10 @@ pub trait Db: salsa::Database {
         Vec::new()
     }
 
+    fn removed_files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     fn file_set_version(&self) -> Option<u64> {
         None
     }
@@ -80,9 +91,11 @@ type ResolverCacheSlot = Option<(u64, Arc<dyn Any + Send + Sync>)>;
 pub struct RootDatabase {
     storage: salsa::Storage<Self>,
     files: Arc<RwLock<FxHashMap<PathBuf, SourceFile>>>,
+    removed_files: Arc<RwLock<FxHashSet<PathBuf>>>,
     virtual_files: Arc<RwLock<FxHashMap<PathBuf, Arc<str>>>>,
     workspace_root: Arc<RwLock<Option<PathBuf>>>,
     file_set_version: Arc<AtomicU64>,
+    manifest: Arc<RwLock<Option<WorkspaceManifest>>>,
     resolver_cache: Arc<RwLock<ResolverCacheSlot>>,
 }
 
@@ -135,6 +148,9 @@ impl Db for RootDatabase {
     }
 
     fn all_files(&self) -> Vec<SourceFile> {
+        if let Some(manifest) = *self.manifest.read().unwrap_or_else(|e| e.into_inner()) {
+            return manifest.files(self).to_vec();
+        }
         self.files
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -143,7 +159,19 @@ impl Db for RootDatabase {
             .collect()
     }
 
+    fn removed_files(&self) -> Vec<PathBuf> {
+        self.removed_files
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     fn file_set_version(&self) -> Option<u64> {
+        if let Some(manifest) = *self.manifest.read().unwrap_or_else(|e| e.into_inner()) {
+            return Some(*manifest.file_set_version(self));
+        }
         Some(self.file_set_version.load(Ordering::Acquire))
     }
 
@@ -174,7 +202,56 @@ impl Db for RootDatabase {
 
 impl RootDatabase {
     pub fn new() -> Self {
-        Self::default()
+        let mut db = Self::default();
+        db.ensure_manifest();
+        db
+    }
+
+    fn ensure_manifest(&mut self) -> WorkspaceManifest {
+        if let Some(m) = *self.manifest.read().unwrap_or_else(|e| e.into_inner()) {
+            return m;
+        }
+        let files: Vec<SourceFile> = self
+            .files
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .copied()
+            .collect();
+        let ver = self.file_set_version.load(Ordering::Acquire);
+        let m = WorkspaceManifest::builder(Arc::new(files), ver)
+            .files_durability(Durability::MEDIUM)
+            .file_set_version_durability(Durability::MEDIUM)
+            .new(self);
+        *self.manifest.write().unwrap_or_else(|e| e.into_inner()) = Some(m);
+        m
+    }
+
+    fn sync_manifest_files(&mut self) {
+        let mut files: Vec<SourceFile> = self
+            .files
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .copied()
+            .collect();
+        files.sort_by_key(|f| f.path(self).to_path_buf());
+        let ver = self.file_set_version.fetch_add(1, Ordering::Release) + 1;
+        let m = self.ensure_manifest();
+        m.set_files(self)
+            .with_durability(Durability::MEDIUM)
+            .to(Arc::new(files));
+        m.set_file_set_version(self)
+            .with_durability(Durability::MEDIUM)
+            .to(ver);
+    }
+
+    fn bump_manifest_version(&mut self) {
+        let ver = self.file_set_version.fetch_add(1, Ordering::Release) + 1;
+        let m = self.ensure_manifest();
+        m.set_file_set_version(self)
+            .with_durability(Durability::MEDIUM)
+            .to(ver);
     }
 
     pub fn set_workspace_root(&mut self, root: impl Into<PathBuf>) {
@@ -187,11 +264,15 @@ impl RootDatabase {
 
     pub fn set_virtual_file(&mut self, path: impl Into<PathBuf>, text: impl Into<Arc<str>>) {
         let path = normalize_path(&path.into());
+        self.removed_files
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&path);
         self.virtual_files
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path, text.into());
-        self.file_set_version.fetch_add(1, Ordering::Release);
+        self.bump_manifest_version();
     }
 
     pub fn set_file(
@@ -202,7 +283,16 @@ impl RootDatabase {
         durability: Durability,
     ) -> SourceFile {
         let path = canonicalize_or_normalize(&path.into());
-        let text = text.into();
+        let raw_text = text.into();
+        let text = if u32::try_from(raw_text.len()).is_err() {
+            Arc::from("")
+        } else {
+            raw_text
+        };
+        self.removed_files
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&path);
 
         if let Some(file) = Db::file_for_path(self, &path) {
             if file.kind(self) != kind {
@@ -222,7 +312,7 @@ impl RootDatabase {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(path, file);
-        self.file_set_version.fetch_add(1, Ordering::Release);
+        self.sync_manifest_files();
 
         file
     }
@@ -252,7 +342,11 @@ impl RootDatabase {
         let Some(file) = removed else {
             return false;
         };
-        self.file_set_version.fetch_add(1, Ordering::Release);
+        self.removed_files
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(normalized);
+        self.sync_manifest_files();
         file.set_text(self)
             .with_durability(Durability::LOW)
             .to(Arc::from(""));

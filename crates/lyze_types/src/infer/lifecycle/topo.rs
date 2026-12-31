@@ -95,6 +95,7 @@ impl<'a> InferCtx<'a> {
                 deferred: Vec::new(),
                 pending_var_fns: HashMap::new(),
                 drained_deferred: HashSet::new(),
+                pre_init_captured: frame.pre_init_captured.clone(),
                 is_module_root: frame.is_module_root,
             };
             self.lifecycle_frames.push(saved_frame);
@@ -145,6 +146,7 @@ impl<'a> InferCtx<'a> {
             deferred: Vec::new(),
             pending_var_fns: HashMap::new(),
             drained_deferred: HashSet::new(),
+            pre_init_captured: frame.pre_init_captured.clone(),
             is_module_root: frame.is_module_root,
         };
         self.lifecycle_frames.push(drain_frame);
@@ -182,6 +184,7 @@ impl<'a> InferCtx<'a> {
                 deferred: Vec::new(),
                 pending_var_fns: HashMap::new(),
                 drained_deferred: HashSet::new(),
+                pre_init_captured: frame.pre_init_captured.clone(),
                 is_module_root: frame.is_module_root,
             };
             self.lifecycle_frames.push(saved_frame);

@@ -10,8 +10,8 @@ use lyze_types::{DynamicReason, ExportedNominalDef, ExportedTy};
 use crate::{Diagnostic, Severity};
 
 use super::{
-    HostContext, build_namespace_export, html_host_of, lookup_export, merge_nominals,
-    module_summary, resolve_module_target, stmt_span, target_file_preferring_dts,
+    AnalysisMode, HostContext, build_namespace_export, html_host_of, lookup_export, merge_nominals,
+    module_summary_with_mode, resolve_module_target, stmt_span, target_file_preferring_dts,
 };
 
 pub(crate) fn collect_jsdoc_import_refs(hir: &HirUnit) -> Vec<(Box<str>, Option<Box<str>>)> {
@@ -85,7 +85,24 @@ fn collect_jsdoc_info_imports(info: &JsDocInfo, out: &mut Vec<(Box<str>, Option<
     }
 }
 
+const MAX_RECURSION_DEPTH: u32 = 256;
+
 fn collect_type_expr_imports(expr: &TypeExpr, out: &mut Vec<(Box<str>, Option<Box<str>>)>) {
+    collect_type_expr_imports_depth(expr, out, 0);
+}
+
+fn collect_type_expr_imports_depth(
+    expr: &TypeExpr,
+    out: &mut Vec<(Box<str>, Option<Box<str>>)>,
+    depth: u32,
+) {
+    if depth >= MAX_RECURSION_DEPTH {
+        return;
+    }
+    let next = depth + 1;
+    let collect_type_expr_imports = |e: &TypeExpr, o: &mut Vec<(Box<str>, Option<Box<str>>)>| {
+        collect_type_expr_imports_depth(e, o, next);
+    };
     match expr {
         TypeExpr::Import {
             specifier,
@@ -166,6 +183,7 @@ pub(crate) fn resolve_unit_jsdoc_imports<'db>(
     from_file: SourceFile,
     hir: &HirUnit,
     host_ctx: HostContext<'db>,
+    mode: AnalysisMode,
     imported_nominals: &mut Vec<std::sync::Arc<ExportedNominalDef>>,
 ) -> Vec<(Box<str>, Option<Box<str>>, ExportedTy)> {
     let refs = collect_jsdoc_import_refs(hir);
@@ -183,7 +201,7 @@ pub(crate) fn resolve_unit_jsdoc_imports<'db>(
             resolve_module_target(db, from_file, &spec, html_host)
             && let Some(target) = target_file_preferring_dts(db, &path)
         {
-            let target_summary = module_summary(db, target, host_ctx);
+            let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
             merge_nominals(imported_nominals, &target_summary.nominals);
             let ty = if let Some(q) = &qual {
                 let first = q.split('.').next().unwrap_or(q);
@@ -221,6 +239,7 @@ pub(crate) fn resolve_unit_requires<'db>(
     from_file: SourceFile,
     hir: &HirUnit,
     host_ctx: HostContext<'db>,
+    mode: AnalysisMode,
     imported_nominals: &mut Vec<std::sync::Arc<ExportedNominalDef>>,
 ) -> Vec<(Box<str>, ExportedTy)> {
     let mut seen: HashSet<Box<str>> = HashSet::new();
@@ -245,7 +264,8 @@ pub(crate) fn resolve_unit_requires<'db>(
                 match resolve_specifier(db, from_file, spec, ResolveMode::Cjs, None) {
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
-                            let target_summary = module_summary(db, target, host_ctx);
+                            let target_summary =
+                                module_summary_with_mode(db, target, host_ctx, mode);
                             merge_nominals(imported_nominals, &target_summary.nominals);
                             let ty = lookup_export(&target_summary.exports, "default")
                                 .map(|t| (**t).clone())
@@ -302,6 +322,7 @@ pub(crate) fn resolve_unit_imports<'db>(
     source_map: Option<&HirSourceMap>,
     base_offset: u32,
     host_ctx: HostContext<'db>,
+    mode: AnalysisMode,
     mut diagnostics: Option<&mut Vec<Diagnostic>>,
     imported_nominals: &mut Vec<std::sync::Arc<ExportedNominalDef>>,
     imported_regexes: &mut Vec<(BindingId, Box<str>, Box<str>)>,
@@ -316,7 +337,8 @@ pub(crate) fn resolve_unit_imports<'db>(
                 match res {
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
-                            let target_summary = module_summary(db, target, host_ctx);
+                            let target_summary =
+                                module_summary_with_mode(db, target, host_ctx, mode);
                             merge_nominals(imported_nominals, &target_summary.nominals);
                             let check_exports = if diagnostics.is_some() {
                                 let target_hir = unit_hir(db, JsUnit::Standalone(target));
@@ -351,6 +373,8 @@ pub(crate) fn resolve_unit_imports<'db>(
                                         spec.local,
                                         build_namespace_export(&target_summary.exports),
                                     ));
+                                } else if target_summary.is_provisional_cycle {
+                                    imported_types.push((spec.local, ExportedTy::Never));
                                 } else {
                                     if check_exports && let Some(diags) = diagnostics.as_deref_mut()
                                     {
@@ -439,7 +463,8 @@ pub(crate) fn resolve_unit_imports<'db>(
                 match res {
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
-                            let target_summary = module_summary(db, target, host_ctx);
+                            let target_summary =
+                                module_summary_with_mode(db, target, host_ctx, mode);
                             if diagnostics.is_some() {
                                 let target_hir = unit_hir(db, JsUnit::Standalone(target));
                                 if !target_hir.has_syntax_errors

@@ -82,7 +82,7 @@ impl<'a> InferCtx<'a> {
                     let mut elem_ty = match self.store.get(ty).clone() {
                         Ty::Tuple(elems) => elems.get(i).copied().unwrap_or(TypeStore::UNDEFINED),
                         Ty::Array(e) | Ty::Set(e) => e,
-                        Ty::Object(o) if o.number_index.is_some() => o.number_index.unwrap(),
+                        Ty::Object(o) if let Some(idx) = o.number_index => idx,
                         Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
                         _ => TypeStore::UNKNOWN,
                     };
@@ -108,7 +108,7 @@ impl<'a> InferCtx<'a> {
                             }
                         }
                         Ty::Array(e) | Ty::Set(e) => e,
-                        Ty::Object(o) if o.number_index.is_some() => o.number_index.unwrap(),
+                        Ty::Object(o) if let Some(idx) = o.number_index => idx,
                         Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
                         Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
                         _ => TypeStore::UNKNOWN,

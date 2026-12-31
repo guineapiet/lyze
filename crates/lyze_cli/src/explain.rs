@@ -102,6 +102,7 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
     lyze_check::hydrate_reachable_dependencies(&mut db, &[file]);
 
     let options = CheckOptions {
+        certified: false,
         strict: args.strict,
         strict_null: args.strict_null,
         strict_throws: args.strict_throws,
@@ -129,7 +130,7 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
 fn render_explain_json(report: &ExplainReport) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    serde_json::to_writer_pretty(&mut handle, report).map_err(std::io::Error::other)?;
+    serde_json::to_writer_pretty(&mut handle, report).map_err(crate::render::json_write_err)?;
     writeln!(handle)
 }
 

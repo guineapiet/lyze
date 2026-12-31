@@ -68,6 +68,7 @@ pub(crate) struct LifecycleFrame {
     pub(super) deferred: Vec<DeferredClosure>,
     pub(super) pending_var_fns: HashMap<BindingId, usize>,
     pub(super) drained_deferred: HashSet<usize>,
+    pub(super) pre_init_captured: HashSet<BindingId>,
     pub(super) is_module_root: bool,
 }
 
@@ -239,6 +240,13 @@ impl<'a> InferCtx<'a> {
         if self.in_fn_depth != 0 && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0) {
             return false;
         }
+        if self
+            .lifecycle_frames
+            .iter()
+            .any(|f| f.pre_init_captured.contains(&b))
+        {
+            return false;
+        }
         let cur_ty = env.get_binding(b);
         if cur_ty != placeholder_ty || !matches!(self.store.get(cur_ty), Ty::Undefined) {
             return false;
@@ -266,6 +274,13 @@ impl<'a> InferCtx<'a> {
             }
             if self.in_fn_depth != 0
                 && self.hir.bindings[b.0 as usize].scope == lyze_hir::ScopeId(0)
+            {
+                continue;
+            }
+            if self
+                .lifecycle_frames
+                .iter()
+                .any(|f| f.pre_init_captured.contains(&b))
             {
                 continue;
             }

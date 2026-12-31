@@ -90,7 +90,11 @@ pub(crate) fn lower_ts_signatures(
 
     if !call_sigs.is_empty() {
         let fn_expr = if call_sigs.len() == 1 {
-            TypeExpr::Function(call_sigs.pop().unwrap())
+            if let Some(sig) = call_sigs.pop() {
+                TypeExpr::Function(sig)
+            } else {
+                TypeExpr::Overloaded(call_sigs)
+            }
         } else {
             TypeExpr::Overloaded(call_sigs)
         };
@@ -233,10 +237,39 @@ pub(crate) fn lower_ts_type(ty: &TSType<'_>) -> TypeExpr {
     lower_ts_type_with_this(ty, None)
 }
 
+use std::cell::Cell;
+
+const MAX_RECURSION_DEPTH: u32 = 256;
+
+thread_local! {
+    static DTS_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+struct DepthGuard;
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        DTS_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
 pub(crate) fn lower_ts_type_with_this(
     ty: &TSType<'_>,
     enclosing: Option<EnclosingType<'_>>,
 ) -> TypeExpr {
+    let next = DTS_DEPTH.with(|d| {
+        let cur = d.get();
+        if cur >= MAX_RECURSION_DEPTH {
+            None
+        } else {
+            d.set(cur + 1);
+            Some(cur + 1)
+        }
+    });
+    if next.is_none() {
+        return TypeExpr::UnsupportedDts;
+    }
+    let _guard = DepthGuard;
     match ty {
         TSType::TSThisType(_) => {
             if let Some((enc_name, enc_templates)) = enclosing {

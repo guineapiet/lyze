@@ -546,7 +546,7 @@ impl<'a> InferCtx<'a> {
                     };
                     self.store.promise(val_ty)
                 }
-                _ => unreachable!(),
+                _ => return None,
             };
             let fn_sig_ty = self.store.function(FnSig::simple(vec![], None, ret));
             self.record_expr(callee, fn_sig_ty);
