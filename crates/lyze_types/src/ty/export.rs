@@ -124,7 +124,7 @@ pub struct ExportArena {
     seen: FxHashMap<NominalKey, usize>,
 }
 
-const EXPORT_MAX_DEPTH: usize = 10;
+const EXPORT_MAX_DEPTH: usize = 6;
 
 pub fn export_ty(store: &TypeStore, id: TypeId) -> ExportedTy {
     let mut seen_nominals = Vec::new();
@@ -246,7 +246,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
     let mut init_fields = Vec::new();
     let mut alias_ty = None;
     if let Some(inst) = store.nominal_instance_ty(nom) {
-        let mut seen = Vec::new();
+        let mut seen = vec![nom];
         if let Ty::Object(obj) = store.get(inst) {
             properties = obj
                 .properties
@@ -405,12 +405,26 @@ fn export_ty_inline(
                     }
                     return ExportedTy::Nominal(key);
                 }
-                let canon_has_tparams = store
-                    .nominal_instance_ty(nom)
-                    .is_some_and(|ct| store.contains_type_param(ct));
-                if !canon_has_tparams && let Some(a) = arena.as_deref_mut() {
+                let canon_ty_opt = store.nominal_instance_ty(nom);
+                let canon_has_tparams =
+                    canon_ty_opt.is_some_and(|ct| store.contains_type_param(ct));
+                let is_canon_inst = canon_ty_opt.is_some_and(|ct| {
+                    ct == id
+                        || !canon_has_tparams
+                        || matches!(
+                            store.get(ct),
+                            Ty::Object(co)
+                                if co.properties == obj.properties
+                                    && co.string_index == obj.string_index
+                                    && co.number_index == obj.number_index
+                        )
+                });
+                if (is_canon_inst || depth >= 2)
+                    && let Some(a) = arena.as_deref_mut()
+                {
                     export_nominal_into_arena(store, nom, a);
-                    if let Some(canon_ty) = store.nominal_instance_ty(nom)
+                    if !canon_has_tparams
+                        && let Some(canon_ty) = canon_ty_opt
                         && let Ty::Object(canon_obj) = store.get(canon_ty)
                     {
                         let mut extra_props = Vec::new();
@@ -596,12 +610,18 @@ fn export_ty_inline(
             })
         }
         Ty::Callable(c) => {
+            let mut pushed = false;
             if let Some(nom) = c.nominal
                 && let Some(a) = arena.as_deref_mut()
             {
                 export_nominal_into_arena(store, nom, a);
+                if seen_nominals.contains(&nom) {
+                    return ExportedTy::Nominal(store.nominal_key(nom).clone());
+                }
+                seen_nominals.push(nom);
+                pushed = true;
             }
-            ExportedTy::Callable(ExportedCallableTy {
+            let out = ExportedTy::Callable(ExportedCallableTy {
                 call_sigs: c
                     .call_sigs
                     .iter()
@@ -645,7 +665,11 @@ fn export_ty_inline(
                 }),
                 nominal: c.nominal.map(|nom| store.nominal_key(nom).clone()),
                 open: c.open,
-            })
+            });
+            if pushed {
+                seen_nominals.pop();
+            }
+            out
         }
         Ty::Array(e) => ExportedTy::Array(Box::new(export_ty_inline(
             store,

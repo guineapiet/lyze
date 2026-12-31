@@ -42,6 +42,7 @@ impl EnvKind {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Builtins {
     pub globals: HashMap<Box<str>, TypeId>,
     pub ctor_instances: HashMap<Box<str>, TypeId>,

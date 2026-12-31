@@ -5,7 +5,7 @@ use lyze_db::{Durability, FileKind, RootDatabase, SourceFile};
 use lyze_hir::TextSpan;
 use lyze_ide::{
     CodeAction, TextEdit, code_actions, completions, document_symbols, find_references,
-    goto_definition, hover, inlay_hints, signature_help,
+    goto_definition, hover, inlay_hints, prepare_rename, rename, signature_help,
 };
 
 fn apply_edits(text: &str, edits: &[TextEdit]) -> String {
@@ -468,6 +468,16 @@ export { el, platform, inspect };
     let class_ref_pos = chart_src.find("SvgChartRenderer").unwrap() + 3;
     let refs = find_references(&db, chart_file, class_ref_pos as u32);
     assert!(!refs.is_empty());
+
+    let prep = prepare_rename(&db, chart_file, class_ref_pos as u32);
+    assert_eq!(
+        prep.as_ref().map(|p| p.placeholder.as_ref()),
+        Some("SvgChartRenderer")
+    );
+    let edits =
+        rename(&db, chart_file, class_ref_pos as u32, "RenamedChart").expect("rename edits");
+    assert!(edits.contains_key(&PathBuf::from("/ws/chart.js")));
+    assert!(edits.contains_key(&PathBuf::from("/ws/index.html")));
 
     let hints = inlay_hints(&db, html_file, None);
     assert!(!hints.is_empty());

@@ -192,7 +192,7 @@ fn module_summary_cycle_fn<'db>(
     _host_ctx: HostContext<'db>,
     _mode: AnalysisMode,
 ) -> Arc<ModuleSummary> {
-    if cycle.iteration() >= 6 {
+    if cycle.iteration() >= 3 {
         return last_provisional_value.clone();
     }
     if last_provisional_value.is_provisional_cycle {
@@ -307,16 +307,24 @@ fn file_depends_on_html_host(db: &dyn Db, file: SourceFile) -> bool {
     false
 }
 
-fn merge_nominals(dst: &mut Vec<Arc<ExportedNominalDef>>, src: &[Arc<ExportedNominalDef>]) {
-    if src.is_empty() {
-        return;
-    }
-    let mut seen: HashSet<lyze_types::NominalKey> = dst.iter().map(|def| def.key.clone()).collect();
+fn merge_nominals_with_seen(
+    dst: &mut Vec<Arc<ExportedNominalDef>>,
+    seen: &mut HashSet<lyze_types::NominalKey>,
+    src: &[Arc<ExportedNominalDef>],
+) {
     for def in src {
         if seen.insert(def.key.clone()) {
             dst.push(Arc::clone(def));
         }
     }
+}
+
+fn merge_nominals(dst: &mut Vec<Arc<ExportedNominalDef>>, src: &[Arc<ExportedNominalDef>]) {
+    if src.is_empty() {
+        return;
+    }
+    let mut seen: HashSet<lyze_types::NominalKey> = dst.iter().map(|def| def.key.clone()).collect();
+    merge_nominals_with_seen(dst, &mut seen, src);
 }
 
 pub fn module_summary<'db>(
@@ -349,6 +357,7 @@ pub fn module_summary_with_mode<'db>(
         let html_host = html_host_of(db, host_ctx);
         let mut dts_imports: Vec<(Box<str>, ExportedTy)> = Vec::new();
         let mut imported_nominals: Vec<Arc<ExportedNominalDef>> = Vec::new();
+        let mut imported_nom_seen: HashSet<lyze_types::NominalKey> = HashSet::new();
         for &stmt_id in &hir.root_stmts {
             if let Stmt::ImportDecl {
                 source, specifiers, ..
@@ -359,7 +368,11 @@ pub fn module_summary_with_mode<'db>(
                 && target != file
             {
                 let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
-                merge_nominals(&mut imported_nominals, &target_summary.nominals);
+                merge_nominals_with_seen(
+                    &mut imported_nominals,
+                    &mut imported_nom_seen,
+                    &target_summary.nominals,
+                );
                 for spec in specifiers {
                     let local_name = hir.bindings[spec.local.0 as usize].name.clone();
                     let ty = if spec.imported.as_ref() == "*" {
@@ -389,7 +402,7 @@ pub fn module_summary_with_mode<'db>(
             path_file_hash(db, file),
         );
         let mut nominals = imported_nominals;
-        merge_nominals(&mut nominals, &exported_nominals);
+        merge_nominals_with_seen(&mut nominals, &mut imported_nom_seen, &exported_nominals);
         let mut export_map: BTreeMap<Box<str>, ExportedTy> = dts_exports.into_iter().collect();
         for &stmt_id in &hir.root_stmts {
             match &hir.stmts[stmt_id.0 as usize] {
@@ -404,7 +417,11 @@ pub fn module_summary_with_mode<'db>(
                         && target != file
                     {
                         let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
-                        merge_nominals(&mut nominals, &target_summary.nominals);
+                        merge_nominals_with_seen(
+                            &mut nominals,
+                            &mut imported_nom_seen,
+                            &target_summary.nominals,
+                        );
                         for (local, exported, _) in specifiers {
                             if let Some(ty) = lookup_export(&target_summary.exports, local) {
                                 export_map
@@ -421,7 +438,11 @@ pub fn module_summary_with_mode<'db>(
                         && target != file
                     {
                         let target_summary = module_summary_with_mode(db, target, host_ctx, mode);
-                        merge_nominals(&mut nominals, &target_summary.nominals);
+                        merge_nominals_with_seen(
+                            &mut nominals,
+                            &mut imported_nom_seen,
+                            &target_summary.nominals,
+                        );
                         if let Some(alias) = exported {
                             export_map
                                 .entry(alias.clone())

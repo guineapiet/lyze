@@ -1,10 +1,21 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use lyze_hir::HirUnit;
 
-use crate::builtins::{EnvKind, populate_builtins};
+use crate::builtins::{Builtins, EnvKind, populate_builtins};
+
+fn cached_universal_env() -> (TypeStore, Builtins) {
+    static CACHE: OnceLock<(TypeStore, Builtins)> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let mut store = TypeStore::new();
+            let builtins = populate_builtins(&mut store, EnvKind::Universal);
+            (store, builtins)
+        })
+        .clone()
+}
 use crate::ty::{
     ExportArena, ExportedNominalDef, ExportedTy, NominalId, TypeId, TypeStore,
     export_ty_with_arena, import_nominal_arena, import_ty,
@@ -55,8 +66,7 @@ pub fn infer_dts_exports_with_imports_and_nominals(
     imported_nominals: &[Arc<ExportedNominalDef>],
     file_hash: u64,
 ) -> DtsExportsOutput {
-    let mut store = TypeStore::new();
-    let builtins = populate_builtins(&mut store, EnvKind::Universal);
+    let (mut store, builtins) = cached_universal_env();
     if !imported_nominals.is_empty() {
         import_nominal_arena(&mut store, imported_nominals);
     }
@@ -82,7 +92,7 @@ pub fn infer_dts_exports_with_imports_and_nominals(
     let mut cache = TypeEvalCache::new_dts(file_hash);
     let mut arena = ExportArena::default();
 
-    let exports = hir
+    let exports: Vec<(Box<str>, ExportedTy)> = hir
         .dts_exports
         .iter()
         .map(|exp| {
@@ -119,8 +129,7 @@ pub fn infer_typedef_exports_with_nominals(
     if hir.typedefs.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mut store = TypeStore::new();
-    let builtins = populate_builtins(&mut store, EnvKind::Universal);
+    let (mut store, builtins) = cached_universal_env();
     if !imported_nominals.is_empty() {
         import_nominal_arena(&mut store, imported_nominals);
     }
@@ -147,7 +156,7 @@ pub fn infer_typedef_exports_with_nominals(
     };
     let mut arena = ExportArena::default();
 
-    let exports = hir
+    let exports: Vec<(Box<str>, ExportedTy)> = hir
         .typedefs
         .iter()
         .map(|td| {

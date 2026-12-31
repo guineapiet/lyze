@@ -6,7 +6,7 @@ use lyze_db::{Durability, FileKind, RootDatabase};
 use lyze_hir::TextSpan;
 use lyze_ide::{
     CheckOptions, code_actions, completions, diagnostics, document_symbols, find_references,
-    goto_definition, hover, inlay_hints, signature_help,
+    goto_definition, hover, inlay_hints, prepare_rename, rename, signature_help,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,6 +26,8 @@ struct OffsetSnapshot {
     signature_help: Option<lyze_ide::SignatureHelpResult>,
     completions: Vec<lyze_ide::CompletionItem>,
     code_actions: Vec<lyze_ide::CodeAction>,
+    prepare_rename: Option<lyze_ide::PrepareRenameResult>,
+    rename: Option<BTreeMap<PathBuf, Vec<lyze_ide::TextEdit>>>,
 }
 
 fn sample_offsets(text: &str) -> Vec<u32> {
@@ -43,7 +45,7 @@ fn sample_offsets(text: &str) -> Vec<u32> {
     offsets
 }
 
-fn query_all_9(db: &RootDatabase, path: &Path) -> FileSnapshot {
+fn query_all_10(db: &RootDatabase, path: &Path) -> FileSnapshot {
     let file = db.file_for_path(path).expect("file must exist in db");
     let text = file.text(db).clone();
     let opts = CheckOptions::default();
@@ -59,6 +61,8 @@ fn query_all_9(db: &RootDatabase, path: &Path) -> FileSnapshot {
                 signature_help: signature_help(db, file, offset),
                 completions: completions(db, file, offset),
                 code_actions: code_actions(db, file, range, opts),
+                prepare_rename: prepare_rename(db, file, offset),
+                rename: rename(db, file, offset, "renamedSym"),
             }
         })
         .collect();
@@ -98,12 +102,12 @@ fn assert_bisimilar(
 ) {
     let cold = build_cold(files, virtuals);
     for path in files.keys() {
-        let a = query_all_9(inc, path);
-        let b = query_all_9(&cold, path);
+        let a = query_all_10(inc, path);
+        let b = query_all_10(&cold, path);
         assert_eq!(
             a,
             b,
-            "9-endpoint divergence at {label} for {}",
+            "10-endpoint divergence at {label} for {}",
             path.display()
         );
     }
