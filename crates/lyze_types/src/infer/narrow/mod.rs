@@ -207,6 +207,7 @@ impl<'a> InferCtx<'a> {
                         && let Some(&arg_expr) = args.get(pidx as usize)
                         && let Some(target) = self.extract_binding_or_member(arg_expr.expr_id())
                     {
+                        let pred_ty = self.store.substitute_type_params(pred_ty, &[]);
                         let cur = self.get_target_type(&target, env);
                         let next = if truthy {
                             let met = self.store.meet(cur, pred_ty);

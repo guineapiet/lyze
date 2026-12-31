@@ -18,7 +18,7 @@ fn cached_universal_env() -> (TypeStore, Builtins) {
 }
 use crate::ty::{
     ExportArena, ExportedNominalDef, ExportedTy, NominalId, TypeId, TypeStore,
-    export_ty_with_arena, import_nominal_arena, import_ty,
+    export_dts_ty_with_arena, export_ty_with_arena, import_nominal_arena, import_ty,
 };
 
 use super::{TypeDefEntry, TypeDefMap, eval_type_expr_cached};
@@ -110,7 +110,7 @@ pub fn infer_dts_exports_with_imports_and_nominals(
             );
             (
                 exp.name.clone(),
-                export_ty_with_arena(&store, id, &mut arena),
+                export_dts_ty_with_arena(&store, id, &mut arena),
             )
         })
         .collect();

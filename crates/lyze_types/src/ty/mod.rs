@@ -13,11 +13,11 @@ mod subst;
 
 pub(crate) use iter::{is_numeric_typed_array_name, typed_array_elem_ty_for_name};
 
-pub(crate) use export::export_ty_nominal_ref;
 pub use export::{
     ExportedCallableTy, ExportedFnSig, ExportedNamespace, ExportedNominalDef, ExportedObjectTy,
     ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
 };
+pub(crate) use export::{export_dts_ty_with_arena, export_ty_nominal_ref};
 pub use export_arena::ExportArena;
 pub use import::{import_nominal_arena, import_ty};
 pub use member::MemberResolution;

@@ -171,7 +171,10 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
                 let should_set = match store.nominal_instance_ty(nom) {
                     None => true,
                     Some(prev) => match store.get(prev) {
-                        Ty::Object(prev_obj) => prop_count >= prev_obj.properties.len(),
+                        Ty::Object(prev_obj) => {
+                            !store.contains_type_param(prev)
+                                && prop_count > prev_obj.properties.len()
+                        }
                         _ => true,
                     },
                 };

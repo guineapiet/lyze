@@ -194,6 +194,7 @@ impl<'a> InferCtx<'a> {
                             let cur = self.get_target_type(&target, env);
                             let next = match pred_ty {
                                 Some(pt) => {
+                                    let pt = self.store.substitute_type_params(pt, &[]);
                                     let met = self.store.meet(cur, pt);
                                     if met == TypeStore::NEVER { pt } else { met }
                                 }

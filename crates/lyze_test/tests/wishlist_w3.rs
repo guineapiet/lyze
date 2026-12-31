@@ -497,30 +497,39 @@ export function string() {
                 r#"
 import { object, string } from "./schema.js";
 
+export const beforeStr = string();
+
 /** @type {import("./schema.js").Schema<import("./types.js").UserRecord>} */
 export const userRecordSchema = object({
   id: string(),
   email: string(),
 });
 
+export const afterStr = string();
 export const bundle = { userSchema: userRecordSchema };
 "#,
             ),
             (
                 "test.js",
                 r#"
-import { userRecordSchema, bundle } from "./service.js";
+import { userRecordSchema, bundle, beforeStr, afterStr } from "./service.js";
+void beforeStr;
+void afterStr;
 
 /** @param {unknown} raw */
 export function checkDirect(raw) {
   userRecordSchema.assert(raw);
-  return raw.email;
+  /** @type {string} */
+  const email = raw.email;
+  return email;
 }
 
 /** @param {unknown} raw */
 export function checkNested(raw) {
   bundle.userSchema.assert(raw);
-  return raw.email;
+  /** @type {string} */
+  const email = raw.email;
+  return email;
 }
 "#,
             ),
