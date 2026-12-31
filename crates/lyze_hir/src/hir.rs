@@ -472,6 +472,7 @@ pub struct HirUnit {
     pub unreachable_count: u32,
     pub has_syntax_errors: bool,
     pub is_module: bool,
+    pub with_stmt_exprs: Vec<ExprId>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

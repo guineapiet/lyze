@@ -209,9 +209,11 @@ fn check_file_impl(
                     &mut imported_nominals,
                 );
                 let infer_opts = InferOptions {
-                    strict: options.strict,
-                    strict_null: options.strict_null,
-                    strict_throws: options.strict_throws,
+                    strict: options.strict || options.certified,
+                    strict_null: options.strict_null || options.certified,
+                    strict_throws: options.strict_throws || options.certified,
+                    certified: options.certified,
+                    emit_proof_cert: options.verify_invariants || options.certified,
                     env: env_kind,
                     file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),
@@ -222,7 +224,7 @@ fn check_file_impl(
                     cjs_requires,
                     jsdoc_imports,
                     html_dom: None,
-                    trace_flow: false,
+                    trace_flow: options.verify_invariants,
                     interface_only: false,
                     export_top_level: false,
                     export_module: false,
@@ -238,7 +240,7 @@ fn check_file_impl(
                     options.strict,
                     &mut diagnostics,
                 );
-                if options.verify_invariants {
+                if options.verify_invariants || options.certified {
                     verified_units.push(InferredUnit {
                         base_offset: 0,
                         hir,
@@ -259,8 +261,8 @@ fn check_file_impl(
         ))
     });
 
-    if options.verify_invariants {
-        verify_file_invariants(db, file, &diagnostics, &verified_units);
+    if options.verify_invariants || options.certified {
+        verify_file_invariants(db, file, options, &diagnostics, &verified_units);
     }
 
     (diagnostics, stats)
@@ -333,9 +335,11 @@ fn infer_file_units_impl(
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
-                    strict: options.strict,
-                    strict_null: options.strict_null,
-                    strict_throws: options.strict_throws,
+                    strict: options.strict || options.certified,
+                    strict_null: options.strict_null || options.certified,
+                    strict_throws: options.strict_throws || options.certified,
+                    certified: options.certified,
+                    emit_proof_cert: options.verify_invariants || options.certified,
                     env: env_kind,
                     file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),

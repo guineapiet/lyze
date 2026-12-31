@@ -21,7 +21,9 @@ pub use crate::heap::{
     KeyLit, KeyWitness, MutabilityTier, ReduceThrow, ShapeFact, TupleCorrelation, UpperBoundEdge,
 };
 pub use crate::infer::{
-    HtmlDomContext, InferOptions, TypeDiagCode, TypeDiagnostic, UnitInferenceResult, infer_unit,
+    CaptureCertificate, EscapeHatchKind, EscapeHatchRecord, HtmlDomContext, InferOptions,
+    LoopCertificate, SummaryCertificate, TryCatchCertificate, TypeDiagCode, TypeDiagnostic,
+    UnitInferenceResult, UnitProofCertificate, infer_unit,
 };
 pub use crate::stdlib_node::{is_node_builtin_specifier, node_builtin_exports};
 pub use crate::summary::{

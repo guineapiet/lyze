@@ -3,11 +3,12 @@ use std::collections::HashSet;
 use lyze_db::{Db, SourceFile};
 use lyze_hir::TextSpan;
 
-use crate::{Diagnostic, InferredUnit, Severity};
+use crate::{CheckOptions, Diagnostic, InferredUnit, Severity};
 
 pub(crate) fn verify_file_invariants(
     db: &dyn Db,
     file: SourceFile,
+    options: CheckOptions,
     diagnostics: &[Diagnostic],
     units: &[InferredUnit],
 ) {
@@ -78,24 +79,51 @@ pub(crate) fn verify_file_invariants(
             unit.inference.binding_types.len(),
             unit.hir.bindings.len()
         );
-        let mut last_binding_ty: std::collections::HashMap<lyze_hir::BindingId, &str> =
-            std::collections::HashMap::new();
         for ev in &unit.inference.flow_events {
-            if let Some(b) = ev.binding {
-                if matches!(ev.kind, lyze_types::FlowEventKind::Narrow { .. })
-                    && let Some(&prev_ty) = last_binding_ty.get(&b)
-                    && prev_ty != "unknown"
-                    && prev_ty != "error"
-                    && ev.ty.as_ref() == "unknown"
-                {
+            if let Some(b) = ev.binding
+                && matches!(ev.kind, lyze_types::FlowEventKind::Narrow { .. })
+                && ev.ty.as_ref() == "unknown"
+            {
+                let is_prop_narrow = matches!(
+                    &ev.kind,
+                    lyze_types::FlowEventKind::Narrow { condition }
+                        if condition.contains(" (.") || condition.starts_with("assign .")
+                );
+                if is_prop_narrow {
+                    continue;
+                }
+                let base_ty = unit.inference.binding_types[b.0 as usize];
+                let base_is_unknown_or_gradual = matches!(
+                    unit.inference.store.get(base_ty),
+                    lyze_types::Ty::Unknown
+                        | lyze_types::Ty::Any
+                        | lyze_types::Ty::Dynamic(_)
+                        | lyze_types::Ty::Error
+                );
+                if !base_is_unknown_or_gradual {
+                    let base_disp = unit.inference.store.display(base_ty);
                     panic!(
-                        "invariant violation in {}: narrow event for binding {:?} collapsed `{prev_ty}` to `unknown`",
+                        "invariant violation in {}: narrow event for binding {:?} collapsed `{base_disp}` to `unknown`",
                         path.display(),
                         ev.binding_name.as_deref().unwrap_or("?"),
                     );
                 }
-                last_binding_ty.insert(b, ev.ty.as_ref());
             }
         }
+        let proof_mode = if options.certified {
+            lyze_proof::ProofMode::Certified
+        } else if options.strict {
+            lyze_proof::ProofMode::Strict
+        } else {
+            lyze_proof::ProofMode::Standard
+        };
+        let violations = lyze_proof::verify_unit_proof(&unit.hir, &unit.inference, proof_mode);
+        assert!(
+            violations.is_empty(),
+            "proof violation in {} ({}): {:?}",
+            path.display(),
+            violations[0].kind as u8,
+            violations
+        );
     }
 }

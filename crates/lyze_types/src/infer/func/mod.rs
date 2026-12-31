@@ -444,6 +444,21 @@ impl<'a> InferCtx<'a> {
         };
         let mut summary = compiled.summary;
         self.enrich_this_field_deltas(&func.body, Some(&fn_env), &mut summary.this_field_deltas);
+        if self.wants_proof_cert() {
+            let ret_ty = if returns.is_empty() {
+                TypeStore::VOID
+            } else {
+                self.store.union(returns.clone())
+            };
+            let has_loop_body = super::proof_cert::stmts_contain_loop(self.hir, &func.body);
+            self.record_summary_certificate(
+                &fn_name,
+                ret_ty,
+                &summary,
+                !returns.is_empty(),
+                has_loop_body,
+            );
+        }
         let summary_box = Some(std::sync::Arc::new(summary));
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());

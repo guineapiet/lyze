@@ -241,7 +241,8 @@ impl<'src> Lowerer<'src> {
                 Stmt::Labeled { label, body }
             }
             Statement::WithStatement(w) => {
-                self.visit_expr(&w.object);
+                let obj_expr = self.visit_expr(&w.object);
+                self.hir.with_stmt_exprs.push(obj_expr);
                 return self.visit_stmt(&w.body);
             }
             Statement::TryStatement(t) => {

@@ -180,6 +180,35 @@ impl<'a> InferCtx<'a> {
                 self.options.strict,
             )
         };
+        let post_narrowed_fields = if self.options.certified {
+            let split_only: Vec<Box<str>> = post_narrowed_fields
+                .iter()
+                .filter(|f| !ctor_narrowed_fields.contains(*f))
+                .cloned()
+                .collect();
+            if !split_only.is_empty() {
+                for fname in &split_only {
+                    self.record_escape_hatch(
+                        super::super::proof_cert::EscapeHatchKind::UnestablishedClassField,
+                        None,
+                        None,
+                        format!("class field `{fname}` relies on non-constructor split-init"),
+                    );
+                }
+                self.emit(
+                    crate::infer::TypeDiagCode::CertifiedClassInvariant,
+                    lyze_hir::ExprId(0),
+                    format!(
+                        "Certified mode requires class fields ({}) to be initialized in `constructor()` rather than helper `init()` methods",
+                        split_only.join(", ")
+                    ),
+                    Some("Initialize these fields in `constructor()` or guard reads with a null check".to_string()),
+                );
+            }
+            ctor_narrowed_fields.clone()
+        } else {
+            post_narrowed_fields
+        };
 
         let narrowed_this_ty = if !post_narrowed_fields.is_empty() {
             let mut narrowed_props = instance_props.clone();

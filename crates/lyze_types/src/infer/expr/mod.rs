@@ -107,6 +107,7 @@ impl<'a> InferCtx<'a> {
                 let mut acc = StrDomain::from_literal(quasis.first().map_or("", |q| q.as_ref()));
                 for (i, &p) in exprs.iter().enumerate() {
                     let pt = self.infer_expr(p, env, None);
+                    self.check_certified_template_expr(p, pt);
                     if let Some(err) = eval_inline_template_throw(&self.store, pt) {
                         self.record_thrown_error_names(&[err.display_name()]);
                         if self.in_try_catch_depth == 0 && !self.in_expected_throw {
@@ -353,8 +354,18 @@ impl<'a> InferCtx<'a> {
                 callee,
                 args,
                 optional,
-            } => self.infer_call(expr_id, *callee, args, *optional, env, contextual),
-            Expr::New { callee, args } => self.infer_new(expr_id, *callee, args, env, contextual),
+            } => {
+                let ty = self.infer_call(expr_id, *callee, args, *optional, env, contextual);
+                self.check_certified_call(expr_id, *callee, args);
+                self.invalidate_mutable_paths_after_call(*callee, env);
+                ty
+            }
+            Expr::New { callee, args } => {
+                self.check_certified_new(expr_id, *callee);
+                let ty = self.infer_new(expr_id, *callee, args, env, contextual);
+                self.invalidate_mutable_paths_after_call(*callee, env);
+                ty
+            }
             Expr::Sequence(exprs) => {
                 let mut last = TypeStore::UNDEFINED;
                 for &e in exprs {
@@ -381,6 +392,7 @@ impl<'a> InferCtx<'a> {
                 self.store.union([t_ty, e_ty])
             }
             Expr::Assign { target, op, value } => {
+                self.check_certified_assign(expr_id, target);
                 self.infer_assign(expr_id, target.clone(), *op, *value, env)
             }
             Expr::Update {
@@ -516,6 +528,7 @@ impl<'a> InferCtx<'a> {
                 TypeStore::DYNAMIC_UNRESOLVED
             }
             Expr::Function(func) => {
+                self.record_capture_certificates(expr_id, func, env);
                 let ctx_sig = contextual.and_then(|cid| {
                     let clean = self.store.remove_nullish(cid);
                     match self.store.get(clean) {

@@ -1,6 +1,8 @@
 mod bindings;
 mod call;
+mod certified;
 mod class;
+mod diag;
 mod dom;
 mod exports;
 mod expr;
@@ -11,6 +13,7 @@ mod func_summary;
 mod heap_ops;
 mod lifecycle;
 mod narrow;
+mod proof_cert;
 mod stmt;
 
 use std::collections::{BTreeMap, HashMap};
@@ -34,74 +37,11 @@ use exports::{
 use flow::{FlowEnv, StoredPredicate};
 use lifecycle::{BindingState, HeapMutLogEntry, LifecycleFrame, WriteLogEntry};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TypeDiagCode {
-    PropertyNotFound,
-    NotCallable,
-    WrongArity,
-    TypeMismatch,
-    NullableAccess,
-    FloatingPromise,
-    MisusedPromise,
-    ImpossibleComparison,
-    AlwaysThrows,
-    MayThrow,
-    NanArithmetic,
-    ConstReassign,
-    ReadonlyAssign,
-    SuperBeforeThis,
-    PrivateAccess,
-    JsDocPrivateAccess,
-    ClassRequiresNew,
-    NotConstructible,
-    AbstractInstantiation,
-    UnboundMethod,
-}
-
-impl TypeDiagCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PropertyNotFound => "property-not-found",
-            Self::NotCallable => "not-callable",
-            Self::WrongArity => "wrong-arity",
-            Self::TypeMismatch => "type-mismatch",
-            Self::NullableAccess => "nullable-access",
-            Self::FloatingPromise => "floating-promise",
-            Self::MisusedPromise => "misused-promise",
-            Self::ImpossibleComparison => "impossible-comparison",
-            Self::AlwaysThrows => "always-throws",
-            Self::MayThrow => "may-throw",
-            Self::NanArithmetic => "nan-arithmetic",
-            Self::ConstReassign => "const-reassign",
-            Self::ReadonlyAssign => "readonly-assign",
-            Self::SuperBeforeThis => "super-before-this",
-            Self::PrivateAccess | Self::JsDocPrivateAccess => "private-access",
-            Self::ClassRequiresNew => "class-requires-new",
-            Self::NotConstructible => "not-constructible",
-            Self::AbstractInstantiation => "abstract-instantiation",
-            Self::UnboundMethod => "unbound-method",
-        }
-    }
-
-    pub const fn is_warning(self) -> bool {
-        matches!(
-            self,
-            Self::FloatingPromise
-                | Self::MisusedPromise
-                | Self::ImpossibleComparison
-                | Self::MayThrow
-                | Self::JsDocPrivateAccess
-        )
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TypeDiagnostic {
-    pub code: TypeDiagCode,
-    pub expr: ExprId,
-    pub message: String,
-    pub help: Option<String>,
-}
+pub use diag::{TypeDiagCode, TypeDiagnostic};
+pub use proof_cert::{
+    CaptureCertificate, EscapeHatchKind, EscapeHatchRecord, LoopCertificate, SummaryCertificate,
+    TryCatchCertificate, UnitProofCertificate,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlDomContext {
@@ -115,6 +55,8 @@ pub struct InferOptions {
     pub strict: bool,
     pub strict_null: bool,
     pub strict_throws: bool,
+    pub certified: bool,
+    pub emit_proof_cert: bool,
     pub env: EnvKind,
     pub file_hash: u64,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
@@ -143,6 +85,8 @@ impl Default for InferOptions {
             strict: false,
             strict_null: false,
             strict_throws: false,
+            certified: false,
+            emit_proof_cert: false,
             env: EnvKind::Browser,
             file_hash: 0,
             external_globals: Vec::new(),
@@ -180,6 +124,7 @@ pub struct UnitInferenceResult {
     pub call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub throw_messages: HashMap<Box<str>, Box<str>>,
     pub flow_events: Vec<FlowEvent>,
+    pub proof_cert: Option<UnitProofCertificate>,
 }
 
 const MAX_LIFECYCLE_LITERALS: usize = 4;
@@ -269,6 +214,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) promoted_bindings: FxHashSet<BindingId>,
     pub(super) explicit_nullish_writes: FxHashSet<BindingId>,
     pub(super) flow_events: Vec<FlowEvent>,
+    pub(super) proof_cert: Option<UnitProofCertificate>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
     pub(super) prefer_open_dom_collision: bool,
 }
@@ -428,6 +374,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         promoted_bindings: FxHashSet::default(),
         explicit_nullish_writes: FxHashSet::default(),
         flow_events: Vec::new(),
+        proof_cert: (options.emit_proof_cert || options.certified)
+            .then(UnitProofCertificate::default),
         current_narrow_cond: None,
         prefer_open_dom_collision,
     };
@@ -469,6 +417,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         }
     }
 
+    ctx.check_certified_unit_envelope();
     ctx.predeclare_hoisted(&mut env);
     ctx.infer_root_stmt_list(&hir.root_stmts, &mut env);
     ctx.drain_lifecycle_frame(Some(&mut env));
@@ -558,6 +507,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         call_rejects: ctx.call_rejects,
         throw_messages: ctx.throw_messages,
         flow_events: ctx.flow_events,
+        proof_cert: ctx.proof_cert,
     }
 }
 

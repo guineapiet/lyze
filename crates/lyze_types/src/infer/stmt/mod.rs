@@ -211,14 +211,14 @@ impl<'a> InferCtx<'a> {
                 discriminant,
                 cases,
             } => self.infer_switch(discriminant, &cases, env),
-            Stmt::While { test, body } => self.infer_while(test, body, env),
-            Stmt::DoWhile { body, test } => self.infer_do_while(body, test, env),
+            Stmt::While { test, body } => self.infer_while(stmt_id, test, body, env),
+            Stmt::DoWhile { body, test } => self.infer_do_while(stmt_id, body, test, env),
             Stmt::For {
                 init,
                 test,
                 update,
                 body,
-            } => self.infer_for(init, test, update, body, env),
+            } => self.infer_for(stmt_id, init, test, update, body, env),
             Stmt::ForIn {
                 binding,
                 pattern,
@@ -458,6 +458,7 @@ impl<'a> InferCtx<'a> {
                 let (caught_tys, has_opaque) = self.throws_stack.pop().unwrap_or_default();
                 if let Some(cb) = catch_body {
                     let mut catch_env = pre_try.join_ignoring_terminated(&try_env, &mut self.store);
+                    self.record_try_catch_certificate(stmt_id, &pre_try, &catch_env, &catch_env);
                     let catch_ty = if !has_opaque && !caught_tys.is_empty() {
                         self.store.union(caught_tys)
                     } else {

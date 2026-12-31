@@ -92,20 +92,36 @@ impl<'a> InferCtx<'a> {
                 if let Pattern::Ident(b) = decl.pattern {
                     self.annotated_var_types.insert(b, expected_ty);
                 }
-                if let Some(init_expr) = decl.init
-                    && !self.store.is_assignable(init_ty, expected_ty)
-                    && (self.options.strict || !matches!(self.store.get(init_ty), Ty::Unknown))
-                {
-                    self.emit(
-                        TypeDiagCode::TypeMismatch,
+                if let Some(init_expr) = decl.init {
+                    let is_fresh = self.is_fresh_literal_expr(init_expr);
+                    let certified_downcast = self.check_certified_downcast(
                         init_expr,
-                        format!(
-                            "Type `{}` is not assignable to `{}`",
-                            self.store.display(init_ty),
-                            self.store.display(expected_ty)
-                        ),
-                        None,
+                        init_ty,
+                        expected_ty,
+                        "variable initialization",
                     );
+                    let certified_var = self.check_certified_container_invariance(
+                        init_expr,
+                        init_ty,
+                        expected_ty,
+                        is_fresh,
+                    );
+                    if !certified_downcast
+                        && !certified_var
+                        && !self.store.is_assignable(init_ty, expected_ty)
+                        && (self.options.strict || !matches!(self.store.get(init_ty), Ty::Unknown))
+                    {
+                        self.emit(
+                            TypeDiagCode::TypeMismatch,
+                            init_expr,
+                            format!(
+                                "Type `{}` is not assignable to `{}`",
+                                self.store.display(init_ty),
+                                self.store.display(expected_ty)
+                            ),
+                            None,
+                        );
+                    }
                 }
                 let is_broad_empty_object = matches!(
                     self.store.get(expected_ty),

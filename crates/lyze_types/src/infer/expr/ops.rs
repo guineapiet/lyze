@@ -298,6 +298,24 @@ impl<'a> InferCtx<'a> {
     ) -> TypeId {
         let l_ty = self.infer_expr(left, env, None);
         let r_ty = self.infer_expr(right, env, None);
+        if self.options.certified
+            && matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Mod
+                    | BinaryOp::Pow
+                    | BinaryOp::Lt
+                    | BinaryOp::Lte
+                    | BinaryOp::Gt
+                    | BinaryOp::Gte
+            )
+        {
+            self.check_certified_impure_coercion(left, l_ty, "binary operator");
+            self.check_certified_impure_coercion(right, r_ty, "binary operator");
+        }
         match op {
             BinaryOp::Add => {
                 if let Some(err) = eval_inline_add_throw(&self.store, l_ty, r_ty) {

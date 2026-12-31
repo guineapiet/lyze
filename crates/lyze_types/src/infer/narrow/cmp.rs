@@ -620,6 +620,12 @@ impl<'a> InferCtx<'a> {
                 }
             }
             NarrowTarget::Path(path) => {
+                if self.options.certified
+                    && let Some(prop) = path.props.last()
+                    && self.hir_has_getter_named(prop)
+                {
+                    return;
+                }
                 env.narrow_path(path.clone(), ty);
                 if self.options.trace_flow {
                     let (expr, base_cond) = self

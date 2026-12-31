@@ -1,0 +1,12 @@
+[package]
+name = "lyze_proof"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+lyze_hir.workspace = true
+lyze_types.workspace = true
+
+[lints]
+workspace = true

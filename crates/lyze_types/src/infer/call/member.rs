@@ -443,7 +443,7 @@ impl<'a> InferCtx<'a> {
     ) -> TypeId {
         match self.store.get(obj_ty).clone() {
             Ty::Array(elem) => {
-                if self.options.strict_null() {
+                if self.options.strict_null() || self.options.certified {
                     self.store.union([elem, TypeStore::UNDEFINED])
                 } else {
                     elem
@@ -456,7 +456,12 @@ impl<'a> InferCtx<'a> {
                         return items[i as usize];
                     }
                 }
-                self.store.union(items)
+                let u = self.store.union(items);
+                if self.options.certified {
+                    self.store.union([u, TypeStore::UNDEFINED])
+                } else {
+                    u
+                }
             }
             Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
             Ty::Object(obj) => {
@@ -472,7 +477,11 @@ impl<'a> InferCtx<'a> {
                 }
                 if self.is_number_or_bool_like(idx_ty) {
                     if let Some(n_ty) = obj.number_index {
-                        return n_ty;
+                        return if self.options.certified {
+                            self.store.union([n_ty, TypeStore::UNDEFINED])
+                        } else {
+                            n_ty
+                        };
                     }
                     if let Some(nom) = obj.nominal
                         && self.store.is_stdlib_nominal(nom)
@@ -481,7 +490,11 @@ impl<'a> InferCtx<'a> {
                         if let Some(elem) =
                             crate::ty::typed_array_elem_ty_for_name(&mut self.store, &name)
                         {
-                            return elem;
+                            return if self.options.certified {
+                                self.store.union([elem, TypeStore::UNDEFINED])
+                            } else {
+                                elem
+                            };
                         }
                     }
                 }

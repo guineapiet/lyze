@@ -126,11 +126,11 @@ fn check_and_render(
     args: &CheckArgs,
 ) -> std::io::Result<(usize, usize)> {
     let options = CheckOptions {
-        certified: false,
-        strict: args.strict,
-        strict_null: args.strict_null,
-        strict_throws: args.strict_throws,
-        verify_invariants: args.verify_invariants,
+        certified: args.certified,
+        strict: args.strict || args.certified,
+        strict_null: args.strict_null || args.certified,
+        strict_throws: args.strict_throws || args.certified,
+        verify_invariants: args.verify_invariants || args.verify_proofs || args.certified,
     };
     let entries: Vec<(PathBuf, SourceFile, Arc<str>)> = loaded
         .iter()

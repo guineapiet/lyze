@@ -69,9 +69,11 @@ fn process_embedded_script(
     let inference = infer_unit(
         &hir,
         &InferOptions {
-            strict: options.strict,
-            strict_null: options.strict_null,
-            strict_throws: options.strict_throws,
+            strict: options.strict || options.certified,
+            strict_null: options.strict_null || options.certified,
+            strict_throws: options.strict_throws || options.certified,
+            certified: options.certified,
+            emit_proof_cert: options.verify_invariants || options.certified,
             env: EnvKind::Browser,
             file_hash: crate::path_file_hash(db, file),
             external_globals,
@@ -82,7 +84,7 @@ fn process_embedded_script(
             cjs_requires: Vec::new(),
             jsdoc_imports: Vec::new(),
             html_dom,
-            trace_flow,
+            trace_flow: trace_flow || options.verify_invariants,
             interface_only: false,
             export_top_level: script.kind != ScriptKind::Module,
             export_module: false,

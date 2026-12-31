@@ -155,6 +155,16 @@ impl TypeStore {
     }
 
     #[inline]
+    pub fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+    }
+
+    #[inline]
     pub fn get(&self, id: TypeId) -> &Ty {
         &self.types[id.0 as usize]
     }

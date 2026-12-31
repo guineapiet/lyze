@@ -62,6 +62,12 @@ pub(crate) struct CheckArgs {
     #[arg(long, help = "Verify internal compiler invariants after checking")]
     pub(crate) verify_invariants: bool,
 
+    #[arg(long, help = "Verify independent small-TCB proof certificates")]
+    pub(crate) verify_proofs: bool,
+
+    #[arg(long, help = "Enforce certified soundness envelope and proof verification")]
+    pub(crate) certified: bool,
+
     #[arg(
         long,
         help = "Include inferred binding and expression types in JSON output"
