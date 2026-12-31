@@ -379,7 +379,15 @@ impl<'a> Reader<'a> {
             10 => StdlibType::Undefined,
             11 => StdlibType::This,
             12 => StdlibType::StringLit(self.read_u32_varint()?),
-            13 => StdlibType::NumberLit(self.read_u64()?),
+            13 => {
+                let bits = self.read_u64()?;
+                let canon = if f64::from_bits(bits).is_nan() {
+                    0x7ff8_0000_0000_0000
+                } else {
+                    bits
+                };
+                StdlibType::NumberLit(canon)
+            }
             14 => StdlibType::BoolLit(self.read_bool()?),
             15 => StdlibType::Named(self.read_u32_varint()?),
             16 => StdlibType::Array(Box::new(self.read_type()?)),

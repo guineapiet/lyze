@@ -502,3 +502,114 @@ fn law6_early_cutoff_whitespace_invariance() {
         ExportedTy::Dynamic(DynamicReason::OpenProperty)
     );
 }
+
+#[test]
+fn law7_slice_v1_soundness_regressions() {
+    use lyze_syntax::CanonF64;
+    use lyze_types::{BddArena, GuardAtom, GuardId, SymId, ZeroSign};
+
+    let mut store = TypeStore::new();
+    let neg_zero = store.number_lit(CanonF64::NEG_ZERO_BITS);
+    let pos_zero = store.number_lit(CanonF64::POS_ZERO_BITS);
+    assert_ne!(neg_zero, pos_zero);
+    assert!(store.is_assignable(neg_zero, TypeStore::NUMBER));
+    assert!(!store.is_assignable(neg_zero, pos_zero));
+    assert!(!store.is_assignable(pos_zero, neg_zero));
+    assert_eq!(
+        CanonF64::from_wire_bits(0xfff8_0000_0000_0042).bits(),
+        CanonF64::CANON_NAN_BITS
+    );
+    assert_eq!(CanonF64::NEG_ZERO.same_value_zero(), CanonF64::POS_ZERO);
+
+    let both_zero = NumDomain {
+        intervals: vec![lyze_types::Interval::singleton(0.0)],
+        is_int: true,
+        nan: NanState::Absent,
+        zero_sign: ZeroSign::Both,
+    };
+    let both_zero_ty = store.refined_number(both_zero);
+    assert!(matches!(store.get(both_zero_ty), Ty::RefinedNumber(_)));
+    assert!(!store.is_assignable(both_zero_ty, pos_zero));
+
+    let falsy_bi = store.keep_falsy(TypeStore::BIGINT);
+    assert_eq!(
+        store
+            .as_bigint_domain(falsy_bi)
+            .and_then(|d| d.singleton_value()),
+        Some(0)
+    );
+    let tp0 = store.intern(Ty::TypeParam(0));
+    assert_ne!(store.keep_falsy(tp0), TypeStore::NEVER);
+    let tp1 = store.intern(Ty::TypeParam(1));
+    assert!(!store.is_assignable(TypeStore::STRING, tp1));
+    assert!(!store.is_assignable(tp1, TypeStore::NUMBER));
+
+    let mut arr_s = TypeStore::STRING;
+    let mut arr_n = TypeStore::NUMBER;
+    for _ in 0..20 {
+        arr_s = store.array(arr_s);
+        arr_n = store.array(arr_n);
+    }
+    assert!(!store.is_assignable(arr_s, arr_n));
+
+    let huge = NumDomain::singleton(1e308);
+    let sum_huge = huge.add(&huge);
+    assert!(!sum_huge.is_bottom());
+    assert!(!sum_huge.is_int);
+    assert!(sum_huge.has_pos_inf());
+    let big_mul = NumDomain::singleton(1e200);
+    let prod_big = big_mul.mul(&big_mul);
+    assert!(!prod_big.is_bottom());
+    assert!(!prod_big.is_int);
+    let one_div_neg_zero = NumDomain::singleton(1.0).div(&NumDomain::singleton(-0.0));
+    assert_eq!(one_div_neg_zero.intervals.len(), 1);
+    assert!(matches!(
+        one_div_neg_zero.intervals[0].lo.val,
+        BoundVal::NegInf
+    ));
+    assert!(matches!(
+        one_div_neg_zero.intervals[0].hi.val,
+        BoundVal::NegInf
+    ));
+    assert!(one_div_neg_zero.intervals[0].lo.inclusive);
+    assert!(one_div_neg_zero.intervals[0].hi.inclusive);
+    let one_pow_inf = NumDomain::singleton(1.0).pow(&NumDomain::pos_inf());
+    assert!(one_pow_inf.is_pure_nan());
+    let neg_one_pow_inf = NumDomain::singleton(-1.0).pow(&NumDomain::pos_inf());
+    assert!(neg_one_pow_inf.is_pure_nan());
+    let neg_base_frac_exp = NumDomain::closed(-2.0, 2.0, false, NanState::Absent)
+        .pow(&NumDomain::closed(0.5, 1.5, false, NanState::Absent));
+    assert_eq!(neg_base_frac_exp.nan, NanState::Explicit);
+
+    let shl_pos = BigIntDomain::singleton(1).shl(&BigIntDomain::singleton(127));
+    assert!(!shl_pos.contains(-1) && !shl_pos.contains(0));
+    let shl_neg = BigIntDomain::singleton(-1).shl(&BigIntDomain::singleton(127));
+    assert!(!shl_neg.contains(1) && !shl_neg.contains(0));
+
+    let mut bdd = BddArena::new();
+    let mut cur = GuardId::TRUE;
+    for i in 0..200u16 {
+        let a = bdd.atom(GuardAtom::Truthy(SymId(i)));
+        cur = bdd.and(cur, a);
+    }
+    assert_eq!(cur, GuardId::UNKNOWN);
+    assert_eq!(bdd.not(cur), GuardId::UNKNOWN);
+
+    let types = build_matrix_types(&mut store);
+    for (i, &a) in types.iter().enumerate() {
+        for &b in &types[i..] {
+            let mab = store.meet(a, b);
+            let mba = store.meet(b, a);
+            if a != TypeStore::ERROR && b != TypeStore::ERROR && mab != TypeStore::NEVER {
+                assert!(
+                    store.is_assignable(mab, mba) && store.is_assignable(mba, mab),
+                    "meet commutativity failed for ({:?}, {:?}): {:?} vs {:?}",
+                    store.get(a),
+                    store.get(b),
+                    store.get(mab),
+                    store.get(mba)
+                );
+            }
+        }
+    }
+}

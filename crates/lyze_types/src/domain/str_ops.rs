@@ -166,7 +166,9 @@ impl StrDomain {
             && lo_b.val.is_finite()
             && lo_b.val.as_f64() >= 1.0
         {
-            let min_val = if self.excludes_lit.iter().any(|e| &**e == "0") {
+            let is_single_digit =
+                lo_b.val.as_f64() == 1.0 && hi_b.val.is_finite() && hi_b.val.as_f64() == 1.0;
+            let min_val = if is_single_digit && self.excludes_lit.iter().any(|e| &**e == "0") {
                 1.0
             } else {
                 0.0
@@ -177,11 +179,13 @@ impl StrDomain {
                     if max_len <= 15.0 {
                         let max_val = 10f64.powi(max_len as i32) - 1.0;
                         Bound::finite(max_val, true)
-                    } else {
+                    } else if max_len < 309.0 {
                         Bound::pos_inf(false)
+                    } else {
+                        Bound::pos_inf(true)
                     }
                 }
-                _ => Bound::pos_inf(false),
+                _ => Bound::pos_inf(true),
             };
             return NumDomain::range(
                 Bound::finite(min_val, true),

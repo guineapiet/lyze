@@ -1,4 +1,6 @@
-use crate::domain::{BigIntDomain, NanState, NumDomain, StrDomain};
+use rustc_hash::FxHashSet;
+
+use crate::domain::{BigIntDomain, NumDomain, StrDomain};
 
 use super::{Ty, TypeId, TypeStore};
 
@@ -247,6 +249,16 @@ impl TypeStore {
                     Self::NEVER
                 }
             }
+            Ty::BigInt => self.refined_bigint(BigIntDomain::singleton(0)),
+            Ty::TypeParam(idx) => {
+                if let Some(bound) = self.type_param_bound(idx)
+                    && self.keep_falsy(bound) == Self::NEVER
+                {
+                    Self::NEVER
+                } else {
+                    id
+                }
+            }
             Ty::Number => Self::NUMBER,
             Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown => id,
             Ty::Union(members) => {
@@ -258,38 +270,52 @@ impl TypeStore {
     }
 
     pub fn is_assignable(&self, src: TypeId, dst: TypeId) -> bool {
-        self.is_assignable_inner(src, dst, 0)
+        let mut visited = FxHashSet::default();
+        self.is_assignable_inner(src, dst, &mut visited, 0)
     }
 
-    pub(super) fn is_assignable_inner(&self, src: TypeId, dst: TypeId, depth: usize) -> bool {
-        if src == dst || depth > 16 {
+    pub(super) fn is_assignable_inner(
+        &self,
+        src: TypeId,
+        dst: TypeId,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) -> bool {
+        if src == dst {
             return true;
         }
+        if depth > 256 {
+            return false;
+        }
+        if !visited.insert((src, dst)) {
+            return true;
+        }
+        let res = self.is_assignable_step(src, dst, visited, depth);
+        if !res {
+            visited.remove(&(src, dst));
+        }
+        res
+    }
+
+    fn is_assignable_step(
+        &self,
+        src: TypeId,
+        dst: TypeId,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) -> bool {
         let u_src = self.unwrap_recursive_alias(src);
         let u_dst = self.unwrap_recursive_alias(dst);
         if u_src != src || u_dst != dst {
-            return self.is_assignable_inner(u_src, u_dst, depth + 1);
+            return self.is_assignable_inner(u_src, u_dst, visited, depth + 1);
         }
         let s = self.get(src);
         let d = self.get(dst);
 
-        if let Ty::TypeParam(idx) = s
-            && let Some(bound) = self.type_param_bound(*idx)
-            && self.is_assignable_inner(bound, dst, depth + 1)
-        {
+        if matches!(s, Ty::Never | Ty::Any | Ty::Dynamic(_) | Ty::Error) {
             return true;
         }
-
-        if matches!(
-            s,
-            Ty::Never | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)
-        ) {
-            return true;
-        }
-        if matches!(
-            d,
-            Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_)
-        ) {
+        if matches!(d, Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error) {
             return true;
         }
         if matches!(d, Ty::Never) {
@@ -302,12 +328,12 @@ impl TypeStore {
         if let Ty::Union(src_members) = s {
             return src_members
                 .iter()
-                .all(|&m| self.is_assignable_inner(m, dst, depth + 1));
+                .all(|&m| self.is_assignable_inner(m, dst, visited, depth + 1));
         }
         if let Ty::Union(dst_members) = d {
             if dst_members
                 .iter()
-                .any(|&m| self.is_assignable_inner(src, m, depth + 1))
+                .any(|&m| self.is_assignable_inner(src, m, visited, depth + 1))
             {
                 return true;
             }
@@ -315,12 +341,22 @@ impl TypeStore {
                 && let Ty::Union(src_elems) = self.get(*se)
                 && src_elems.iter().all(|&em| {
                     dst_members.iter().any(|&dm| {
-                        matches!(self.get(dm), Ty::Array(de) if self.is_assignable_inner(em, *de, depth + 1))
+                        matches!(self.get(dm), Ty::Array(de) if self.is_assignable_inner(em, *de, visited, depth + 1))
                     })
                 })
             {
                 return true;
             }
+            return false;
+        }
+
+        if let Ty::TypeParam(idx) = s {
+            if let Some(bound) = self.type_param_bound(*idx) {
+                return self.is_assignable_inner(bound, dst, visited, depth + 1);
+            }
+            return false;
+        }
+        if matches!(d, Ty::TypeParam(_)) {
             return false;
         }
 
@@ -332,7 +368,7 @@ impl TypeStore {
                 NumDomain::singleton(f64::from_bits(*bits)).is_subset(d)
             }
             (Ty::RefinedNumber(d), Ty::NumberLiteral(bits)) => {
-                d.nan == NanState::Absent && d.singleton_f64() == Some(*bits)
+                d.exact_singleton_f64() == Some(*bits)
             }
             (Ty::RefinedNumber(a), Ty::RefinedNumber(b)) => a.is_subset(b),
             (Ty::StringLiteral(_), Ty::String) => true,
@@ -349,17 +385,19 @@ impl TypeStore {
             (Ty::RefinedSymbol(a), Ty::RefinedSymbol(b)) => a.is_subset(b),
             (Ty::BoolLiteral(_), Ty::Boolean) => true,
             (Ty::Undefined, Ty::Void) => true,
-            (Ty::Array(se), Ty::Array(de)) => self.is_assignable_inner(*se, *de, depth + 1),
+            (Ty::Array(se), Ty::Array(de)) => {
+                self.is_assignable_inner(*se, *de, visited, depth + 1)
+            }
             (Ty::Tuple(se), Ty::Tuple(de)) => {
                 se.len() == de.len()
                     && se
                         .iter()
                         .zip(de.iter())
-                        .all(|(&a, &b)| self.is_assignable_inner(a, b, depth + 1))
+                        .all(|(&a, &b)| self.is_assignable_inner(a, b, visited, depth + 1))
             }
             (Ty::Tuple(se), Ty::Array(de)) => se
                 .iter()
-                .all(|&a| self.is_assignable_inner(a, *de, depth + 1)),
+                .all(|&a| self.is_assignable_inner(a, *de, visited, depth + 1)),
             (
                 Ty::Array(_)
                 | Ty::Tuple(_)
@@ -402,16 +440,18 @@ impl TypeStore {
                                 | "Float32Array"
                                 | "Float64Array"
                         )
-                }) && self.is_assignable_inner(TypeStore::NUMBER, *de, depth + 1) =>
+                }) && self.is_assignable_inner(TypeStore::NUMBER, *de, visited, depth + 1) =>
             {
                 true
             }
-            (Ty::Promise(si), Ty::Promise(di)) => self.is_assignable_inner(*si, *di, depth + 1),
-            (Ty::Map(sk, sv), Ty::Map(dk, dv)) => {
-                self.is_assignable_inner(*sk, *dk, depth + 1)
-                    && self.is_assignable_inner(*sv, *dv, depth + 1)
+            (Ty::Promise(si), Ty::Promise(di)) => {
+                self.is_assignable_inner(*si, *di, visited, depth + 1)
             }
-            (Ty::Set(se), Ty::Set(de)) => self.is_assignable_inner(*se, *de, depth + 1),
+            (Ty::Map(sk, sv), Ty::Map(dk, dv)) => {
+                self.is_assignable_inner(*sk, *dk, visited, depth + 1)
+                    && self.is_assignable_inner(*sv, *dv, visited, depth + 1)
+            }
+            (Ty::Set(se), Ty::Set(de)) => self.is_assignable_inner(*se, *de, visited, depth + 1),
             (Ty::Callable(sc), Ty::Callable(dc)) => {
                 if !dc.call_sigs.is_empty() {
                     if sc.call_sigs.is_empty() {
@@ -420,7 +460,7 @@ impl TypeStore {
                     let calls_ok = dc.call_sigs.iter().all(|df| {
                         sc.call_sigs
                             .iter()
-                            .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
+                            .any(|sf| self.is_fn_assignable(sf, df, visited, depth + 1))
                     });
                     if !calls_ok {
                         return false;
@@ -432,7 +472,7 @@ impl TypeStore {
                     let ctors_ok = dc.ctor_sigs.iter().all(|df| {
                         sc.ctor_sigs
                             .iter()
-                            .any(|sf| self.is_fn_assignable(sf, df, depth + 1))
+                            .any(|sf| self.is_fn_assignable(sf, df, visited, depth + 1))
                     });
                     if !ctors_ok {
                         return false;
@@ -440,7 +480,7 @@ impl TypeStore {
                 }
                 for dprop in &dc.static_props {
                     if let Some(sprop) = sc.static_props.iter().find(|p| p.name == dprop.name) {
-                        if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                        if !self.is_assignable_inner(sprop.ty, dprop.ty, visited, depth + 1) {
                             return false;
                         }
                     } else if !dprop.optional {
@@ -452,7 +492,7 @@ impl TypeStore {
             (Ty::Callable(sc), Ty::Object(do_)) if do_.nominal.is_none() => {
                 for dprop in &do_.properties {
                     if let Some(sprop) = sc.static_props.iter().find(|p| p.name == dprop.name) {
-                        if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                        if !self.is_assignable_inner(sprop.ty, dprop.ty, visited, depth + 1) {
                             return false;
                         }
                     } else if !dprop.optional {
@@ -467,16 +507,17 @@ impl TypeStore {
                     && !matches!(src_ty, Ty::Callable(_)) =>
             {
                 let (dest_elem, dest_is_async) = self.extract_iterable_target_elem(do_).unwrap();
-                if self.is_iterable_assignable(src_ty, dest_elem, dest_is_async, depth + 1) {
+                if self.is_iterable_assignable(src_ty, dest_elem, dest_is_async, visited, depth + 1)
+                {
                     return true;
                 }
                 if let Ty::Object(so) = src_ty {
-                    return self.is_object_assignable_to_object(so, do_, depth + 1);
+                    return self.is_object_assignable_to_object(so, do_, visited, depth + 1);
                 }
                 false
             }
             (Ty::Object(so), Ty::Object(do_)) => {
-                self.is_object_assignable_to_object(so, do_, depth)
+                self.is_object_assignable_to_object(so, do_, visited, depth)
             }
             _ => false,
         }

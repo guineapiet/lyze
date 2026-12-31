@@ -74,7 +74,7 @@ pub(super) fn collect_loop_thresholds(hir: &HirUnit) -> Vec<f64> {
         }
     }
     ts.sort_by(|a, b| a.total_cmp(b));
-    ts.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    ts.dedup_by(|a, b| lyze_hir::CanonF64::from_f64(*a) == lyze_hir::CanonF64::from_f64(*b));
     ts
 }
 

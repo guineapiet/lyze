@@ -1,5 +1,3 @@
-use crate::domain::NanState;
-
 use super::{Ty, TypeId, TypeStore};
 
 impl TypeStore {
@@ -12,7 +10,7 @@ impl TypeStore {
             return a;
         }
         if depth > 16 {
-            return b;
+            return Self::NEVER;
         }
         let ta = self.get(a).clone();
         let tb = self.get(b).clone();
@@ -37,7 +35,7 @@ impl TypeStore {
                 return self.array(a);
             }
             if matches!(tb, Ty::Any | Ty::Dynamic(_)) {
-                return a;
+                return a.min(b);
             }
             return b;
         }
@@ -70,9 +68,7 @@ impl TypeStore {
             if d.is_bottom() {
                 return Self::NEVER;
             }
-            if let Some(bits) = d.singleton_f64()
-                && d.nan == NanState::Absent
-            {
+            if let Some(bits) = d.exact_singleton_f64() {
                 return self.number_lit(bits);
             }
             return self.refined_number(d);
@@ -96,35 +92,43 @@ impl TypeStore {
             return self.refined_bigint(d);
         }
 
+        if let (Ty::TypeParam(i), Ty::TypeParam(j)) = (ta.clone(), tb.clone())
+            && i != j
+        {
+            match (self.type_param_bound(i), self.type_param_bound(j)) {
+                (Some(bi), Some(bj)) => return self.meet_inner(bi, bj, depth + 1),
+                _ => return Self::NEVER,
+            }
+        }
         if let Ty::TypeParam(idx) = ta {
             if let Some(bound) = self.type_param_bound(idx) {
                 if self.is_disjoint(bound, b) {
                     return Self::NEVER;
                 }
-                if self.is_assignable(bound, b) {
+                if self.is_assignable(bound, b) || self.is_gradual(b) {
                     return a;
                 }
-                return self.meet_inner(bound, b, depth + 1);
+                return Self::NEVER;
             }
-            if !self.is_gradual(b) {
-                return b;
+            if self.is_gradual(b) {
+                return a;
             }
-            return a;
+            return Self::NEVER;
         }
         if let Ty::TypeParam(idx) = tb {
             if let Some(bound) = self.type_param_bound(idx) {
                 if self.is_disjoint(a, bound) {
                     return Self::NEVER;
                 }
-                if self.is_assignable(bound, a) {
+                if self.is_assignable(bound, a) || self.is_gradual(a) {
                     return b;
                 }
-                return self.meet_inner(a, bound, depth + 1);
+                return Self::NEVER;
             }
-            if !self.is_gradual(a) {
-                return a;
+            if self.is_gradual(a) {
+                return b;
             }
-            return b;
+            return Self::NEVER;
         }
 
         if self.is_assignable(a, b) {
@@ -171,7 +175,14 @@ impl TypeStore {
                 (Some(n), None) | (None, Some(n)) => Some(n),
                 (None, None) => None,
             };
-            let nominal = oa.nominal.or(ob.nominal);
+            let nominal = match (oa.nominal, ob.nominal) {
+                (Some(na), Some(nb)) if na == nb => Some(na),
+                (Some(na), Some(nb)) if self.is_nominal_subtype(na, nb) => Some(na),
+                (Some(na), Some(nb)) if self.is_nominal_subtype(nb, na) => Some(nb),
+                (Some(_), Some(_)) => return Self::NEVER,
+                (Some(n), None) | (None, Some(n)) => Some(n),
+                (None, None) => None,
+            };
             let open = oa.open && ob.open;
             return self.object_with_init(
                 props,
@@ -183,6 +194,6 @@ impl TypeStore {
             );
         }
 
-        b
+        Self::NEVER
     }
 }

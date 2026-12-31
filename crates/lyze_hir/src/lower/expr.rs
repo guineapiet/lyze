@@ -1,4 +1,4 @@
-use lyze_syntax::TextSpan;
+use lyze_syntax::{CanonF64, TextSpan};
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionBody, AssignmentOperator, BinaryOperator,
     CallExpression, ChainElement, Expression, LogicalOperator, ObjectPropertyKind, PropertyKey,
@@ -14,13 +14,7 @@ use crate::hir::{
 use super::{Lowerer, property_key_static_name, string_literal_value};
 
 fn canonical_f64_bits(value: f64) -> u64 {
-    if value.is_nan() {
-        f64::NAN.to_bits()
-    } else if value == 0.0 {
-        0.0f64.to_bits()
-    } else {
-        value.to_bits()
-    }
+    CanonF64::from_f64(value).bits()
 }
 
 fn map_unary_op(op: UnaryOperator) -> UnaryOp {

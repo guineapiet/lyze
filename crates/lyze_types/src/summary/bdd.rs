@@ -24,6 +24,10 @@ impl BddArena {
         g == GuardId::TRUE
     }
 
+    pub fn is_unknown(&self, g: GuardId) -> bool {
+        g == GuardId::UNKNOWN
+    }
+
     pub fn intern_atom(&mut self, atom: GuardAtom) -> u16 {
         if let Some(idx) = self.atoms.iter().position(|a| a == &atom) {
             return idx as u16;
@@ -42,12 +46,12 @@ impl BddArena {
             .iter()
             .position(|n| n.atom_idx == atom_idx && n.low == low && n.high == high)
         {
-            return GuardId((idx + 2) as u16);
+            return GuardId((idx + 3) as u16);
         }
         if self.nodes.len() >= MAX_BDD_NODES {
-            return GuardId::TRUE;
+            return GuardId::UNKNOWN;
         }
-        let id = GuardId((self.nodes.len() + 2) as u16);
+        let id = GuardId((self.nodes.len() + 3) as u16);
         self.nodes.push(BddNode {
             atom_idx,
             low,
@@ -57,10 +61,10 @@ impl BddArena {
     }
 
     pub fn node(&self, g: GuardId) -> Option<&BddNode> {
-        if g.0 < 2 {
+        if g.0 < 3 {
             None
         } else {
-            self.nodes.get((g.0 - 2) as usize)
+            self.nodes.get((g.0 - 3) as usize)
         }
     }
 
@@ -76,17 +80,20 @@ impl BddArena {
         if g == GuardId::TRUE {
             return GuardId::FALSE;
         }
+        if g == GuardId::UNKNOWN {
+            return GuardId::UNKNOWN;
+        }
         let Some(node) = self.node(g).cloned() else {
-            return GuardId::TRUE;
+            return GuardId::UNKNOWN;
         };
         let low = self.not(node.low);
         let high = self.not(node.high);
         self.mk_node(node.atom_idx, low, high)
     }
 
-    fn atom_key(&self, idx: u16) -> (u16, u8, String) {
+    fn atom_key(&self, idx: u16) -> (u16, u8, String, u16) {
         let a = &self.atoms[idx as usize];
-        (a.primary_sym().0, a.kind_rank(), a.detail_key())
+        (a.primary_sym().0, a.kind_rank(), a.detail_key(), idx)
     }
 
     pub fn and(&mut self, a: GuardId, b: GuardId) -> GuardId {
@@ -124,6 +131,9 @@ impl BddArena {
             if b == GuardId::TRUE {
                 return a;
             }
+            if a == GuardId::UNKNOWN || b == GuardId::UNKNOWN {
+                return GuardId::UNKNOWN;
+            }
             if a == b {
                 return a;
             }
@@ -136,6 +146,9 @@ impl BddArena {
             }
             if b == GuardId::FALSE {
                 return a;
+            }
+            if a == GuardId::UNKNOWN || b == GuardId::UNKNOWN {
+                return GuardId::UNKNOWN;
             }
             if a == b {
                 return a;
@@ -175,7 +188,7 @@ impl BddArena {
     }
 
     pub fn collect_atoms(&self, g: GuardId, out: &mut Vec<u16>) {
-        if g.0 < 2 {
+        if g.0 < 3 {
             return;
         }
         let Some(node) = self.node(g) else {
@@ -234,6 +247,7 @@ impl BddArena {
         let mut guard_map: HashMap<GuardId, GuardId> = HashMap::new();
         guard_map.insert(GuardId::FALSE, GuardId::FALSE);
         guard_map.insert(GuardId::TRUE, GuardId::TRUE);
+        guard_map.insert(GuardId::UNKNOWN, GuardId::UNKNOWN);
 
         fn rebuild_node(
             old_bdd: &BddArena,
@@ -246,10 +260,10 @@ impl BddArena {
                 return mapped;
             }
             let Some(node) = old_bdd.node(g) else {
-                return GuardId::TRUE;
+                return GuardId::UNKNOWN;
             };
             let Some(&new_atom) = atom_map.get(&node.atom_idx) else {
-                return GuardId::TRUE;
+                return GuardId::UNKNOWN;
             };
             let low = rebuild_node(old_bdd, new_bdd, atom_map, guard_map, node.low);
             let high = rebuild_node(old_bdd, new_bdd, atom_map, guard_map, node.high);
@@ -271,7 +285,7 @@ impl BddArena {
 
     pub fn extract_conjuncts(&self, g: GuardId) -> Vec<GuardAtom> {
         let mut out = Vec::new();
-        if g.0 < 2 {
+        if g.0 < 3 {
             return out;
         }
         let mut cur = g;
@@ -295,7 +309,7 @@ impl BddArena {
 
     pub fn extract_signed_conjuncts(&self, g: GuardId) -> Vec<(GuardAtom, bool)> {
         let mut out = Vec::new();
-        if g.0 < 2 {
+        if g.0 < 3 {
             return out;
         }
         let mut cur = g;

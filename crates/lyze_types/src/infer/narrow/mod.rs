@@ -457,7 +457,15 @@ impl<'a> InferCtx<'a> {
                             .filter(|&m| {
                                 let has =
                                     lookup_member_on_type(&mut self.store, m, &prop_name).is_some();
-                                if truthy { has } else { !has }
+                                let is_optional = matches!(
+                                    self.store.get(m),
+                                    Ty::Object(o) if o.properties.iter().any(|p| p.name == prop_name && p.optional)
+                                );
+                                if truthy {
+                                    has
+                                } else {
+                                    !has || is_optional
+                                }
                             })
                             .collect();
                         if !kept.is_empty() {

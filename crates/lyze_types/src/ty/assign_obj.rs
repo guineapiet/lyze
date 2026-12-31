@@ -1,3 +1,5 @@
+use rustc_hash::FxHashSet;
+
 use super::{FnSig, ObjectTy, Ty, TypeId, TypeStore};
 
 impl TypeStore {
@@ -6,6 +8,7 @@ impl TypeStore {
         src: &Ty,
         dest_elem: TypeId,
         dest_is_async: bool,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
         depth: usize,
     ) -> bool {
         let dest_any = matches!(self.get(dest_elem), Ty::Unknown | Ty::Any);
@@ -14,17 +17,18 @@ impl TypeStore {
                 !dest_is_async
                     && (dest_any
                         || matches!(self.get(*e), Ty::Never)
-                        || self.is_assignable_inner(*e, dest_elem, depth))
+                        || self.is_assignable_inner(*e, dest_elem, visited, depth))
             }
             Ty::Tuple(items) => {
                 !dest_is_async
                     && (dest_any
                         || items
                             .iter()
-                            .all(|&i| self.is_assignable_inner(i, dest_elem, depth)))
+                            .all(|&i| self.is_assignable_inner(i, dest_elem, visited, depth)))
             }
             Ty::Set(e) => {
-                !dest_is_async && (dest_any || self.is_assignable_inner(*e, dest_elem, depth))
+                !dest_is_async
+                    && (dest_any || self.is_assignable_inner(*e, dest_elem, visited, depth))
             }
             Ty::Map(k, v) => {
                 if dest_is_async {
@@ -35,19 +39,20 @@ impl TypeStore {
                 }
                 match self.get(dest_elem) {
                     Ty::Tuple(dt) if dt.len() == 2 => {
-                        self.is_assignable_inner(*k, dt[0], depth)
-                            && self.is_assignable_inner(*v, dt[1], depth)
+                        self.is_assignable_inner(*k, dt[0], visited, depth)
+                            && self.is_assignable_inner(*v, dt[1], visited, depth)
                     }
                     Ty::Array(de) => {
-                        self.is_assignable_inner(*k, *de, depth)
-                            && self.is_assignable_inner(*v, *de, depth)
+                        self.is_assignable_inner(*k, *de, visited, depth)
+                            && self.is_assignable_inner(*v, *de, visited, depth)
                     }
                     _ => false,
                 }
             }
             Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => {
                 !dest_is_async
-                    && (dest_any || self.is_assignable_inner(TypeStore::STRING, dest_elem, depth))
+                    && (dest_any
+                        || self.is_assignable_inner(TypeStore::STRING, dest_elem, visited, depth))
             }
             Ty::Object(so) => {
                 if let Some(sn) = so.nominal
@@ -56,17 +61,28 @@ impl TypeStore {
                     let name = self.nominal_name(sn);
                     if !dest_is_async && crate::ty::is_numeric_typed_array_name(name) {
                         return dest_any
-                            || self.is_assignable_inner(TypeStore::NUMBER, dest_elem, depth);
+                            || self.is_assignable_inner(
+                                TypeStore::NUMBER,
+                                dest_elem,
+                                visited,
+                                depth,
+                            );
                     }
                     if !dest_is_async && matches!(name, "BigInt64Array" | "BigUint64Array") {
                         return dest_any
-                            || self.is_assignable_inner(TypeStore::BIGINT, dest_elem, depth);
+                            || self.is_assignable_inner(
+                                TypeStore::BIGINT,
+                                dest_elem,
+                                visited,
+                                depth,
+                            );
                     }
                 }
                 if let Some((src_elem, src_is_async)) = self.extract_iterable_target_elem(so)
                     && src_is_async == dest_is_async
                 {
-                    return dest_any || self.is_assignable_inner(src_elem, dest_elem, depth);
+                    return dest_any
+                        || self.is_assignable_inner(src_elem, dest_elem, visited, depth);
                 }
                 false
             }
@@ -78,6 +94,7 @@ impl TypeStore {
         &self,
         so: &ObjectTy,
         do_: &ObjectTy,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
         depth: usize,
     ) -> bool {
         if let Some(dn) = do_.nominal
@@ -145,18 +162,18 @@ impl TypeStore {
         }
         for dprop in &do_.properties {
             if let Some(sprop) = so.properties.iter().find(|p| p.name == dprop.name) {
-                if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
+                if !self.is_assignable_inner(sprop.ty, dprop.ty, visited, depth + 1) {
                     return false;
                 }
             } else if do_.nominal.is_none()
                 && let Some(sn) = so.nominal
                 && let Some(sty) = self.peek_nominal_member(sn, &dprop.name)
             {
-                if !self.is_assignable_inner(sty, dprop.ty, depth + 1) {
+                if !self.is_assignable_inner(sty, dprop.ty, visited, depth + 1) {
                     return false;
                 }
             } else if let Some(idx_ty) = so.string_index {
-                if !self.is_assignable_inner(idx_ty, dprop.ty, depth + 1) {
+                if !self.is_assignable_inner(idx_ty, dprop.ty, visited, depth + 1) {
                     return false;
                 }
             } else if !dprop.optional {
@@ -165,20 +182,20 @@ impl TypeStore {
         }
         if let Some(d_idx) = do_.string_index {
             if let Some(s_idx) = so.string_index {
-                if !self.is_assignable_inner(s_idx, d_idx, depth + 1) {
+                if !self.is_assignable_inner(s_idx, d_idx, visited, depth + 1) {
                     return false;
                 }
             } else if !so
                 .properties
                 .iter()
-                .all(|p| self.is_assignable_inner(p.ty, d_idx, depth + 1))
+                .all(|p| self.is_assignable_inner(p.ty, d_idx, visited, depth + 1))
             {
                 return false;
             }
         }
         if let Some(d_num) = do_.number_index
             && let Some(s_num) = so.number_index
-            && !self.is_assignable_inner(s_num, d_num, depth + 1)
+            && !self.is_assignable_inner(s_num, d_num, visited, depth + 1)
         {
             return false;
         }
@@ -231,9 +248,15 @@ impl TypeStore {
         false
     }
 
-    pub(super) fn is_fn_assignable(&self, src: &FnSig, dst: &FnSig, depth: usize) -> bool {
+    pub(super) fn is_fn_assignable(
+        &self,
+        src: &FnSig,
+        dst: &FnSig,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) -> bool {
         if !matches!(self.get(dst.ret), Ty::Void)
-            && !self.is_assignable_inner(src.ret, dst.ret, depth)
+            && !self.is_assignable_inner(src.ret, dst.ret, visited, depth)
         {
             return false;
         }
@@ -246,7 +269,7 @@ impl TypeStore {
                 let ok = if sp.optional {
                     self.is_assignable_to_optional(dp.ty, sp.ty)
                 } else {
-                    self.is_assignable_inner(dp.ty, sp.ty, depth)
+                    self.is_assignable_inner(dp.ty, sp.ty, visited, depth)
                 };
                 if !ok {
                     return false;
@@ -255,7 +278,7 @@ impl TypeStore {
                 let ok = if sp.optional {
                     self.is_assignable_to_optional(dr, sp.ty)
                 } else {
-                    self.is_assignable_inner(dr, sp.ty, depth)
+                    self.is_assignable_inner(dr, sp.ty, visited, depth)
                 };
                 if !ok {
                     return false;

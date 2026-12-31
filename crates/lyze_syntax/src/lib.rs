@@ -1,11 +1,14 @@
 #![deny(unsafe_code)]
 
+mod canon_f64;
 mod html;
 mod ide_scan;
 mod importmap;
 mod js;
 mod jsdoc;
 mod span;
+
+pub use canon_f64::CanonF64;
 
 pub use html::{
     BaseHref, HtmlParseResult, HtmlSourceMap, HtmlStructure, ScriptDescriptor, ScriptKind,

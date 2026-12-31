@@ -447,14 +447,33 @@ impl BigIntDomain {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
         }
-        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value())
-            && (0..=256).contains(&b)
-            && let Some(res) = a.checked_shl(b as u32)
-        {
-            Self::singleton(res)
-        } else {
-            Self::top()
+        if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value()) {
+            if a == 0 {
+                return Self::singleton(0);
+            }
+            if b == 0 {
+                return Self::singleton(a);
+            }
+            if (1..=126).contains(&b)
+                && let Some(res) = a.checked_mul(1i128 << (b as u32))
+            {
+                return Self::singleton(res);
+            }
+            if b > 0 {
+                return if a > 0 {
+                    Self::from_intervals(vec![BigIntInterval {
+                        lo: Some(1),
+                        hi: None,
+                    }])
+                } else {
+                    Self::from_intervals(vec![BigIntInterval {
+                        lo: None,
+                        hi: Some(-1),
+                    }])
+                };
+            }
         }
+        Self::top()
     }
 
     pub fn shr(&self, other: &Self) -> Self {
@@ -462,13 +481,14 @@ impl BigIntDomain {
             return Self::bottom();
         }
         if let (Some(a), Some(b)) = (self.singleton_value(), other.singleton_value())
-            && (0..=256).contains(&b)
-            && let Some(res) = a.checked_shr(b as u32)
+            && b >= 0
         {
-            Self::singleton(res)
-        } else {
-            Self::top()
+            if b >= 127 {
+                return Self::singleton(if a < 0 { -1 } else { 0 });
+            }
+            return Self::singleton(a >> (b as u32));
         }
+        Self::top()
     }
 
     pub fn display(&self) -> String {

@@ -2,6 +2,7 @@ mod as_const;
 mod assign;
 mod object_lit;
 mod ops;
+mod ops_coercion;
 
 use std::collections::BTreeMap;
 

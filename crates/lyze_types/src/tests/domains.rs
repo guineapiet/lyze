@@ -127,7 +127,7 @@ fn slice2_loop_widening_string_regex_bigint_and_symbol() {
     );
     assert_eq!(
         binding_display(&hir_str, &res_str, "port"),
-        "number ([1, 99999], int)"
+        "number ([0, 99999], int)"
     );
 
     let (hir_bi, res_bi) = infer_js(
@@ -424,4 +424,40 @@ fn slice4_class_private_typestate_and_tuple_correlation() {
     );
     let _ = hir_tup;
     assert!(res_tup.diagnostics.is_empty());
+}
+
+#[test]
+fn slice_v1_promise_reject_typeparam_narrow_and_proxy() {
+    let (hir_rej, res_rej) = infer_js(
+        "/** @template T @param {T} x @returns {Promise<T>} */\nfunction maybeReject(x) {\n  if (!x) return Promise.reject(new Error('missing'));\n  return Promise.resolve(x);\n}\nconst p = Promise.reject(new Error('boom'));\n",
+        InferOptions::default(),
+    );
+    assert_eq!(binding_display(&hir_rej, &res_rej, "p"), "Promise<never>");
+    assert!(
+        res_rej.diagnostics.is_empty(),
+        "unexpected diags: {:?}",
+        res_rej.diagnostics
+    );
+
+    let (hir_clone, res_clone) = infer_js(
+        "/** @template T @param {T} entity @returns {T} */\nfunction cloneEntity(entity) {\n  if (Array.isArray(entity)) return /** @type {T} */ (entity.map((item) => cloneEntity(item)));\n  if (typeof entity === 'object' && entity !== null) {\n    /** @type {Record<string, unknown>} */\n    const out = {};\n    for (const [k, v] of Object.entries(entity)) { out[k] = Array.isArray(v) ? v.slice() : v; }\n    return /** @type {T} */ (out);\n  }\n  return entity;\n}\n/** @template {{ id: string }} T */\nclass Repo {\n  /** @type {Map<string, T>} */\n  #records = new Map();\n  /** @param {string} id @returns {T} */\n  getById(id) {\n    const rec = this.#records.get(id);\n    if (!rec) throw new Error('missing');\n    return cloneEntity(rec);\n  }\n}\n",
+        InferOptions::default(),
+    );
+    let _ = hir_clone;
+    assert!(
+        res_clone.diagnostics.is_empty(),
+        "unexpected diags: {:?}",
+        res_clone.diagnostics
+    );
+
+    let (hir_proxy, res_proxy) = infer_js(
+        "/** @template T @param {T} target @returns {T} */\nfunction wrap(target) {\n  return new Proxy(target, {});\n}\n",
+        InferOptions::default(),
+    );
+    let _ = hir_proxy;
+    assert!(
+        res_proxy.diagnostics.is_empty(),
+        "unexpected diags: {:?}",
+        res_proxy.diagnostics
+    );
 }

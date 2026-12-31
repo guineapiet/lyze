@@ -18,7 +18,7 @@ pub use crate::html::{
 };
 pub use crate::js::{unit_hir, unit_parse_mode, unit_source_map, unit_syntax_diagnostics};
 pub use lyze_syntax::{
-    BaseHref, DiagnosticLabel, DtsExport, HtmlSourceMap, HtmlStructure, ImportMapData,
+    BaseHref, CanonF64, DiagnosticLabel, DtsExport, HtmlSourceMap, HtmlStructure, ImportMapData,
     ImportMapDiagnostic, ImportMapDiagnosticSeverity, ImportMapSourceMap, JsDocInfo, JsDocParam,
     JsDocTemplateDecl, JsParseMode, ScriptDescriptor, ScriptKind, ScriptSpans, SyntaxDiagnostic,
     TextSpan, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp,

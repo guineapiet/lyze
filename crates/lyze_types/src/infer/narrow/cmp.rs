@@ -196,6 +196,14 @@ impl<'a> InferCtx<'a> {
                 cur
             };
         }
+        if let Ty::TypeParam(idx) = self.store.get(cur).clone() {
+            return match self.store.type_param_bound(idx) {
+                Some(bound) if self.narrow_by_typeof(bound, tag, eq) == TypeStore::NEVER => {
+                    TypeStore::NEVER
+                }
+                _ => cur,
+            };
+        }
         if let Ty::Union(members) = self.store.get(cur).clone() {
             let has_gradual = members
                 .iter()
@@ -203,6 +211,14 @@ impl<'a> InferCtx<'a> {
             let mut kept: Vec<TypeId> = members
                 .into_iter()
                 .filter(|&m| {
+                    if !eq && let Ty::TypeParam(idx) = self.store.get(m).clone() {
+                        return match self.store.type_param_bound(idx) {
+                            Some(bound) => {
+                                self.narrow_by_typeof(bound, tag, eq) != TypeStore::NEVER
+                            }
+                            None => true,
+                        };
+                    }
                     let matches_tag = self.matches_typeof_tag(m, tag);
                     if eq { matches_tag } else { !matches_tag }
                 })
@@ -266,9 +282,10 @@ impl<'a> InferCtx<'a> {
             .as_num_domain(rhs)
             .and_then(|d| d.singleton_f64())
         {
-            let nd = self.store.as_num_domain(cur).or_else(|| {
-                matches!(self.store.get(cur), Ty::Dynamic(_) | Ty::Unknown).then(NumDomain::top)
-            });
+            let nd = self
+                .store
+                .as_num_domain(cur)
+                .or_else(|| matches!(self.store.get(cur), Ty::Dynamic(_)).then(NumDomain::top));
             if let Some(nd) = nd {
                 let next_nd = nd.narrow_cmp(mask, f64::from_bits(c_bits));
                 let next = self.store.refined_number(next_nd);
@@ -313,7 +330,11 @@ impl<'a> InferCtx<'a> {
                     .into_iter()
                     .filter(|&m| {
                         let Some(pt) = lookup_member_on_type(&mut self.store, m, prop) else {
-                            return !eq;
+                            return if eq {
+                                matches!(self.store.get(rhs), Ty::Undefined)
+                            } else {
+                                true
+                            };
                         };
                         if eq {
                             !self.store.is_disjoint(pt, rhs)
@@ -357,7 +378,9 @@ impl<'a> InferCtx<'a> {
         let next = if matches!(self.store.get(cur), Ty::Error) {
             cur
         } else if eq {
-            if matches!(self.store.get(rhs), Ty::Null) {
+            if matches!(self.store.get(cur), Ty::TypeParam(_)) {
+                cur
+            } else if matches!(self.store.get(rhs), Ty::Null) {
                 TypeStore::NULL
             } else if matches!(self.store.get(rhs), Ty::Undefined) {
                 TypeStore::UNDEFINED

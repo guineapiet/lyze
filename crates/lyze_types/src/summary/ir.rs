@@ -18,6 +18,7 @@ pub struct GuardId(pub u16);
 impl GuardId {
     pub const FALSE: Self = Self(0);
     pub const TRUE: Self = Self(1);
+    pub const UNKNOWN: Self = Self(2);
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

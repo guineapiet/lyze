@@ -269,19 +269,14 @@ pub(crate) fn lower_ts_type_with_this(
         TSType::TSLiteralType(lit) => match &lit.literal {
             TSLiteral::BooleanLiteral(b) => TypeExpr::BoolLit(b.value),
             TSLiteral::NumericLiteral(n) => {
-                let norm = if n.value == 0.0 {
-                    0.0f64.to_bits()
-                } else {
-                    n.value.to_bits()
-                };
-                TypeExpr::NumberLit(norm)
+                TypeExpr::NumberLit(lyze_syntax::CanonF64::from_f64(n.value).bits())
             }
             TSLiteral::StringLiteral(s) => {
                 TypeExpr::StringLit(s.value.as_str().unwrap_or_default().into())
             }
             TSLiteral::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => {
                 if let oxc_ast::ast::Expression::NumericLiteral(n) = &u.argument {
-                    TypeExpr::NumberLit((-n.value).to_bits())
+                    TypeExpr::NumberLit(lyze_syntax::CanonF64::from_f64(-n.value).bits())
                 } else {
                     TypeExpr::Number
                 }

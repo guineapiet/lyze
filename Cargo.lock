@@ -937,6 +937,7 @@ dependencies = [
  "oxc_diagnostics",
  "oxc_parser",
  "oxc_span",
+ "serde",
 ]
 
 [[package]]

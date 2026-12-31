@@ -85,9 +85,13 @@ impl NumDomain {
         if has_inf_pair {
             nan = NanState::Explicit;
         }
+        let any_inclusive_inf = out.iter().any(|iv| {
+            (!iv.lo.val.is_finite() && iv.lo.inclusive)
+                || (!iv.hi.val.is_finite() && iv.hi.inclusive)
+        });
         let mut d = Self {
             intervals: out,
-            is_int: self.is_int && other.is_int,
+            is_int: self.is_int && other.is_int && !any_inclusive_inf,
             nan,
             zero_sign: ZeroSign::Both,
         };
@@ -185,9 +189,17 @@ impl NumDomain {
                 }
             }
         }
+        let any_inclusive_inf = out.iter().any(|iv| {
+            (!iv.lo.val.is_finite() && iv.lo.inclusive)
+                || (!iv.hi.val.is_finite() && iv.hi.inclusive)
+        });
         let mut d = Self {
             intervals: out,
-            is_int: self.is_int && other.is_int && self.is_all_finite() && other.is_all_finite(),
+            is_int: self.is_int
+                && other.is_int
+                && self.is_all_finite()
+                && other.is_all_finite()
+                && !any_inclusive_inf,
             nan,
             zero_sign: ZeroSign::Both,
         };
@@ -206,6 +218,9 @@ impl NumDomain {
             || (self.is_only_inf() && other.is_only_inf())
         {
             return Self::explicit_nan();
+        }
+        if let (Some(a), Some(b)) = (self.exact_singleton_f64(), other.exact_singleton_f64()) {
+            return Self::singleton(f64::from_bits(a) / f64::from_bits(b));
         }
         let mut nan = self.nan.max(other.nan);
         if other.contains_finite(0.0) {
@@ -326,20 +341,49 @@ impl NumDomain {
         if self.is_bottom() || other.is_bottom() {
             return Self::bottom();
         }
-        if let (Some(a), Some(b)) = (self.singleton_f64(), other.singleton_f64()) {
-            let res = f64::from_bits(a).powf(f64::from_bits(b));
-            return Self::singleton(res);
+        if (other.is_only_pos_inf() || other.is_only_neg_inf())
+            && self
+                .exact_singleton_f64()
+                .is_some_and(|b| f64::from_bits(b).abs() == 1.0)
+        {
+            return Self::explicit_nan();
+        }
+        if let (Some(a), Some(b)) = (self.exact_singleton_f64(), other.exact_singleton_f64()) {
+            let base = f64::from_bits(a);
+            let exp = f64::from_bits(b);
+            if exp == 0.0 {
+                return Self::singleton(1.0);
+            }
+            if exp.is_nan() {
+                return Self::explicit_nan();
+            }
+            if exp.is_infinite() && base.abs() == 1.0 {
+                return Self::explicit_nan();
+            }
+            return Self::singleton(base.powf(exp));
         }
         if let Some(exp_bits) = other.singleton_f64() {
             let exp = f64::from_bits(exp_bits);
             if exp == 2.0 {
                 return self.mul(self);
             }
+            if exp == 0.0 {
+                return Self::singleton(1.0);
+            }
+        }
+        let mut nan = self.nan.max(other.nan);
+        if (other.has_pos_inf() || other.has_neg_inf())
+            && (self.contains_finite(1.0) || self.contains_finite(-1.0))
+        {
+            nan = NanState::Explicit;
+        }
+        if self.min_bound().is_some_and(|b| b.val.as_f64() < 0.0) && !other.is_int {
+            nan = NanState::Explicit;
         }
         Self {
             intervals: vec![Interval::all()],
             is_int: false,
-            nan: self.nan.max(other.nan),
+            nan,
             zero_sign: ZeroSign::Both,
         }
     }
@@ -634,7 +678,7 @@ impl NumDomain {
         d
     }
 
-    fn has_pos_inf(&self) -> bool {
+    pub fn has_pos_inf(&self) -> bool {
         self.intervals
             .iter()
             .any(|iv| matches!(iv.hi.val, BoundVal::PosInf) && iv.hi.inclusive)

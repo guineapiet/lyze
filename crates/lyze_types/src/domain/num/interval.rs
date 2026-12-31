@@ -128,9 +128,31 @@ impl Bound {
 }
 
 pub(crate) fn format_num(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".to_string();
+    }
     if n == 0.0 {
-        "0".to_string()
-    } else if n.fract() == 0.0 && n.is_finite() && n.abs() < 1e20 {
+        return "0".to_string();
+    }
+    if n.is_infinite() {
+        return if n.is_sign_negative() {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        };
+    }
+    let abs = n.abs();
+    if !(1e-6..1e21).contains(&abs) {
+        let s = format!("{n:e}");
+        if let Some((mant, exp_str)) = s.split_once('e')
+            && let Ok(exp) = exp_str.parse::<i32>()
+        {
+            let sign = if exp >= 0 { "+" } else { "" };
+            return format!("{mant}e{sign}{exp}");
+        }
+        return s;
+    }
+    if n.fract() == 0.0 && abs < 1e21 {
         format!("{n:.0}")
     } else {
         format!("{n}")

@@ -22,11 +22,31 @@ pub enum Truth3 {
 }
 
 impl Truth3 {
-    fn or(self, other: Self) -> Self {
+    pub fn or(self, other: Self) -> Self {
         match (self, other) {
             (Self::True, _) | (_, Self::True) => Self::True,
             (Self::False, Self::False) => Self::False,
             _ => Self::Maybe,
+        }
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::False, _) | (_, Self::False) => Self::False,
+            (Self::True, Self::True) => Self::True,
+            _ => Self::Maybe,
+        }
+    }
+}
+
+impl std::ops::Not for Truth3 {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        match self {
+            Self::True => Self::False,
+            Self::False => Self::True,
+            Self::Maybe => Self::Maybe,
         }
     }
 }
@@ -59,7 +79,7 @@ pub fn eval_fn_summary_with_this(
     if depth >= MAX_INSTANTIATION_DEPTH {
         return CallEvalResult {
             ret: TypeStore::UNKNOWN,
-            throw_state: ThrowState::Never,
+            throw_state: ThrowState::May(Vec::new()),
             domain_throws: Vec::new(),
             post_narrowings: Vec::new(),
             heap_delta: Vec::new(),

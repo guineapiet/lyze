@@ -19,6 +19,9 @@ pub(super) fn eval_guard_memo(
     if g == GuardId::TRUE {
         return Truth3::True;
     }
+    if g == GuardId::UNKNOWN {
+        return Truth3::Maybe;
+    }
     if let Some(&cached) = memo.get(&g) {
         return cached;
     }
@@ -400,7 +403,7 @@ pub(super) fn refine_sym_under_guard(
     s: SymId,
     ty: TypeId,
 ) -> TypeId {
-    if g.0 < 2 {
+    if g.0 < 3 {
         return ty;
     }
     let Some(mut nd) = store.as_num_domain(ty) else {

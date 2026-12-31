@@ -304,7 +304,26 @@ impl NumDomain {
 
     pub fn singleton_f64(&self) -> Option<u64> {
         if self.nan == NanState::Absent && self.intervals.len() == 1 {
-            return self.intervals[0].is_singleton();
+            let bits = self.intervals[0].is_singleton()?;
+            if bits == 0 && self.zero_sign == ZeroSign::Neg {
+                return Some(0x8000_0000_0000_0000);
+            }
+            return Some(bits);
+        }
+        None
+    }
+
+    pub fn exact_singleton_f64(&self) -> Option<u64> {
+        if self.nan == NanState::Absent && self.intervals.len() == 1 {
+            let bits = self.intervals[0].is_singleton()?;
+            if bits == 0 {
+                return match self.zero_sign {
+                    ZeroSign::Pos => Some(0x0000_0000_0000_0000),
+                    ZeroSign::Neg => Some(0x8000_0000_0000_0000),
+                    ZeroSign::Both => None,
+                };
+            }
+            return Some(bits);
         }
         None
     }
@@ -385,6 +404,13 @@ impl NumDomain {
             return false;
         }
         if self.nan > other.nan {
+            return false;
+        }
+        if self.contains_finite(0.0)
+            && other.contains_finite(0.0)
+            && other.zero_sign != ZeroSign::Both
+            && self.zero_sign != other.zero_sign
+        {
             return false;
         }
         self.intervals

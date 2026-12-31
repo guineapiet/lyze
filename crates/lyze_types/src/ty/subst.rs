@@ -52,9 +52,7 @@ impl TypeStore {
         }
         match (self.get(pattern).clone(), self.get(actual).clone()) {
             (Ty::TypeParam(i), actual_ty) => {
-                if matches!(actual_ty, Ty::Never | Ty::Unknown)
-                    || matches!(actual_ty, Ty::TypeParam(j) if j == i)
-                {
+                if matches!(actual_ty, Ty::Never | Ty::Unknown) {
                     return;
                 }
                 let bound = if !allow_literals && depth == 0 {

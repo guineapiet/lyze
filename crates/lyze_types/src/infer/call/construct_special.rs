@@ -470,6 +470,9 @@ impl<'a> InferCtx<'a> {
             o.open = true;
             return Some(self.store.intern(Ty::Object(o)));
         }
+        if delegated_props.is_empty() && matches!(self.store.get(target_ty), Ty::TypeParam(_)) {
+            return Some(target_ty);
+        }
         Some(self.store.open_object(delegated_props, None, None))
     }
 

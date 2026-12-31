@@ -235,7 +235,9 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         ],
         FnSig::simple(vec![], Some(unknown), any_arr),
     );
+    let promise_never = store.promise(TypeStore::NEVER);
     let prom_res = fn_ty(store, vec![opt_param("value", unknown)], promise_unknown);
+    let prom_rej = fn_ty(store, vec![opt_param("reason", unknown)], promise_never);
     let prom_all = fn_ty(store, vec![param("values", unknown)], promise_any_arr);
     let prom_race = fn_ty(store, vec![param("values", unknown)], promise_any);
     let prom_ctor = make_ctor_obj(
@@ -243,7 +245,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         "Promise",
         vec![
             prop("resolve", prom_res),
-            prop("reject", prom_res),
+            prop("reject", prom_rej),
             prop("all", prom_all),
             prop("allSettled", prom_all),
             prop("race", prom_race),

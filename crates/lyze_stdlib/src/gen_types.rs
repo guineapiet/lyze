@@ -216,7 +216,14 @@ pub(crate) fn lower_ts_type_with_ctx(
                 .as_str()
                 .map(|v| StdlibType::StringLit(pool.intern(v)))
                 .unwrap_or(StdlibType::String),
-            oxc_ast::ast::TSLiteral::NumericLiteral(n) => StdlibType::NumberLit(n.value.to_bits()),
+            oxc_ast::ast::TSLiteral::NumericLiteral(n) => {
+                let bits = if n.value.is_nan() {
+                    0x7ff8_0000_0000_0000
+                } else {
+                    n.value.to_bits()
+                };
+                StdlibType::NumberLit(bits)
+            }
             oxc_ast::ast::TSLiteral::BooleanLiteral(b) => StdlibType::BoolLit(b.value),
             _ => StdlibType::Any,
         },

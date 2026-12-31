@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use lyze_hir::CanonF64;
+
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 
 use super::export::{ExportedNamespace, ExportedNominalDef};
@@ -369,8 +371,7 @@ impl TypeStore {
     }
 
     pub fn number_lit(&mut self, bits: u64) -> TypeId {
-        let f = f64::from_bits(bits);
-        let norm = if f == 0.0 { 0.0f64.to_bits() } else { bits };
+        let norm = CanonF64::from_wire_bits(bits).bits();
         self.intern(Ty::NumberLiteral(norm))
     }
 
@@ -383,7 +384,7 @@ impl TypeStore {
         if d.is_bottom() {
             return Self::NEVER;
         }
-        if let Some(bits) = d.singleton_f64() {
+        if let Some(bits) = d.exact_singleton_f64() {
             return self.number_lit(bits);
         }
         if d.is_top() {

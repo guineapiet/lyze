@@ -6,17 +6,6 @@ use crate::ty::{Ty, TypeId, TypeStore};
 
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
-const VALID_TYPEOF_STRINGS: &[&str] = &[
-    "string",
-    "number",
-    "boolean",
-    "bigint",
-    "symbol",
-    "undefined",
-    "object",
-    "function",
-];
-
 impl<'a> InferCtx<'a> {
     pub(super) fn infer_unary(
         &mut self,
@@ -124,22 +113,41 @@ impl<'a> InferCtx<'a> {
                 TypeStore::BOOLEAN
             }
             UnaryOp::Neg => {
-                if let Some(nd) = self.store.as_num_domain(arg_ty) {
+                if self.check_symbol_numeric_operand(expr_id, "-", arg_ty, None) {
+                    TypeStore::NEVER
+                } else if let Some(nd) = self.store.as_num_domain(arg_ty) {
                     self.store.refined_number(nd.neg())
                 } else if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
                     self.store.refined_bigint(bd.neg())
+                } else if matches!(self.store.get(arg_ty), Ty::Unknown) {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
-            UnaryOp::Plus => TypeStore::NUMBER,
-            UnaryOp::BitNot => {
+            UnaryOp::Plus => {
                 if self.is_bigint_like(arg_ty) {
+                    self.emit_coercion_type_error(
+                        expr_id,
+                        "Cannot convert a BigInt value to a number with unary `+`".to_string(),
+                    )
+                } else if self.check_symbol_numeric_operand(expr_id, "+", arg_ty, None) {
+                    TypeStore::NEVER
+                } else {
+                    TypeStore::NUMBER
+                }
+            }
+            UnaryOp::BitNot => {
+                if self.check_symbol_numeric_operand(expr_id, "~", arg_ty, None) {
+                    TypeStore::NEVER
+                } else if self.is_bigint_like(arg_ty) {
                     if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
                         self.store.refined_bigint(bd.bit_not())
                     } else {
                         TypeStore::BIGINT
                     }
+                } else if matches!(self.store.get(arg_ty), Ty::Unknown) {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
@@ -308,6 +316,9 @@ impl<'a> InferCtx<'a> {
                 self.infer_add_type(l_ty, r_ty)
             }
             BinaryOp::Sub => {
+                if self.check_symbol_numeric_operand(expr_id, "-", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
                     return self.emit_bigint_type_error(
                         expr_id,
@@ -333,11 +344,18 @@ impl<'a> InferCtx<'a> {
                     let out = ln.sub(&rn);
                     self.check_nan_arith(expr_id, "-", l_ty, r_ty, &out);
                     self.store.refined_number(out)
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::Mul => {
+                if self.check_symbol_numeric_operand(expr_id, "*", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
                     return self.emit_bigint_type_error(
                         expr_id,
@@ -363,11 +381,18 @@ impl<'a> InferCtx<'a> {
                     let out = ln.mul(&rn);
                     self.check_nan_arith(expr_id, "*", l_ty, r_ty, &out);
                     self.store.refined_number(out)
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::Div => {
+                if self.check_symbol_numeric_operand(expr_id, "/", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Div, l_ty, r_ty)
                 {
@@ -397,11 +422,18 @@ impl<'a> InferCtx<'a> {
                     let out = ln.div(&rn);
                     self.check_nan_arith(expr_id, "/", l_ty, r_ty, &out);
                     self.store.refined_number(out)
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::Mod => {
+                if self.check_symbol_numeric_operand(expr_id, "%", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Mod, l_ty, r_ty)
                 {
@@ -428,11 +460,18 @@ impl<'a> InferCtx<'a> {
                     let out = ln.rem(&rn);
                     self.check_nan_arith(expr_id, "%", l_ty, r_ty, &out);
                     self.store.refined_number(out)
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::Pow => {
+                if self.check_symbol_numeric_operand(expr_id, "**", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if let Some(ThrowState::Always(errs)) =
                     eval_inline_bigint_op_throw(&self.store, SymBinOp::Pow, l_ty, r_ty)
                 {
@@ -459,11 +498,18 @@ impl<'a> InferCtx<'a> {
                     let out = ln.pow(&rn);
                     self.check_nan_arith(expr_id, "**", l_ty, r_ty, &out);
                     self.store.refined_number(out)
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::BitOr => {
+                if self.check_symbol_numeric_operand(expr_id, "|", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
                     return self.emit_bigint_type_error(
                         expr_id,
@@ -483,11 +529,18 @@ impl<'a> InferCtx<'a> {
                     || matches!(self.store.get(l_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
                 {
                     self.store.refined_number(NumDomain::int32())
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
             }
             BinaryOp::Ushr => {
+                if self.check_symbol_numeric_operand(expr_id, ">>>", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if self.is_bigint_like(l_ty) || self.is_bigint_like(r_ty) {
                     return self.emit_bigint_type_error(
                         expr_id,
@@ -502,14 +555,17 @@ impl<'a> InferCtx<'a> {
                 }
             }
             BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
+                let op_str = match op {
+                    BinaryOp::BitAnd => "&",
+                    BinaryOp::BitXor => "^",
+                    BinaryOp::Shl => "<<",
+                    BinaryOp::Shr => ">>",
+                    _ => unreachable!(),
+                };
+                if self.check_symbol_numeric_operand(expr_id, op_str, l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
+                }
                 if self.is_mixed_bigint_non_bigint(l_ty, r_ty) {
-                    let op_str = match op {
-                        BinaryOp::BitAnd => "&",
-                        BinaryOp::BitXor => "^",
-                        BinaryOp::Shl => "<<",
-                        BinaryOp::Shr => ">>",
-                        _ => unreachable!(),
-                    };
                     return self.emit_bigint_type_error(
                         expr_id,
                         format!("Cannot mix BigInt and other types with `{op_str}`"),
@@ -531,6 +587,10 @@ impl<'a> InferCtx<'a> {
                     } else {
                         TypeStore::BIGINT
                     }
+                } else if matches!(self.store.get(l_ty), Ty::Unknown)
+                    || matches!(self.store.get(r_ty), Ty::Unknown)
+                {
+                    self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
                 }
@@ -558,177 +618,26 @@ impl<'a> InferCtx<'a> {
                 self.check_typeof_typo(expr_id, left, right);
                 TypeStore::BOOLEAN
             }
-            BinaryOp::Lt
-            | BinaryOp::Lte
-            | BinaryOp::Gt
-            | BinaryOp::Gte
-            | BinaryOp::In
-            | BinaryOp::Instanceof => TypeStore::BOOLEAN,
-        }
-    }
-
-    fn is_array_like_ty(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::Array(_) | Ty::Tuple(_) => true,
-            Ty::Object(o) => o.nominal.is_some_and(|n| {
-                self.store.is_stdlib_nominal(n)
-                    && (crate::ty::is_numeric_typed_array_name(self.store.nominal_name(n))
-                        || matches!(
-                            self.store.nominal_name(n),
-                            "BigInt64Array" | "BigUint64Array" | "ReadonlyArray"
-                        ))
-            }),
-            Ty::Union(ms) => ms
-                .iter()
-                .filter(|&&m| !matches!(self.store.get(m), Ty::Null | Ty::Undefined))
-                .any(|&m| self.is_array_like_ty(m)),
-            _ => false,
-        }
-    }
-
-    pub(in crate::infer) fn is_oob_undef_expr(&self, expr_id: ExprId) -> bool {
-        match &self.hir.exprs[expr_id.0 as usize] {
-            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
-                .resolved
-                .is_some_and(|b| self.oob_undef_bindings.contains(&b)),
-            Expr::Index { object, .. } => {
-                let obj_ty = self.expr_types[object.0 as usize];
-                self.is_array_like_ty(obj_ty)
-                    || matches!(self.store.get(obj_ty), Ty::Object(o) if o.string_index.is_some())
-            }
-            Expr::Call { callee, .. } => {
-                let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] else {
-                    return false;
-                };
-                let obj_ty = self.expr_types[object.0 as usize];
-                if prop.as_ref() == "get" && matches!(self.store.get(obj_ty), Ty::Map(_, _)) {
-                    return true;
+            BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
+                if self.check_symbol_numeric_operand(expr_id, "<", l_ty, Some(r_ty)) {
+                    return TypeStore::NEVER;
                 }
-                if !matches!(prop.as_ref(), "pop" | "shift" | "at") {
-                    return false;
+                TypeStore::BOOLEAN
+            }
+            BinaryOp::In => {
+                if let Some(t) = self.check_in_rhs(expr_id, r_ty, env) {
+                    t
+                } else {
+                    TypeStore::BOOLEAN
                 }
-                self.is_array_like_ty(obj_ty)
             }
-            _ => false,
-        }
-    }
-
-    fn is_oob_undef_cmp(&self, left: ExprId, l_ty: TypeId, right: ExprId, r_ty: TypeId) -> bool {
-        let target = if matches!(self.store.get(r_ty), Ty::Undefined) {
-            Some(left)
-        } else if matches!(self.store.get(l_ty), Ty::Undefined) {
-            Some(right)
-        } else {
-            None
-        };
-        target.is_some_and(|eid| self.is_oob_undef_expr(eid))
-    }
-
-    fn is_nullable_lifecycle_cmp(
-        &self,
-        left: ExprId,
-        l_ty: TypeId,
-        right: ExprId,
-        r_ty: TypeId,
-    ) -> bool {
-        let member = if matches!(self.store.get(r_ty), Ty::Null | Ty::Undefined) {
-            Some(left)
-        } else if matches!(self.store.get(l_ty), Ty::Null | Ty::Undefined) {
-            Some(right)
-        } else {
-            None
-        };
-        let Some(member_eid) = member else {
-            return false;
-        };
-        let Expr::Member { object, prop, .. } = &self.hir.exprs[member_eid.0 as usize] else {
-            return false;
-        };
-        let obj_ty = self.expr_types[object.0 as usize];
-        let Ty::Object(obj) = self.store.get(obj_ty) else {
-            return false;
-        };
-        let Some(nom) = obj.nominal else {
-            return false;
-        };
-        self.store.is_nullable_lifecycle_field(nom, prop)
-    }
-
-    fn check_typeof_typo(&mut self, expr_id: ExprId, left: ExprId, right: ExprId) {
-        let pair = if matches!(
-            self.hir.exprs[left.0 as usize],
-            Expr::Unary {
-                op: UnaryOp::Typeof,
-                ..
+            BinaryOp::Instanceof => {
+                if let Some(t) = self.check_instanceof_rhs(expr_id, r_ty) {
+                    t
+                } else {
+                    TypeStore::BOOLEAN
+                }
             }
-        ) {
-            Some(right)
-        } else if matches!(
-            self.hir.exprs[right.0 as usize],
-            Expr::Unary {
-                op: UnaryOp::Typeof,
-                ..
-            }
-        ) {
-            Some(left)
-        } else {
-            None
-        };
-        if let Some(str_expr) = pair
-            && let Expr::Str(s) = self.hir.exprs[str_expr.0 as usize].clone()
-            && !VALID_TYPEOF_STRINGS.contains(&&*s)
-        {
-            self.emit(
-                TypeDiagCode::ImpossibleComparison,
-                expr_id,
-                format!("`typeof` will never return \"{s}\""),
-                Some(format!(
-                    "Valid values are: {}",
-                    VALID_TYPEOF_STRINGS.join(", ")
-                )),
-            );
-        }
-    }
-
-    fn is_string_like(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => true,
-            Ty::Union(members) => {
-                !members.is_empty() && members.iter().all(|&m| self.is_string_like(m))
-            }
-            _ => false,
-        }
-    }
-
-    fn is_bigint_like(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::BigInt | Ty::RefinedBigInt(_) => true,
-            Ty::Union(members) => {
-                !members.is_empty() && members.iter().all(|&m| self.is_bigint_like(m))
-            }
-            _ => false,
-        }
-    }
-
-    fn is_concrete_non_bigint(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::Number
-            | Ty::NumberLiteral(_)
-            | Ty::RefinedNumber(_)
-            | Ty::Boolean
-            | Ty::BoolLiteral(_)
-            | Ty::String
-            | Ty::StringLiteral(_)
-            | Ty::RefinedString(_)
-            | Ty::Null
-            | Ty::Undefined
-            | Ty::Void
-            | Ty::Symbol
-            | Ty::RefinedSymbol(_) => true,
-            Ty::Union(members) => {
-                !members.is_empty() && members.iter().all(|&m| self.is_concrete_non_bigint(m))
-            }
-            _ => false,
         }
     }
 
