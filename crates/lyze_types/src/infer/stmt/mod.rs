@@ -155,7 +155,10 @@ impl<'a> InferCtx<'a> {
                         {
                             let cur = self.get_target_type(&target, env);
                             let next = match pred_ty {
-                                Some(pt) => pt,
+                                Some(pt) => {
+                                    let met = self.store.meet(cur, pt);
+                                    if met == TypeStore::NEVER { pt } else { met }
+                                }
                                 None => self.store.keep_truthy(cur),
                             };
                             self.set_target_type(&target, next, env);

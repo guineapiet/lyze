@@ -78,5 +78,24 @@ pub(crate) fn verify_file_invariants(
             unit.inference.binding_types.len(),
             unit.hir.bindings.len()
         );
+        let mut last_binding_ty: std::collections::HashMap<lyze_hir::BindingId, &str> =
+            std::collections::HashMap::new();
+        for ev in &unit.inference.flow_events {
+            if let Some(b) = ev.binding {
+                if matches!(ev.kind, lyze_types::FlowEventKind::Narrow { .. })
+                    && let Some(&prev_ty) = last_binding_ty.get(&b)
+                    && prev_ty != "unknown"
+                    && prev_ty != "error"
+                    && ev.ty.as_ref() == "unknown"
+                {
+                    panic!(
+                        "invariant violation in {}: narrow event for binding {:?} collapsed `{prev_ty}` to `unknown`",
+                        path.display(),
+                        ev.binding_name.as_deref().unwrap_or("?"),
+                    );
+                }
+                last_binding_ty.insert(b, ev.ty.as_ref());
+            }
+        }
     }
 }

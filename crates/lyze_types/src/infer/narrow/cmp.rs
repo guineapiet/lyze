@@ -35,33 +35,71 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn resolve_ctor_instance(&mut self, expr_id: ExprId) -> Option<TypeId> {
-        if let Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] {
-            let (resolved, name) = {
-                let r = &self.hir.references[ref_id.0 as usize];
-                (r.resolved, r.name.clone())
-            };
-            if let Some(b) = resolved
-                && let Some(&inst) = self.class_instances.get(&b)
-            {
-                return Some(inst);
-            }
-            if resolved.is_none() {
-                if let Some(&inst) = self.builtins.ctor_instances.get(&name) {
-                    return Some(inst);
+    pub(in crate::infer) fn resolve_ctor_instance(
+        &mut self,
+        expr_id: ExprId,
+        env: &FlowEnv,
+    ) -> Option<TypeId> {
+        match self.hir.exprs[expr_id.0 as usize] {
+            Expr::Ident { ref_id } => {
+                let (resolved, name) = {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    (r.resolved, r.name.clone())
+                };
+                if let Some(b) = resolved {
+                    if let Some(&inst) = self.class_instances.get(&b) {
+                        return Some(inst);
+                    }
+                    let binding_ty = env.get_binding(b);
+                    if let Ty::Callable(c) = self.store.get(binding_ty).clone() {
+                        if let Some(proto) = c.prototype_ty {
+                            return Some(proto);
+                        }
+                        if let Some(sig) = c.ctor_sigs.first() {
+                            return Some(sig.ret);
+                        }
+                        if let Some(nom) = c.nominal {
+                            return self
+                                .store
+                                .hydrate_nominal(nom)
+                                .or_else(|| self.store.nominal_instance_ty(nom));
+                        }
+                    }
                 }
-                if let Some((gty, Some(inst))) = crate::stdlib_bridge::materialize_stdlib_global(
-                    &mut self.store,
-                    &name,
-                    self.options.env,
-                ) {
-                    self.globals.insert(name.clone(), gty);
-                    self.builtins.ctor_instances.insert(name, inst);
-                    return Some(inst);
+                if resolved.is_none() {
+                    if let Some(&inst) = self.builtins.ctor_instances.get(&name) {
+                        return Some(inst);
+                    }
+                    if let Some((gty, Some(inst))) = crate::stdlib_bridge::materialize_stdlib_global(
+                        &mut self.store,
+                        &name,
+                        self.options.env,
+                    ) {
+                        self.globals.insert(name.clone(), gty);
+                        self.builtins.ctor_instances.insert(name, inst);
+                        return Some(inst);
+                    }
                 }
+                None
             }
+            Expr::Member { .. } => {
+                let ty = self.expr_types[expr_id.0 as usize];
+                if let Ty::Callable(c) = self.store.get(ty).clone() {
+                    return c
+                        .prototype_ty
+                        .or_else(|| c.ctor_sigs.first().map(|s| s.ret))
+                        .or_else(|| {
+                            c.nominal.and_then(|n| {
+                                self.store
+                                    .hydrate_nominal(n)
+                                    .or_else(|| self.store.nominal_instance_ty(n))
+                            })
+                        });
+                }
+                None
+            }
+            _ => None,
         }
-        None
     }
 
     pub(super) fn apply_typeof_narrowing(
@@ -98,6 +136,12 @@ impl<'a> InferCtx<'a> {
     }
 
     fn matches_typeof_tag(&self, ty: TypeId, tag: &str) -> bool {
+        if let Ty::TypeParam(idx) = self.store.get(ty) {
+            if let Some(bound) = self.store.type_param_bound(*idx) {
+                return self.matches_typeof_tag(bound, tag);
+            }
+            return tag == "object";
+        }
         match tag {
             "string" => matches!(
                 self.store.get(ty),
@@ -405,20 +449,12 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn filter_array_type(&mut self, cur: TypeId) -> TypeId {
-        match self.store.get(cur).clone() {
-            Ty::Array(_) | Ty::Tuple(_) => cur,
-            Ty::Union(members) => {
-                let kept: Vec<TypeId> = members
-                    .into_iter()
-                    .filter(|&m| matches!(self.store.get(m), Ty::Array(_) | Ty::Tuple(_)))
-                    .collect();
-                if kept.is_empty() {
-                    self.store.array(TypeStore::UNKNOWN)
-                } else {
-                    self.store.union(kept)
-                }
-            }
-            _ => self.store.array(TypeStore::UNKNOWN),
+        let arr_top = self.store.array(TypeStore::UNKNOWN);
+        let met = self.store.meet(cur, arr_top);
+        if met == TypeStore::NEVER && !matches!(self.store.get(cur), Ty::Union(_) | Ty::Never) {
+            arr_top
+        } else {
+            met
         }
     }
 
@@ -484,15 +520,25 @@ impl<'a> InferCtx<'a> {
             }
             cur = match lookup_member_on_type(&mut self.store, cur, p) {
                 Some(t) => t,
-                None => match self.store.get(cur) {
-                    Ty::Any | Ty::Dynamic(_) => cur,
-                    Ty::Object(o) if o.open => TypeStore::DYNAMIC_OPEN_PROP,
-                    Ty::Callable(c) if c.open => TypeStore::DYNAMIC_OPEN_PROP,
-                    _ if !self.options.strict && self.is_non_strict_open_stdlib(cur) => {
-                        TypeStore::DYNAMIC_OPEN_PROP
+                None => {
+                    let non_null = self.store.remove_nullish(cur);
+                    if non_null != cur
+                        && non_null != TypeStore::NEVER
+                        && let Some(t) = lookup_member_on_type(&mut self.store, non_null, p)
+                    {
+                        self.store.union([t, TypeStore::UNDEFINED])
+                    } else {
+                        match self.store.get(cur) {
+                            Ty::Any | Ty::Dynamic(_) => cur,
+                            Ty::Object(o) if o.open => TypeStore::DYNAMIC_OPEN_PROP,
+                            Ty::Callable(c) if c.open => TypeStore::DYNAMIC_OPEN_PROP,
+                            _ if !self.options.strict && self.is_non_strict_open_stdlib(cur) => {
+                                TypeStore::DYNAMIC_OPEN_PROP
+                            }
+                            _ => TypeStore::UNKNOWN,
+                        }
                     }
-                    _ => TypeStore::UNKNOWN,
-                },
+                }
             };
         }
         cur
@@ -572,10 +618,21 @@ impl<'a> InferCtx<'a> {
             GuardAtom::Nullish(_) => self.keep_nullish(cur),
             GuardAtom::Truthy(_) => self.store.keep_truthy(cur),
             GuardAtom::InstanceOf { nominal_name, .. } => {
-                if let Some(nom) = self.store.stdlib_nominal_by_name(nominal_name)
-                    && let Some(inst) = self.store.nominal_instance_ty(nom)
-                {
-                    inst
+                let inst_opt = self
+                    .store
+                    .module_nominal_id_by_name(nominal_name)
+                    .and_then(|nom| {
+                        self.store
+                            .hydrate_nominal(nom)
+                            .or_else(|| self.store.nominal_instance_ty(nom))
+                    })
+                    .or_else(|| {
+                        self.store
+                            .stdlib_nominal_by_name(nominal_name)
+                            .and_then(|nom| self.store.nominal_instance_ty(nom))
+                    });
+                if let Some(inst) = inst_opt {
+                    self.store.meet(cur, inst)
                 } else {
                     cur
                 }

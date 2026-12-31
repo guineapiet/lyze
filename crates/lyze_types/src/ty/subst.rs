@@ -10,6 +10,15 @@ impl TypeStore {
         sig.params.iter().any(|p| self.contains_type_param(p.ty))
             || sig.rest_param.is_some_and(|r| self.contains_type_param(r))
             || self.contains_type_param(sig.ret)
+            || sig.this_ty.is_some_and(|t| self.contains_type_param(t))
+            || sig
+                .type_predicate
+                .and_then(|(_, t, _)| t)
+                .is_some_and(|t| self.contains_type_param(t))
+    }
+
+    pub fn substitute_fn_sig(&mut self, sig: &FnSig, subst: &[Option<TypeId>]) -> FnSig {
+        self.substitute_fn_sig_inner(sig, subst, 0)
     }
 
     pub fn unify_type_param(
@@ -208,7 +217,7 @@ impl TypeStore {
                 let next_call: Vec<FnSig> = c
                     .call_sigs
                     .iter()
-                    .map(|s| self.substitute_fn_sig(s, subst, depth + 1))
+                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1))
                     .collect();
                 if next_call != c.call_sigs {
                     c.call_sigs = next_call;
@@ -217,7 +226,7 @@ impl TypeStore {
                 let next_ctor: Vec<FnSig> = c
                     .ctor_sigs
                     .iter()
-                    .map(|s| self.substitute_fn_sig(s, subst, depth + 1))
+                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1))
                     .collect();
                 if next_ctor != c.ctor_sigs {
                     c.ctor_sigs = next_ctor;
@@ -276,7 +285,12 @@ impl TypeStore {
         }
     }
 
-    fn substitute_fn_sig(&mut self, sig: &FnSig, subst: &[Option<TypeId>], depth: usize) -> FnSig {
+    fn substitute_fn_sig_inner(
+        &mut self,
+        sig: &FnSig,
+        subst: &[Option<TypeId>],
+        depth: usize,
+    ) -> FnSig {
         let params = sig
             .params
             .iter()
@@ -290,6 +304,9 @@ impl TypeStore {
             .rest_param
             .map(|r| self.substitute_type_params_inner(r, subst, depth));
         let ret = self.substitute_type_params_inner(sig.ret, subst, depth);
+        let this_ty = sig
+            .this_ty
+            .map(|t| self.substitute_type_params_inner(t, subst, depth));
         FnSig {
             params,
             rest_param,
@@ -299,7 +316,7 @@ impl TypeStore {
             summary: sig.summary.clone(),
             arity: sig.arity,
             call_kind: sig.call_kind,
-            this_ty: sig.this_ty,
+            this_ty,
             returns_this: sig.returns_this,
             type_predicate: sig.type_predicate.map(|(idx, ty, asserts)| {
                 (

@@ -12,6 +12,21 @@ use super::{fn_rest, fn_ty, opt_param, store_parent};
 pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str) -> Option<TypeId> {
     match store.get(ty).clone() {
         Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
+        Ty::TypeParam(idx) => {
+            let bound = store.type_param_bound(idx)?;
+            lookup_member_on_type(store, bound, prop_name)
+        }
+        Ty::Union(members) => {
+            let mut found = Vec::with_capacity(members.len());
+            for m in members {
+                found.push(lookup_member_on_type(store, m, prop_name)?);
+            }
+            if found.is_empty() {
+                None
+            } else {
+                Some(store.union(found))
+            }
+        }
         Ty::String | Ty::StringLiteral(_) => lookup_string_member(store, prop_name)
             .or_else(|| materialize_stdlib_member(store, "String", prop_name)),
         Ty::RefinedString(sd) => {
@@ -91,13 +106,24 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
                 }
             }
             if let Some(mut parent) = store_parent(store, obj.nominal) {
+                let mut accumulated_subst = obj
+                    .nominal
+                    .and_then(|n| store.nominal_super_type_args(n).map(|s| s.to_vec()));
                 let mut steps = 0usize;
                 while let Some(pid) = parent {
                     if let Some(pty) = store.hydrate_nominal(pid)
                         && let Ty::Object(pobj) = store.get(pty)
                         && let Some(p) = pobj.properties.iter().find(|p| &*p.name == prop_name)
                     {
-                        return Some(p.ty);
+                        let ty = if let Some(ref subst) = accumulated_subst {
+                            store.substitute_type_params(p.ty, subst)
+                        } else {
+                            p.ty
+                        };
+                        return Some(ty);
+                    }
+                    if let Some(args) = store.nominal_super_type_args(pid) {
+                        accumulated_subst = Some(args.to_vec());
                     }
                     parent = store.nominal_parent(pid);
                     steps += 1;

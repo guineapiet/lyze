@@ -87,7 +87,7 @@ fn ensure_stdlib_nominal_inner(
     store.set_nominal_instance_ty(nom, placeholder);
     if let Some(ctor) = first_ctor {
         let converted = convert_fn_sig(store, &ctor, 0);
-        let inst = store.callable(CallableTy {
+        store.callable(CallableTy {
             call_sigs: Vec::new(),
             ctor_sigs: vec![converted],
             is_abstract_ctor: false,
@@ -95,9 +95,7 @@ fn ensure_stdlib_nominal_inner(
             prototype_ty: Some(placeholder),
             nominal: Some(nom),
             open: false,
-        });
-        store.set_nominal_instance_ty(nom, inst);
-        inst
+        })
     } else {
         placeholder
     }

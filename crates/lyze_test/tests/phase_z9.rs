@@ -265,6 +265,7 @@ fn z9_cross_module_param_truthy_non_null_fields() {
         strict_closed: false,
         init_fields: Vec::new(),
         param_truthy_non_null_fields: vec![(0, Box::from("uniforms"))],
+        super_type_args: Vec::new(),
     }));
     let ctor_ty = ExportedTy::Callable(lyze_types::ExportedCallableTy {
         call_sigs: Vec::new(),

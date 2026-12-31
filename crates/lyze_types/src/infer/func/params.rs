@@ -327,31 +327,10 @@ impl<'a> InferCtx<'a> {
                     left,
                     right,
                 } if is_b(*left) => {
-                    if let lyze_hir::Expr::Ident { ref_id } = &self.hir.exprs[right.0 as usize] {
-                        let r = &self.hir.references[ref_id.0 as usize];
-                        if let Some(cb) = r.resolved
-                            && let Some(&inst) = self.class_instances.get(&cb)
-                        {
-                            return Some(inst);
-                        }
-                        if r.resolved.is_none() {
-                            if let Some(&inst) = self.builtins.ctor_instances.get(&r.name) {
-                                return Some(inst);
-                            }
-                            if let Some((gty, Some(inst))) =
-                                crate::stdlib_bridge::materialize_stdlib_global(
-                                    &mut self.store,
-                                    &r.name,
-                                    self.options.env,
-                                )
-                            {
-                                self.globals.insert(r.name.clone(), gty);
-                                self.builtins.ctor_instances.insert(r.name.clone(), inst);
-                                return Some(inst);
-                            }
-                        }
-                    }
-                    None
+                    let right_id = *right;
+                    let empty_env =
+                        crate::infer::FlowEnv::new(self.hir.bindings.len(), TypeStore::UNKNOWN);
+                    self.resolve_ctor_instance(right_id, &empty_env)
                 }
                 lyze_hir::Expr::Call { callee, args, .. } => {
                     let arg0 = args.first().map(|a| a.expr_id())?;

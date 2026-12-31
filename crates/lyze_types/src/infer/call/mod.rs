@@ -674,32 +674,7 @@ impl<'a> InferCtx<'a> {
         };
         self.in_expected_throw = prev_exp;
         let inst_sig = if is_generic {
-            let params = sig
-                .params
-                .iter()
-                .map(|p| crate::ty::ParamTy {
-                    name: p.name.clone(),
-                    ty: self.store.substitute_type_params(p.ty, &subst),
-                    optional: p.optional,
-                })
-                .collect();
-            let rest_param = sig
-                .rest_param
-                .map(|r| self.store.substitute_type_params(r, &subst));
-            let ret = self.store.substitute_type_params(sig.ret, &subst);
-            FnSig {
-                params,
-                rest_param,
-                ret,
-                throws: sig.throws.clone(),
-                rejects: sig.rejects.clone(),
-                summary: sig.summary.clone(),
-                arity: sig.arity,
-                call_kind: sig.call_kind,
-                this_ty: sig.this_ty,
-                returns_this: sig.returns_this,
-                type_predicate: sig.type_predicate,
-            }
+            self.store.substitute_fn_sig(sig, &subst)
         } else {
             sig.clone()
         };

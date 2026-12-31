@@ -144,6 +144,34 @@ impl TypeStore {
         self.nominal_instance_tys[id.0 as usize]
     }
 
+    pub fn set_type_param_bound(&mut self, idx: u8, bound: crate::ty::TypeId) {
+        self.type_param_bounds.insert(idx, bound);
+    }
+
+    pub fn type_param_bound(&self, idx: u8) -> Option<crate::ty::TypeId> {
+        self.type_param_bounds.get(&idx).copied()
+    }
+
+    pub fn remove_type_param_bound(&mut self, idx: u8) {
+        self.type_param_bounds.remove(&idx);
+    }
+
+    pub fn set_nominal_super_type_args(
+        &mut self,
+        id: NominalId,
+        args: Vec<Option<crate::ty::TypeId>>,
+    ) {
+        if args.is_empty() {
+            self.nominal_super_type_args.remove(&id);
+        } else {
+            self.nominal_super_type_args.insert(id, args);
+        }
+    }
+
+    pub fn nominal_super_type_args(&self, id: NominalId) -> Option<&[Option<crate::ty::TypeId>]> {
+        self.nominal_super_type_args.get(&id).map(|v| v.as_slice())
+    }
+
     pub fn set_nominal_param_truthy_non_null_fields(
         &mut self,
         id: NominalId,

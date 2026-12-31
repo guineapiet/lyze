@@ -242,8 +242,17 @@ impl TypeStore {
                         return Some(elem);
                     }
                 }
-                if let Some(next_prop) = obj.properties.iter().find(|p| p.name.as_ref() == "next")
-                    && let Ty::Callable(c) = self.get(next_prop.ty).clone()
+                let next_prop_ty = obj
+                    .properties
+                    .iter()
+                    .find(|p| p.name.as_ref() == "next")
+                    .map(|p| p.ty)
+                    .or_else(|| {
+                        obj.nominal
+                            .and_then(|_| crate::builtins::lookup_member_on_type(self, ty, "next"))
+                    });
+                if let Some(next_ty) = next_prop_ty
+                    && let Ty::Callable(c) = self.get(next_ty).clone()
                     && let Some(sig) = c.call_sigs.first()
                 {
                     let unwrapped = if is_await {
@@ -270,32 +279,42 @@ impl TypeStore {
                 } else {
                     ITERATOR_SYM_PROP
                 };
-                let sym_prop = obj
+                let sym_prop_ty = obj
                     .properties
                     .iter()
                     .find(|p| p.name.as_ref() == sym_name)
+                    .map(|p| p.ty)
+                    .or_else(|| {
+                        obj.nominal.and_then(|_| {
+                            crate::builtins::lookup_member_on_type(self, ty, sym_name)
+                        })
+                    })
                     .or_else(|| {
                         if is_await {
                             obj.properties
                                 .iter()
                                 .find(|p| p.name.as_ref() == ITERATOR_SYM_PROP)
+                                .map(|p| p.ty)
+                                .or_else(|| {
+                                    obj.nominal.and_then(|_| {
+                                        crate::builtins::lookup_member_on_type(
+                                            self,
+                                            ty,
+                                            ITERATOR_SYM_PROP,
+                                        )
+                                    })
+                                })
                         } else {
                             None
                         }
                     })?;
-                let Ty::Callable(c) = self.get(sym_prop.ty).clone() else {
+                let Ty::Callable(c) = self.get(sym_prop_ty).clone() else {
                     return None;
                 };
                 let sig = c.call_sigs.first()?;
-                let iter_obj = match self.get(sig.ret).clone() {
-                    Ty::Object(o) => o,
-                    _ => return None,
-                };
-                let next_prop = iter_obj
-                    .properties
-                    .iter()
-                    .find(|p| p.name.as_ref() == "next")?;
-                let Ty::Callable(nc) = self.get(next_prop.ty).clone() else {
+                let iter_ret = sig.ret;
+                let iter_next_ty = crate::builtins::lookup_member_on_type(self, iter_ret, "next")?;
+                let Ty::Callable(nc) = self.get(iter_next_ty).clone() else {
                     return None;
                 };
                 let nsig = nc.call_sigs.first()?;

@@ -1,8 +1,11 @@
 mod assign;
+mod assign_obj;
 mod export;
 mod format;
 mod import;
 mod iter;
+mod meet;
+mod member;
 mod nominal;
 mod store;
 mod subst;
@@ -15,6 +18,7 @@ pub use export::{
     ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
 };
 pub use import::{import_nominal_arena, import_ty};
+pub use member::MemberResolution;
 pub use store::TypeStore;
 
 use std::sync::Arc;

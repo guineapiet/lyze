@@ -29,6 +29,21 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[Arc<ExportedNominalDe
             };
             store.set_nominal_parent(id, parent_id);
         }
+        if !def.super_type_args.is_empty() {
+            let args: Vec<Option<TypeId>> = def
+                .super_type_args
+                .iter()
+                .map(|a| {
+                    let ty = import_ty(store, a);
+                    if ty == TypeStore::UNKNOWN {
+                        None
+                    } else {
+                        Some(ty)
+                    }
+                })
+                .collect();
+            store.set_nominal_super_type_args(id, args);
+        }
     }
 }
 

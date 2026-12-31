@@ -34,6 +34,8 @@ pub struct TypeStore {
     pub(super) lazy_namespaces: FxHashMap<NominalId, LazyNamespace>,
     pub(super) next_namespace_id: u32,
     pub(super) type_aliases: FxHashMap<TypeId, Box<str>>,
+    pub(super) type_param_bounds: FxHashMap<u8, TypeId>,
+    pub(super) nominal_super_type_args: FxHashMap<NominalId, Vec<Option<TypeId>>>,
 }
 
 impl Default for TypeStore {
@@ -78,6 +80,8 @@ impl TypeStore {
             lazy_namespaces: FxHashMap::default(),
             next_namespace_id: 0,
             type_aliases: FxHashMap::default(),
+            type_param_bounds: FxHashMap::default(),
+            nominal_super_type_args: FxHashMap::default(),
         };
         let pre = [
             Ty::Number,

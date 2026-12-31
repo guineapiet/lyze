@@ -198,7 +198,12 @@ impl<'a> InferCtx<'a> {
                     {
                         let cur = self.get_target_type(&target, env);
                         let next = if truthy {
-                            pred_ty
+                            let met = self.store.meet(cur, pred_ty);
+                            if met == TypeStore::NEVER {
+                                pred_ty
+                            } else {
+                                met
+                            }
                         } else {
                             self.exclude_assignable(cur, pred_ty)
                         };
@@ -417,12 +422,12 @@ impl<'a> InferCtx<'a> {
             }
             BinaryOp::Instanceof => {
                 if let Some(target) = self.extract_binding_or_member(left)
-                    && let Some(inst_ty) = self.resolve_ctor_instance(right)
+                    && let Some(inst_ty) = self.resolve_ctor_instance(right, env)
                 {
                     let cur = self.get_target_type(&target, env);
                     if !matches!(self.store.get(cur), Ty::Error) {
                         let next = if truthy {
-                            inst_ty
+                            self.store.meet(cur, inst_ty)
                         } else {
                             self.exclude_assignable(cur, inst_ty)
                         };

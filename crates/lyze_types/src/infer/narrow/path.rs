@@ -269,7 +269,7 @@ impl<'a> InferCtx<'a> {
             && let Expr::Ident { ref_id } = self.hir.exprs[left.0 as usize]
             && let Some(lhs_b) = self.hir.references[ref_id.0 as usize].resolved
             && lhs_b != target_b
-            && let Some(inst_ty) = self.resolve_ctor_instance(right)
+            && let Some(inst_ty) = self.resolve_ctor_instance(right, env)
         {
             if a_falsy && !c_falsy {
                 env.record_flag_implication(super::super::flow::FlagImplication {
