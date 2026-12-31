@@ -239,7 +239,7 @@ pub(crate) fn lower_ts_type(ty: &TSType<'_>) -> TypeExpr {
 
 use std::cell::Cell;
 
-const MAX_RECURSION_DEPTH: u32 = 256;
+const MAX_RECURSION_DEPTH: u32 = 96;
 
 thread_local! {
     static DTS_DEPTH: Cell<u32> = const { Cell::new(0) };

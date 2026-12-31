@@ -59,6 +59,7 @@ impl<'src> Lowerer<'src> {
             is_generator: func.generator,
             is_arrow: false,
             is_concise_method,
+            is_getter: false,
         }
     }
 

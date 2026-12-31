@@ -77,8 +77,18 @@ Cross-references:
 
 | Gate | Command | What It Proves |
 | :--- | :--- | :--- |
-| **Pre-Commit Unified Gate** | `./tools/verify_all.sh --fast` | Formatting, clippy (`-D warnings`), full workspace tests, release build, 500 V8 soundness seeds, 100 metamorphic iterations, 15 stateful incremental LSP episodes. |
-| **Pre-Release Proof Suite** | `./tools/verify_all.sh --full` | All `--fast` checks scaled up (2,000 V8 seeds, 300 metamorphic iterations, 50 LSP episodes) plus historical OSS bug-fix benchmark and real-world JS/HTML corpora sweep. |
+| **Pre-Commit Unified Gate** | `./tools/verify_all.sh --fast` | Lean 4 kernel build, formatting, clippy (`-D warnings`), full workspace tests, release build, 500 V8 soundness seeds, 100 metamorphic iterations, 15 stateful incremental LSP episodes. |
+| **Pre-Release Proof Suite** | `./tools/verify_all.sh --full` | All `--fast` checks scaled up (2,000 V8 seeds, 300 metamorphic iterations, 50 LSP episodes) plus historical OSS bug-fix benchmark, real-world JS/HTML corpora sweep (`--verify-invariants`), and TC39 Test262 gate. |
+| **Lean 4 Mechanized Kernel & Bridge** | `lake --dir formal build && cargo test -p lyze_test --test lean_kernel_equiv` | All 6 `formal/` Lean 4 modules compile with 0 errors and match Rust `lyze_types` bit-for-bit against `lean_vectors.jsonl`. |
+| **Small-TCB Proof Checker & `--certified`** | `cargo test -p lyze_test --test proof_checker --test certified_soundness && ./target/release/lyze check --verify-proofs` | `lyze_proof` verifies loop, capture, `try/catch`, and summary certificates in one linear pass with `0` proof violations and enforces the `--certified` soundness envelope. |
+| **Total-AST V8 Runtime Witness** | `cargo test -p lyze_test --test witness_soundness` | Instruments sub-expressions, promises, and unreachable edges via `lyze_witness` + `tools/witness_rt.mjs` and checks live V8 values against `TypeDescriptor`s. |
+| **40,360-Cell V8 Operator Truth-Cube** | `cargo test -p lyze_test --test v8_operator_cube` | Sweeps canonical V8 runtime values across JS operators, checking `v_V8 ∈ γ(τ_lyze)` and exception soundness. |
+| **67/67 Node v26 Stdlib Conformance** | `cargo test -p lyze_test --test stdlib_conformance` | Verifies all 67 live Node v26 builtin modules against `lyze_stdlib` `LZS2` assets with 0 exemptions. |
+| **ECMA-262 Early Errors & Test262 Gate** | `cargo test -p lyze_test --test test262_gate && python3 tools/test262_conformance.py --mode fast --lyze-bin ./target/release/lyze` | Enforces ECMA-262 early `SyntaxError`s and checks curated TC39 Test262 corpus with 0 panics. |
+| **WHATWG WPT Import-Map Oracle** | `cargo test -p lyze_resolve --test wpt_importmap_oracle` | Verifies null tombstones, prefix-backtracking rejection, post-module importmap rejection, and scopes. |
+| **9-Endpoint Salsa Bisimulation** | `cargo test -p lyze_test --test salsa_bisimulation` | Asserts incremental `RootDatabase` matches cold `RootDatabase` across all 9 LSP endpoints under edits, HTML importmaps, and deletions. |
+| **Certified `CodeAction`s** | `cargo test -p lyze_test --test code_actions_certified` | Verifies `CodeAction`s on ephemeral `RootDatabase` overlays via `lyze_check` + `lyze_proof` and V8 side-effect traces. |
+| **Adversarial Red-Team Suite** | `cargo test -p lyze_test --test provable_redteam` | 16 adversarial attacks spanning all 4 Pillars (IEEE-754/BigInt/ROBDD, `try/catch`, `--certified`, `lyze_witness`, totality, bisimulation, certified `CodeAction`s, and external oracles). |
 | **MDN Cookbook Hover/GD Audit** | `cargo test -p lyze_test --test mdn_cookbook` | End-to-end hover, definition, and diagnostic sanity across MDN cookbook JS/HTML patterns. |
 | **V8 Guard Truth Table** | `cargo test -p lyze_test --test v8_guard_table` | Exhaustive runtime-vs-static guard narrowing parity against V8 truth table (`tools/gen_v8_guard_truth_table.mjs`). |
 | **V8 Differential Soundness Fuzzer** | `node tools/fuzz_v8_soundness.mjs --iterations 500 --seed 0x5EED --lyze-bin ./target/release/lyze` | Zero soundness counterexamples between static checks and V8 runtime execution. |

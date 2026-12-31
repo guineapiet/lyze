@@ -217,6 +217,7 @@ pub struct FunctionData {
     pub is_generator: bool,
     pub is_arrow: bool,
     pub is_concise_method: bool,
+    pub is_getter: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

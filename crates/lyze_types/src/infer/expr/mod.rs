@@ -735,7 +735,7 @@ impl<'a> InferCtx<'a> {
                 if !is_arrow {
                     self.this_stack.pop();
                 }
-                map.insert(key, t);
+                map.insert(key, self.unwrap_object_getter_prop(value, t, env));
             }
             if let Some((b, prev_env_ty, prev_base_ty)) = prev_self {
                 env.set_binding(b, prev_env_ty);

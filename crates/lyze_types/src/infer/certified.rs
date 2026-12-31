@@ -54,7 +54,20 @@ impl<'a> InferCtx<'a> {
         if !self.options.certified {
             return;
         }
-        match &self.hir.exprs[callee.0 as usize] {
+        let mut effective_callee = callee;
+        loop {
+            match &self.hir.exprs[effective_callee.0 as usize] {
+                Expr::Sequence(exprs) if !exprs.is_empty() => {
+                    if let Some(&last) = exprs.last() {
+                        effective_callee = last;
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        match &self.hir.exprs[effective_callee.0 as usize] {
             Expr::Ident { ref_id } => {
                 let name = self.hir.references[ref_id.0 as usize].name.as_ref();
                 match name {
@@ -118,7 +131,27 @@ impl<'a> InferCtx<'a> {
             Expr::Member { object, prop, .. } => {
                 if let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] {
                     let obj_name = self.hir.references[ref_id.0 as usize].name.as_ref();
-                    if matches!(
+                    if matches!(obj_name, "globalThis" | "window" | "self")
+                        && matches!(prop.as_ref(), "eval" | "Function")
+                    {
+                        let kind = if prop.as_ref() == "eval" {
+                            EscapeHatchKind::EvalCall
+                        } else {
+                            EscapeHatchKind::NewFunction
+                        };
+                        self.record_escape_hatch(
+                            kind,
+                            Some(expr_id),
+                            None,
+                            format!("{obj_name}.{prop}"),
+                        );
+                        self.emit(
+                            TypeDiagCode::CertifiedDynamicEscape,
+                            expr_id,
+                            format!("`{obj_name}.{prop}(...)` is forbidden in certified mode"),
+                            None,
+                        );
+                    } else if matches!(
                         (obj_name, prop.as_ref()),
                         ("Object", "setPrototypeOf") | ("Reflect", "setPrototypeOf")
                     ) {
@@ -220,35 +253,21 @@ impl<'a> InferCtx<'a> {
                 && root_prop.as_ref() == "prototype"
                 && let Expr::Ident { ref_id } = &self.hir.exprs[root.0 as usize]
             {
-                let builtin_name = self.hir.references[ref_id.0 as usize].name.as_ref();
-                if matches!(
-                    builtin_name,
-                    "Object"
-                        | "Array"
-                        | "Function"
-                        | "String"
-                        | "Number"
-                        | "Boolean"
-                        | "RegExp"
-                        | "Map"
-                        | "Set"
-                        | "Promise"
-                ) {
-                    self.record_escape_hatch(
-                        EscapeHatchKind::PrototypeMutation,
-                        Some(expr_id),
-                        None,
-                        format!("{builtin_name}.prototype.{prop}"),
-                    );
-                    self.emit(
-                        TypeDiagCode::CertifiedDynamicEscape,
-                        expr_id,
-                        format!(
-                            "Mutating `{builtin_name}.prototype.{prop}` is forbidden in certified mode"
-                        ),
-                        None,
-                    );
-                }
+                let target_name = self.hir.references[ref_id.0 as usize].name.as_ref();
+                self.record_escape_hatch(
+                    EscapeHatchKind::PrototypeMutation,
+                    Some(expr_id),
+                    None,
+                    format!("{target_name}.prototype.{prop}"),
+                );
+                self.emit(
+                    TypeDiagCode::CertifiedDynamicEscape,
+                    expr_id,
+                    format!(
+                        "Mutating `{target_name}.prototype.{prop}` is forbidden in certified mode"
+                    ),
+                    Some("Define methods inside a `class` body instead".to_string()),
+                );
             }
         }
     }
@@ -480,6 +499,34 @@ impl<'a> InferCtx<'a> {
             return;
         }
         env.path_narrowings.clear();
+    }
+
+    pub(super) fn unwrap_object_getter_prop(
+        &mut self,
+        value: ExprId,
+        fn_ty: TypeId,
+        env: &mut super::FlowEnv,
+    ) -> TypeId {
+        let Some(Expr::Function(func)) = self.hir.exprs.get(value.0 as usize).cloned() else {
+            return fn_ty;
+        };
+        if !func.is_getter {
+            return fn_ty;
+        }
+        for entry in &self.write_log {
+            let bi = entry.binding.0 as usize;
+            if bi < env.bindings.len() {
+                let cur = env.bindings[bi];
+                let joined = self.store.union([cur, entry.ty]);
+                env.bindings[bi] = joined;
+            }
+        }
+        if let Ty::Callable(c) = self.store.get(fn_ty)
+            && let Some(sig) = c.call_sigs.first()
+        {
+            return sig.ret;
+        }
+        fn_ty
     }
 
     pub(super) fn hir_has_getter_named(&self, name: &str) -> bool {

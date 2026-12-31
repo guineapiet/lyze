@@ -345,6 +345,33 @@ impl<'a> InferCtx<'a> {
             || (!self.options.strict && self.is_non_strict_open_stdlib(ty))
         {
             if !suppress_missing
+                && let Ty::Object(obj) = self.store.get(ty)
+                && obj.null_proto
+                && matches!(
+                    prop,
+                    "hasOwnProperty"
+                        | "toString"
+                        | "valueOf"
+                        | "isPrototypeOf"
+                        | "propertyIsEnumerable"
+                        | "toLocaleString"
+                )
+            {
+                self.emit(
+                    TypeDiagCode::PropertyNotFound,
+                    expr_id,
+                    format!(
+                        "Property `{prop}` does not exist on null-prototype object `{}`",
+                        self.store.display_concise(ty)
+                    ),
+                    Some(
+                        "Use `Object.hasOwn(obj, key)` or `Object.prototype.<method>.call(obj, ...)`"
+                            .to_string(),
+                    ),
+                );
+                return TypeStore::ERROR;
+            }
+            if !suppress_missing
                 && !self.options.strict
                 && let Ty::Object(obj) = self.store.get(ty)
                 && let Some(nom) = obj.nominal

@@ -185,6 +185,13 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                } else {
+                    self.check_certified_container_invariance(
+                        arg_expr,
+                        at,
+                        exp,
+                        self.is_fresh_literal_expr(arg_expr),
+                    );
                 }
             }
         }

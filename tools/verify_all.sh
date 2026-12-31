@@ -54,6 +54,19 @@ step() {
   echo "================================================================================"
 }
 
+step "0. Lean 4 mechanized kernel gate (formal/)"
+LAKE_BIN=""
+if command -v lake >/dev/null 2>&1; then
+  LAKE_BIN="$(command -v lake)"
+elif [[ -x "$HOME/.elan/bin/lake" ]]; then
+  LAKE_BIN="$HOME/.elan/bin/lake"
+fi
+if [[ -n "$LAKE_BIN" ]]; then
+  "$LAKE_BIN" --dir formal build
+else
+  echo "SKIP: lake not found in PATH or ~/.elan/bin/lake"
+fi
+
 step "1. Formatting check (cargo fmt --all -- --check)"
 cargo fmt --all -- --check
 
@@ -97,6 +110,13 @@ else
     ./tools/corpora.sh check --quick --bin ./target/release/lyze
   else
     step "9. Real-world JS & HTML corpora sweep (SKIPPED — no corpus dir found)"
+  fi
+
+  if [[ -d "$ROOT/../bs/.cache/test262/test/language" ]]; then
+    step "10. TC39 Test262 conformance gate (fast)"
+    python3 tools/test262_conformance.py --mode fast --lyze-bin ./target/release/lyze
+  else
+    step "10. TC39 Test262 conformance gate (SKIPPED — ../bs/.cache/test262/test/language not found)"
   fi
 fi
 

@@ -447,18 +447,32 @@ impl<'a> InferCtx<'a> {
             } => {
                 let pre_try = env.clone();
                 let mut try_env = env.clone();
+                let mut may_throw_env = pre_try.clone();
                 self.throws_stack.push((Vec::new(), false));
                 if catch_body.is_some() {
                     self.in_try_catch_depth += 1;
                 }
-                self.infer_stmt_list(&block, &mut try_env);
+                for &s in &block {
+                    if try_env.terminated {
+                        break;
+                    }
+                    self.infer_stmt(s, &mut try_env);
+                    may_throw_env =
+                        may_throw_env.join_ignoring_terminated(&try_env, &mut self.store);
+                }
                 if catch_body.is_some() {
                     self.in_try_catch_depth -= 1;
                 }
                 let (caught_tys, has_opaque) = self.throws_stack.pop().unwrap_or_default();
                 if let Some(cb) = catch_body {
-                    let mut catch_env = pre_try.join_ignoring_terminated(&try_env, &mut self.store);
-                    self.record_try_catch_certificate(stmt_id, &pre_try, &catch_env, &catch_env);
+                    let mut catch_env =
+                        pre_try.join_ignoring_terminated(&may_throw_env, &mut self.store);
+                    self.record_try_catch_certificate(
+                        stmt_id,
+                        &pre_try,
+                        &may_throw_env,
+                        &catch_env,
+                    );
                     let catch_ty = if !has_opaque && !caught_tys.is_empty() {
                         self.store.union(caught_tys)
                     } else {
