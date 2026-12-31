@@ -469,7 +469,7 @@ impl<'a> SummaryCompiler<'a> {
                             | crate::ty::Ty::Never
                     )
                 {
-                    return self.intern_const(crate::ty::export_ty(self.store, ty_id));
+                    return self.intern_const(crate::ty::export_ty_nominal_ref(self.store, ty_id));
                 }
                 self.has_opaque_return = true;
                 self.intern_const(ExportedTy::Unknown)

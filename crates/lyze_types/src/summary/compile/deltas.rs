@@ -1,7 +1,7 @@
 use lyze_hir::{AssignOp, AssignTarget, Expr, ExprId};
 
 use crate::summary::ir::{GuardId, ParamMutation, SymBinOp, SymId, SymNode};
-use crate::ty::{ExportedTy, TypeId, export_ty};
+use crate::ty::{ExportedTy, TypeId};
 
 use super::{SummaryCompiler, finish};
 
@@ -111,7 +111,7 @@ impl<'a> SummaryCompiler<'a> {
         if let Some(&ty_id) = self.expr_types.get(value_expr.0 as usize)
             && ty_id != TypeId(crate::ty::TypeStore::UNKNOWN.0)
         {
-            return export_ty(self.store, ty_id);
+            return crate::ty::export_ty_nominal_ref(self.store, ty_id);
         }
         ExportedTy::Unknown
     }

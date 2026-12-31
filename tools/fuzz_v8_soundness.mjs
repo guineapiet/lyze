@@ -821,6 +821,27 @@ function generateProgram(seed) {
     addVar(`__acc`, "num");
   }
 
+  // Optional ES6 class + `#private` + `instanceof`
+  if (rng() < 0.45) {
+    const startVal = pick(rng, ["0", "1", "10"]);
+    lines.push(`class __Box {`);
+    lines.push(`  #v = ${startVal};`);
+    lines.push(`  constructor(x) { this.#v = x; }`);
+    lines.push(`  get() { return this.#v; }`);
+    lines.push(`}`);
+    const bVar = addVar(`new __Box(${pick(rng, ADVERSARIAL_NUMS)})`, "obj");
+    addVar(`(${bVar} instanceof __Box)`, "bool");
+    addVar(`${bVar}.get()`, "num");
+  }
+
+  // Optional `BigInt` arithmetic & comparison
+  if (rng() < 0.45) {
+    const bi1 = pick(rng, ADVERSARIAL_BIGINTS);
+    const bi2 = pick(rng, ["1n", "2n", "3n"]);
+    const bv = addVar(`(${bi1} + ${bi2})`, "bigint");
+    addVar(`(${bv} > 0n)`, "bool");
+  }
+
   // Optional `try/catch/finally`
   if (rng() < 0.45) {
     const idTry = branchSeq++;

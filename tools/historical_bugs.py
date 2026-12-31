@@ -111,6 +111,18 @@ def main() -> int:
         help="Pass --strict to lyze check",
     )
     parser.add_argument(
+        "--min-solved",
+        type=int,
+        default=None,
+        help="Minimum solved count required to pass (default: 44 in default mode, 0 in strict mode)",
+    )
+    parser.add_argument(
+        "--min-fixed-clean",
+        type=int,
+        default=None,
+        help="Minimum fixed_clean count required to pass (default: 45 in default mode, 0 in strict mode)",
+    )
+    parser.add_argument(
         "--json-out",
         type=Path,
         default=None,
@@ -283,6 +295,26 @@ def main() -> int:
             f"\n[historical_bugs] FAIL: {crash_count} crash(es)/invariant trap(s) detected!",
             file=sys.stderr,
         )
+        return 1
+
+    min_solved = args.min_solved if args.min_solved is not None else (0 if args.strict else 44)
+    min_fixed_clean = (
+        args.min_fixed_clean if args.min_fixed_clean is not None else (0 if args.strict else 45)
+    )
+    failed_ratchet = False
+    if solved_count < min_solved:
+        print(
+            f"\n[historical_bugs] FAIL: solved {solved_count}/{total} < min-solved {min_solved}",
+            file=sys.stderr,
+        )
+        failed_ratchet = True
+    if fixed_clean_count < min_fixed_clean:
+        print(
+            f"\n[historical_bugs] FAIL: fixed_clean {fixed_clean_count}/{total} < min-fixed-clean {min_fixed_clean}",
+            file=sys.stderr,
+        )
+        failed_ratchet = True
+    if failed_ratchet:
         return 1
     return 0
 

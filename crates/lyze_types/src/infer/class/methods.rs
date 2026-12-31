@@ -348,6 +348,32 @@ impl<'a> InferCtx<'a> {
         self.super_parent_stack.pop();
         self.current_class_nominal.pop();
         self.this_stack.pop();
+        let m_fn_ty = if let Ty::Callable(mut c) = self.store.get(m_fn_ty).clone() {
+            let mut changed = false;
+            let thin_this =
+                self.store
+                    .object_with_init(Vec::new(), None, None, Some(nom), Vec::new(), true);
+            for sig in &mut c.call_sigs {
+                if matches!(self.store.get(sig.ret), Ty::Object(o) if o.nominal == Some(nom) && !o.properties.is_empty())
+                {
+                    sig.ret = thin_this;
+                    changed = true;
+                }
+                if let Some(t) = sig.this_ty
+                    && matches!(self.store.get(t), Ty::Object(o) if o.nominal == Some(nom) && !o.properties.is_empty())
+                {
+                    sig.this_ty = Some(thin_this);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.store.callable(c)
+            } else {
+                m_fn_ty
+            }
+        } else {
+            m_fn_ty
+        };
         if method.kind == ClassMethodKind::Set {
             return;
         }

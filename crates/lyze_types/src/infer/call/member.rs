@@ -350,8 +350,11 @@ impl<'a> InferCtx<'a> {
                 && !self.store.is_stdlib_nominal(nom)
                 && self.store.is_nominal_strict_closed(nom)
             {
-                let typo = self.suggest_property_typo(ty, prop);
-                if typo.is_some() || (is_call_callee && !self.has_stdlib_ancestor(nom)) {
+                let typo = self.suggest_property_typo_filtered(ty, prop, 5, 1);
+                let is_root_class_call = is_call_callee
+                    && self.store.nominal_parent(nom).is_none()
+                    && !self.has_stdlib_ancestor(nom);
+                if typo.is_some() || is_root_class_call {
                     let help = typo.map(|best| format!("Did you mean `{best}`?"));
                     self.emit(
                         TypeDiagCode::PropertyNotFound,
@@ -390,6 +393,19 @@ impl<'a> InferCtx<'a> {
             return None;
         }
         let max_dist = if prop.len() <= 4 { 1 } else { 2 };
+        self.suggest_property_typo_filtered(obj_ty, prop, 2, max_dist)
+    }
+
+    fn suggest_property_typo_filtered(
+        &mut self,
+        obj_ty: TypeId,
+        prop: &str,
+        min_len: usize,
+        max_dist: usize,
+    ) -> Option<String> {
+        if prop.len() < min_len {
+            return None;
+        }
         let candidates = crate::builtins::list_properties(&mut self.store, obj_ty);
         let mut best: Option<(usize, String)> = None;
         for (name, _) in candidates {

@@ -460,6 +460,63 @@ fn export_ty_inline(
                     }
                 }
                 seen_nominals.push(nom);
+                let out = ExportedTy::Object(ExportedObjectTy {
+                    properties: merged_props
+                        .iter()
+                        .map(|p| ExportedPropTy {
+                            name: p.name.clone(),
+                            ty: export_ty_inline(
+                                store,
+                                p.ty,
+                                depth + 1,
+                                seen_nominals,
+                                arena.as_deref_mut(),
+                            ),
+                            optional: p.optional,
+                            readonly: p.readonly,
+                            visibility: p.visibility,
+                        })
+                        .collect(),
+                    string_index: obj.string_index.map(|idx| {
+                        Box::new(export_ty_inline(
+                            store,
+                            idx,
+                            depth + 1,
+                            seen_nominals,
+                            arena.as_deref_mut(),
+                        ))
+                    }),
+                    number_index: obj.number_index.map(|idx| {
+                        Box::new(export_ty_inline(
+                            store,
+                            idx,
+                            depth + 1,
+                            seen_nominals,
+                            arena.as_deref_mut(),
+                        ))
+                    }),
+                    nominal: obj.nominal.map(|nom| store.nominal_key(nom).clone()),
+                    init_fields: obj
+                        .init_fields
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                export_ty_inline(
+                                    store,
+                                    *v,
+                                    depth + 1,
+                                    seen_nominals,
+                                    arena.as_deref_mut(),
+                                ),
+                            )
+                        })
+                        .collect(),
+                    open: obj.open,
+                    frozen: obj.frozen,
+                });
+                seen_nominals.pop();
+                return out;
             }
             ExportedTy::Object(ExportedObjectTy {
                 properties: merged_props

@@ -125,7 +125,7 @@ fn make_function_instance(store: &mut TypeStore, nom: NominalId) -> TypeId {
         static_props: Vec::new(),
         prototype_ty: None,
         nominal: Some(nom),
-        open: false,
+        open: !store.is_strict_mode(),
     })
 }
 

@@ -7,7 +7,7 @@ use guard::{eval_guard_memo, refine_sym_under_guard};
 use ops::eval_binary;
 pub use ops::{eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw};
 
-use crate::ty::{Ty, TypeId, TypeStore, export_ty, import_ty};
+use crate::ty::{Ty, TypeId, TypeStore, import_ty};
 
 use super::ir::{
     ErrShape, ExportedFnSummary, GuardAtom, GuardId, HeapDelta, MAX_INSTANTIATION_DEPTH, SymId,
@@ -204,7 +204,7 @@ pub fn eval_fn_summary_with_this(
                 }
             }
             let joined = store.union(tys);
-            merged.push((k, export_ty(store, joined)));
+            merged.push((k, crate::ty::export_ty_nominal_ref(store, joined)));
         }
         merged
     } else {

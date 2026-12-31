@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::domain::{NanState, NumDomain};
-use crate::ty::{ExportedTy, TypeId, export_ty};
+use crate::ty::{ExportedTy, TypeId};
 
 use super::super::ir::{
     BddArena, GuardAtom, GuardId, GuardedThrow, MAX_SYM_NODES, SymId, SymNode, ThrowKind,
@@ -184,7 +184,7 @@ impl<'a> SummaryCompiler<'a> {
             .map(|gt| gt.err_shape.display_name().into())
             .collect();
         for &tid in jsdoc_throws {
-            let exp = export_ty(self.store, tid);
+            let exp = crate::ty::export_ty_nominal_ref(self.store, tid);
             match exp {
                 ExportedTy::Object(obj) => {
                     if let Some(key) = obj.nominal {

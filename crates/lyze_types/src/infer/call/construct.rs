@@ -225,9 +225,6 @@ impl<'a> InferCtx<'a> {
                 }
             }
         }
-        for &a in args {
-            let _ = self.infer_expr(a, env, None);
-        }
         if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize] {
             let (resolved, name) = {
                 let r = &self.hir.references[ref_id.0 as usize];
@@ -236,6 +233,9 @@ impl<'a> InferCtx<'a> {
             if let Some(b) = resolved
                 && let Some(&inst) = self.class_instances.get(&b)
             {
+                for &a in args {
+                    let _ = self.infer_expr(a, env, None);
+                }
                 let init_fields = self.class_init_fields.get(&b).cloned().unwrap_or_default();
                 let ctor_ty = self.infer_expr(callee, env, None);
                 self.check_ctor_call_kind(expr_id, ctor_ty);
@@ -357,6 +357,9 @@ impl<'a> InferCtx<'a> {
                     self.options.env,
                 )
             {
+                for &a in args {
+                    let _ = self.infer_expr(a, env, None);
+                }
                 let ctor_sigs: Vec<FnSig> = match self.store.get(gty) {
                     Ty::Callable(c) => c.ctor_sigs.clone(),
                     _ => Vec::new(),
@@ -399,6 +402,9 @@ impl<'a> InferCtx<'a> {
             && self.is_fn_in_any_frame(b)
         {
             self.infer_frame_fn_decl(b, env, false);
+        }
+        for &a in args {
+            let _ = self.infer_expr(a, env, None);
         }
         let callee_ty = self.infer_expr(callee, env, None);
         if self.store.is_gradual(callee_ty) {

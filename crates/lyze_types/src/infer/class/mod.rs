@@ -243,7 +243,14 @@ impl<'a> InferCtx<'a> {
         if let Some(b) = class.name
             && !literal_init_fields.is_empty()
         {
-            self.class_init_fields.insert(b, literal_init_fields);
+            if let Some(ctor) = &class.constructor {
+                let mut ctor_writes = BTreeMap::new();
+                self.harvest_this_props_in_stmts(&ctor.body, &mut ctor_writes);
+                literal_init_fields.retain(|k, _| !ctor_writes.contains_key(k));
+            }
+            if !literal_init_fields.is_empty() {
+                self.class_init_fields.insert(b, literal_init_fields);
+            }
         }
 
         let instance_setter_names: HashSet<Box<str>> = class

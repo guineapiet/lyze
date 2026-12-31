@@ -572,6 +572,13 @@ impl<'a> InferCtx<'a> {
         if self.hir.has_syntax_errors || self.suppress_diagnostics {
             return;
         }
+        if self
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.expr == expr && d.message == message)
+        {
+            return;
+        }
         self.diagnostics.push(TypeDiagnostic {
             code,
             expr,

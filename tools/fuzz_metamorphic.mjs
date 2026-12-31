@@ -479,72 +479,191 @@ function runM2(lyzeBin, iterations, baseSeed) {
 }
 
 // ---------------------------------------------------------------------------
-// Law M3: Call-Site Polymorphic Isolation
+// Law M3: Call-Site Polymorphic Isolation (PRNG-generated)
 // ---------------------------------------------------------------------------
 
-const M3_CASES = [
-  {
-    name: "add",
-    base: `function add(a, b) { return a + b; }\nconst r1 = add(1, 2);\n`,
-    extra: `const r2 = add("hello", "!");\n`,
-    expected: "3",
-  },
-  {
-    name: "identity",
-    base: `function identity(x) { return x; }\nconst r1 = identity(42);\n`,
-    extra: `const r2 = identity("hello");\n`,
-    expected: "42",
-  },
-  {
-    name: "wrap",
-    base: `function wrap(x) { return { value: x }; }\nconst r1 = wrap(7);\n`,
-    extra: `const r2 = wrap(null);\n`,
-    expected: null, // just assert identical before & after
-  },
-  {
-    name: "divide",
-    base: `function divide(a, b) { if (b === 0) throw new RangeError("div0"); return a / b; }\nconst r1 = divide(10, 2);\n`,
-    extra: `const r2 = divide(100, 4);\n`,
-    expected: "5",
-  },
-  {
-    name: "scale",
-    base: `function scale(x) { return x * 2; }\nconst r1 = scale(3);\n`,
-    extra: `const r2 = scale(Math.random());\n`,
-    expected: "6",
-  },
-];
+function makeM3Case(rng, idx) {
+  const n1 = Math.floor(rng() * 50) + 1;
+  const n2 = Math.floor(rng() * 20) + 1;
+  const s1 = pick(rng, ["alpha", "beta", "gamma", "delta", "omega"]);
+  const s2 = pick(rng, ["!", "?", "_ok", ":v"]);
+  const kind = Math.floor(rng() * 6);
+  const fnName = `fn_${idx}`;
+  if (kind === 0) {
+    return {
+      name: `add_num_${idx}`,
+      base: `function ${fnName}(a, b) { return a + b; }\nconst r1 = ${fnName}(${n1}, ${n2});\n`,
+      extra: `const r2 = ${fnName}("${s1}", "${s2}");\n`,
+      expected: String(n1 + n2),
+    };
+  }
+  if (kind === 1) {
+    return {
+      name: `identity_${idx}`,
+      base: `function ${fnName}(x) { return x; }\nconst r1 = ${fnName}(${n1});\n`,
+      extra: `const r2 = ${fnName}("${s1}");\n`,
+      expected: String(n1),
+    };
+  }
+  if (kind === 2) {
+    return {
+      name: `wrap_obj_${idx}`,
+      base: `function ${fnName}(x) { return { value: x, count: 1 }; }\nconst r1 = ${fnName}(${n1});\n`,
+      extra: `const r2 = ${fnName}(null);\n`,
+      expected: null,
+    };
+  }
+  if (kind === 3) {
+    const d = pick(rng, [1, 2, 4, 5]);
+    const numer = n1 * d;
+    return {
+      name: `divide_guard_${idx}`,
+      base: `function ${fnName}(a, b) { if (b === 0) throw new RangeError("div0"); return a / b; }\nconst r1 = ${fnName}(${numer}, ${d});\n`,
+      extra: `const r2 = ${fnName}(${numer + d}, ${d + 1});\n`,
+      expected: String(n1),
+    };
+  }
+  if (kind === 4) {
+    const factor = pick(rng, [2, 3, 4]);
+    return {
+      name: `scale_${idx}`,
+      base: `function ${fnName}(x) { return x * ${factor}; }\nconst r1 = ${fnName}(${n1});\n`,
+      extra: `const r2 = ${fnName}(Math.random());\n`,
+      expected: String(n1 * factor),
+    };
+  }
+  const flag = rng() < 0.5;
+  return {
+    name: `wrap_arr_${idx}`,
+    base: `function ${fnName}(x) { return [x]; }\nconst r1 = ${fnName}(${flag ? "true" : "false"});\n`,
+    extra: `const r2 = ${fnName}(${n2});\n`,
+    expected: null,
+  };
+}
 
 function runM3(lyzeBin, iterations, baseSeed) {
   const rng = mulberry32((baseSeed ^ 0x33333333) >>> 0);
   const violations = [];
   let tested = 0;
 
-  for (let i = 0; i < iterations; i++) {
-    const c = M3_CASES[i % M3_CASES.length];
+  const batchSize = 25;
+  for (let start = 0; start < iterations; start += batchSize) {
+    const end = Math.min(iterations, start + batchSize);
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m3-"));
+    const cases = [];
     try {
-      const fBase = path.join(tmpDir, "base.js");
-      const fExtra = path.join(tmpDir, "extra.js");
-      fs.writeFileSync(fBase, c.base, "utf8");
-      fs.writeFileSync(fExtra, c.base + c.extra, "utf8");
+      for (let i = start; i < end; i++) {
+        const c = makeM3Case(rng, i);
+        cases.push({ i, c });
+        fs.writeFileSync(path.join(tmpDir, `base_${i}.js`), c.base, "utf8");
+        fs.writeFileSync(path.join(tmpDir, `extra_${i}.js`), c.base + c.extra, "utf8");
+      }
       const res = runLyze(lyzeBin, tmpDir, true);
       if (res.crash) {
-        violations.push({ law: "M3", name: c.name, detail: `CRASH: ${res.stderr}` });
+        violations.push({ law: "M3", name: `batch_${start}`, detail: `CRASH: ${res.stderr}` });
         continue;
       }
-      tested++;
-      const tBase = bindingType(res.byBase.get("base.js"), "r1");
-      const tExtra = bindingType(res.byBase.get("extra.js"), "r1");
-      if (tBase !== tExtra || (c.expected !== null && tExtra !== c.expected)) {
-        violations.push({
-          law: "M3",
-          name: c.name,
-          detail: `Call-site pollution: r1 baseline="${tBase}", with extra call="${tExtra}"${c.expected !== null ? ` (expected "${c.expected}")` : ""}`,
-          code: c.base + c.extra,
-        });
+      for (const { i, c } of cases) {
+        tested++;
+        const tBase = bindingType(res.byBase.get(`base_${i}.js`), "r1");
+        const tExtra = bindingType(res.byBase.get(`extra_${i}.js`), "r1");
+        if (tBase !== tExtra || (c.expected !== null && tExtra !== c.expected)) {
+          violations.push({
+            law: "M3",
+            name: c.name,
+            detail: `Call-site pollution: r1 baseline="${tBase}", with extra call="${tExtra}"${c.expected !== null ? ` (expected "${c.expected}")` : ""}`,
+            code: c.base + c.extra,
+          });
+        }
       }
-      void rng;
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+  return { tested, violations };
+}
+
+// ---------------------------------------------------------------------------
+// Law M4: Multi-File ESM Module-Split Invariance
+// ---------------------------------------------------------------------------
+
+function makeM4Case(rng, idx) {
+  const n1 = Math.floor(rng() * 50) + 1;
+  const n2 = Math.floor(rng() * 20) + 1;
+  const s1 = pick(rng, ["hello", "world", "lyze", "test"]);
+  const kind = Math.floor(rng() * 4);
+  if (kind === 0) {
+    return {
+      name: `split_add_${idx}`,
+      fnName: `helper_${idx}`,
+      fnDef: `function helper_${idx}(a, b) { return a + b; }\n`,
+      call: `const r1 = helper_${idx}(${n1}, ${n2});\n`,
+    };
+  }
+  if (kind === 1) {
+    return {
+      name: `split_str_${idx}`,
+      fnName: `helper_${idx}`,
+      fnDef: `function helper_${idx}(s) { return s.toUpperCase(); }\n`,
+      call: `const r1 = helper_${idx}("${s1}");\n`,
+    };
+  }
+  if (kind === 2) {
+    return {
+      name: `split_obj_${idx}`,
+      fnName: `helper_${idx}`,
+      fnDef: `function helper_${idx}(x) { return { ok: true, value: x }; }\n`,
+      call: `const r1 = helper_${idx}(${n1});\n`,
+    };
+  }
+  return {
+    name: `split_guard_${idx}`,
+    fnName: `helper_${idx}`,
+    fnDef: `function helper_${idx}(a, b) { if (b === 0) throw new RangeError("div0"); return a / b; }\n`,
+    call: `const r1 = helper_${idx}(${n1 * 2}, 2);\n`,
+  };
+}
+
+function runM4(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x44444444) >>> 0);
+  const violations = [];
+  let tested = 0;
+
+  const batchSize = 25;
+  for (let start = 0; start < iterations; start += batchSize) {
+    const end = Math.min(iterations, start + batchSize);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m4-"));
+    const cases = [];
+    try {
+      for (let i = start; i < end; i++) {
+        const c = makeM4Case(rng, i);
+        cases.push({ i, c });
+        fs.writeFileSync(path.join(tmpDir, `single_${i}.js`), c.fnDef + c.call, "utf8");
+        fs.writeFileSync(path.join(tmpDir, `dep_${i}.js`), `export ${c.fnDef}`, "utf8");
+        fs.writeFileSync(
+          path.join(tmpDir, `main_${i}.js`),
+          `import { ${c.fnName} } from "./dep_${i}.js";\n${c.call}`,
+          "utf8"
+        );
+      }
+      const res = runLyze(lyzeBin, tmpDir, true);
+      if (res.crash) {
+        violations.push({ law: "M4", name: `batch_${start}`, detail: `CRASH: ${res.stderr}` });
+        continue;
+      }
+      for (const { i, c } of cases) {
+        tested++;
+        const tSingle = bindingType(res.byBase.get(`single_${i}.js`), "r1");
+        const tMain = bindingType(res.byBase.get(`main_${i}.js`), "r1");
+        if (tSingle !== tMain) {
+          violations.push({
+            law: "M4",
+            name: c.name,
+            detail: `ESM split mismatch: single="${tSingle}", main="${tMain}"`,
+            code: `// single\n${c.fnDef}${c.call}// dep\nexport ${c.fnDef}// main\nimport { ${c.fnName} } from "./dep_${i}.js";\n${c.call}`,
+          });
+        }
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -567,6 +686,7 @@ function main() {
   const m1 = runM1(lyzeBin, opts.iterations, opts.seed);
   const m2 = runM2(lyzeBin, opts.iterations, opts.seed);
   const m3 = runM3(lyzeBin, opts.iterations, opts.seed);
+  const m4 = runM4(lyzeBin, opts.iterations, opts.seed);
   const elapsedMs = Date.now() - start;
 
   const dedupe = (arr) => {
@@ -582,7 +702,12 @@ function main() {
     return out;
   };
 
-  const allVios = [...dedupe(m1.violations), ...dedupe(m2.violations), ...dedupe(m3.violations)];
+  const allVios = [
+    ...dedupe(m1.violations),
+    ...dedupe(m2.violations),
+    ...dedupe(m3.violations),
+    ...dedupe(m4.violations),
+  ];
   console.log(
     `[fuzz_metamorphic] iterations=${opts.iterations} seed=${formatSeed(opts.seed)} elapsed=${elapsedMs}ms`
   );
@@ -594,6 +719,9 @@ function main() {
   );
   console.log(
     `[fuzz_metamorphic] M3: tested=${m3.tested} violations=${m3.violations.length}`
+  );
+  console.log(
+    `[fuzz_metamorphic] M4: tested=${m4.tested} violations=${m4.violations.length}`
   );
 
   for (let i = 0; i < allVios.length; i++) {
@@ -607,7 +735,11 @@ function main() {
     }
   }
 
-  process.exit(m1.violations.length + m2.violations.length + m3.violations.length > 0 ? 1 : 0);
+  process.exit(
+    m1.violations.length + m2.violations.length + m3.violations.length + m4.violations.length > 0
+      ? 1
+      : 0
+  );
 }
 
 main();

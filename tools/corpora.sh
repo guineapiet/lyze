@@ -143,6 +143,24 @@ TOTAL_DYNAMIC=0
 TOTAL_UNKNOWN=0
 TOTAL_ERROR_TY=0
 TOTAL_T0="$(date +%s%3N)"
+RATCHET_FAILURES=0
+
+check_error_ceiling() {
+  local rel="$1"
+  local errs="$2"
+  local max_errs=""
+  case "$rel" in
+    "acorn/acorn/src") max_errs=0 ;;
+    "express/lib") max_errs=2 ;;
+    "dayjs/src") max_errs=2 ;;
+    "three-full/src") max_errs=670 ;;
+    "three-full/examples") max_errs=3565 ;;
+  esac
+  if [[ -n "$max_errs" ]] && (( errs > max_errs )); then
+    echo "[corpora] RATCHET FAIL: $rel errors=$errs exceeds ceiling $max_errs" >&2
+    RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
+  fi
+}
 
 for rel in "${TARGETS[@]}"; do
   target_path="$CORPUS_DIR/$rel"
@@ -227,6 +245,9 @@ PY
       pcts="$(python3 -c "t=$tot; print(f'{($conc*100/t if t else 0):.1f}% {($dyn*100/t if t else 0):.1f}% {($unk*100/t if t else 0):.1f}% {($err_ty*100/t if t else 0):.1f}%')")"
       read -r p_conc p_dyn p_unk p_err <<<"$pcts"
       printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$p_conc" "$p_dyn" "$p_unk" "$p_err" "$top_codes"
+      if (( QUICK == 1 )) && [[ -z "$STRICT_FLAG" ]]; then
+        check_error_ceiling "$rel" "$errs"
+      fi
     fi
   fi
 
@@ -243,6 +264,23 @@ printf "%-24s %6d %6s %3s %6d %6d %8s %7s %7s %7s  exprs=%d failures=%d\n" "TOTA
 if (( FAILURES > 0 )); then
   echo "[corpora] FAIL: $FAILURES target(s) hit a panic, invariant trap, or non-zero fatal exit." >&2
   exit 1
+fi
+
+if (( QUICK == 1 )) && [[ -z "$STRICT_FLAG" ]] && (( TOTAL_EXPRS > 0 )); then
+  total_elapsed_ms=$(( TOTAL_T1 - TOTAL_T0 ))
+  conc_pct_int=$(( TOTAL_CONCRETE * 100 / TOTAL_EXPRS ))
+  if (( conc_pct_int < 65 )); then
+    echo "[corpora] RATCHET FAIL: total concrete typedness ${tp_conc} < 65% floor" >&2
+    RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
+  fi
+  if (( total_elapsed_ms > 25000 )); then
+    echo "[corpora] RATCHET FAIL: total --quick elapsed ${TOTAL_S} > 25.00s ceiling" >&2
+    RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
+  fi
+  if (( RATCHET_FAILURES > 0 )); then
+    echo "[corpora] FAIL: $RATCHET_FAILURES ratchet(s) violated." >&2
+    exit 1
+  fi
 fi
 
 echo "[corpora] PASS: 0 panics and 0 invariant traps across $TOTAL_FILES real-world JS + HTML files."

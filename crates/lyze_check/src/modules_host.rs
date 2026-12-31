@@ -1,41 +1,42 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, SourceFile};
-use lyze_hir::{HirUnit, ScriptKind, Stmt, html_structure, unit_hir};
-use lyze_resolve::{ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier};
+use lyze_hir::{BaseHref, HirUnit, ScriptKind, Stmt, html_structure, unit_hir};
+use lyze_resolve::{
+    NormalizedImportMap, ResolutionResult, ResolveMode, resolve_html_script_src, resolve_specifier,
+};
 
 use super::{HostContext, HostContextKind};
 
 pub(crate) fn canonical_importmap_host(db: &dyn Db, html: SourceFile) -> SourceFile {
-    *canonical_importmap_host_tracked(db, html)
+    importmap_canonical_table(db)
+        .get(&html)
+        .copied()
+        .unwrap_or(html)
 }
 
 #[salsa::tracked]
-fn canonical_importmap_host_tracked(db: &dyn Db, html: SourceFile) -> SourceFile {
-    let target_map = lyze_resolve::document_import_map(db, html);
-    if !target_map.map.scopes.is_empty() {
-        return html;
+fn importmap_canonical_table(db: &dyn Db) -> Arc<HashMap<SourceFile, SourceFile>> {
+    let mut by_key: HashMap<(Option<PathBuf>, Option<BaseHref>, NormalizedImportMap), SourceFile> =
+        HashMap::new();
+    let mut table = HashMap::new();
+    for html in sorted_html_files(db).iter().copied() {
+        let target_map = lyze_resolve::document_import_map(db, html);
+        if !target_map.map.scopes.is_empty() {
+            table.insert(html, html);
+            continue;
+        }
+        let key = (
+            html.path(db).parent().map(Path::to_path_buf),
+            html_structure(db, html).base_href.clone(),
+            target_map.map.clone(),
+        );
+        let canonical = *by_key.entry(key).or_insert(html);
+        table.insert(html, canonical);
     }
-    let target_dir = html.path(db).parent();
-    let target_base = html_structure(db, html).base_href.clone();
-    let mut best = html;
-    for candidate in sorted_html_files(db).iter().copied() {
-        if candidate.path(db) >= best.path(db) {
-            continue;
-        }
-        if candidate.path(db).parent() != target_dir {
-            continue;
-        }
-        if html_structure(db, candidate).base_href != target_base {
-            continue;
-        }
-        let cand_map = lyze_resolve::document_import_map(db, candidate);
-        if cand_map.map == target_map.map {
-            best = candidate;
-        }
-    }
-    best
+    Arc::new(table)
 }
 
 #[salsa::tracked]
@@ -49,23 +50,26 @@ fn sorted_html_files(db: &dyn Db) -> Arc<Vec<SourceFile>> {
     Arc::new(html_files)
 }
 
-pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
-    *host_context_for_file_tracked(db, file)
+#[salsa::tracked]
+fn html_host_reverse_index(db: &dyn Db) -> Arc<HashMap<SourceFile, SourceFile>> {
+    let canonical_table = importmap_canonical_table(db);
+    let mut reverse = HashMap::new();
+    for html in sorted_html_files(db).iter().copied() {
+        let canonical = canonical_table.get(&html).copied().unwrap_or(html);
+        for mod_file in html_reachable_modules(db, html).iter().copied() {
+            reverse.entry(mod_file).or_insert(canonical);
+        }
+    }
+    Arc::new(reverse)
 }
 
-#[salsa::tracked]
-fn host_context_for_file_tracked<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
+pub fn host_context_for_file<'db>(db: &'db dyn Db, file: SourceFile) -> HostContext<'db> {
     if file.kind(db) == FileKind::Html {
         return HostContext::new(db, HostContextKind::HtmlHost(file));
     }
-
-    for html in sorted_html_files(db).iter().copied() {
-        if html_reachable_modules(db, html).contains(&file) {
-            let canonical = canonical_importmap_host(db, html);
-            return HostContext::new(db, HostContextKind::HtmlHost(canonical));
-        }
+    if let Some(&canonical) = html_host_reverse_index(db).get(&file) {
+        return HostContext::new(db, HostContextKind::HtmlHost(canonical));
     }
-
     HostContext::new(db, HostContextKind::Standalone)
 }
 
