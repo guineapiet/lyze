@@ -218,6 +218,7 @@ impl TypeStore {
             init_fields,
             open,
             frozen: false,
+            null_proto: false,
         }))
     }
 
@@ -295,6 +296,19 @@ impl TypeStore {
                 }
                 c.open = open;
                 self.intern(Ty::Callable(c))
+            }
+            _ => obj_id,
+        }
+    }
+
+    pub fn set_object_null_proto(&mut self, obj_id: TypeId, null_proto: bool) -> TypeId {
+        match self.get(obj_id).clone() {
+            Ty::Object(mut obj) => {
+                if obj.null_proto == null_proto {
+                    return obj_id;
+                }
+                obj.null_proto = null_proto;
+                self.intern(Ty::Object(obj))
             }
             _ => obj_id,
         }

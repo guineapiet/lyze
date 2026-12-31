@@ -352,3 +352,429 @@ declare module "node:tls" {
 declare module "node:url" {
   const Url: any;
 }
+
+declare module "node:_http_agent" {
+  function hasPendingRead(...args: any[]): any;
+}
+declare module "node:_http_common" {
+  const chunkExpression: any;
+  const continueExpression: any;
+  function freeParser(...args: any[]): any;
+  const methods: any;
+  const parsers: any;
+  const kIncomingMessage: symbol;
+  function HTTPParser(...args: any[]): any;
+  function isLenient(...args: any[]): any;
+  function calculateLenientFlags(...args: any[]): any;
+  function prepareError(...args: any[]): any;
+  const kSkipPendingData: symbol;
+}
+declare module "node:_http_incoming" {
+  const kDetachAbortSignal: symbol;
+  const kHeadersCount: symbol;
+  function asciiEqualIgnoreCase(...args: any[]): any;
+  function getRawHeader(...args: any[]): any;
+  function readStart(...args: any[]): any;
+  function readStop(...args: any[]): any;
+}
+declare module "node:_http_outgoing" {
+  const kHighWaterMark: symbol;
+  const kUniqueHeaders: symbol;
+  function parseUniqueHeadersOption(...args: any[]): any;
+  function isValidHeaderName(...args: any[]): any;
+  function isValidHeaderValue(...args: any[]): any;
+}
+declare module "node:_http_server" {
+  function setupConnectionsTracking(...args: any[]): any;
+  function storeHTTPOptions(...args: any[]): any;
+  const kServerResponse: symbol;
+  function httpServerPreClose(...args: any[]): any;
+  const kConnectionsCheckingInterval: symbol;
+}
+declare module "node:_tls_common" {
+  function translatePeerCertificate(...args: any[]): any;
+}
+declare module "node:buffer" {
+  function isLatin1(...args: any[]): any;
+}
+declare module "node:console" {
+  function log(...args: any[]): any;
+  function info(...args: any[]): any;
+  function debug(...args: any[]): any;
+  function warn(...args: any[]): any;
+  function error(...args: any[]): any;
+  function dir(...args: any[]): any;
+  function time(...args: any[]): any;
+  function timeEnd(...args: any[]): any;
+  function timeLog(...args: any[]): any;
+  function trace(...args: any[]): any;
+  function assert(...args: any[]): any;
+  function clear(...args: any[]): any;
+  function count(...args: any[]): any;
+  function countReset(...args: any[]): any;
+  function group(...args: any[]): any;
+  function groupEnd(...args: any[]): any;
+  function table(...args: any[]): any;
+  function dirxml(...args: any[]): any;
+  function groupCollapsed(...args: any[]): any;
+  function Console(...args: any[]): any;
+  function profile(...args: any[]): any;
+  function profileEnd(...args: any[]): any;
+  function timeStamp(...args: any[]): any;
+  function context(...args: any[]): any;
+  function createTask(...args: any[]): any;
+}
+declare module "node:constants" {
+  const RTLD_LAZY: number;
+  const RTLD_NOW: number;
+  const RTLD_GLOBAL: number;
+  const RTLD_LOCAL: number;
+  const RTLD_DEEPBIND: number;
+  const E2BIG: number;
+  const EACCES: number;
+  const EADDRINUSE: number;
+  const EADDRNOTAVAIL: number;
+  const EAFNOSUPPORT: number;
+  const EAGAIN: number;
+  const EALREADY: number;
+  const EBADF: number;
+  const EBADMSG: number;
+  const EBUSY: number;
+  const ECANCELED: number;
+  const ECHILD: number;
+  const ECONNABORTED: number;
+  const ECONNREFUSED: number;
+  const ECONNRESET: number;
+  const EDEADLK: number;
+  const EDESTADDRREQ: number;
+  const EDOM: number;
+  const EDQUOT: number;
+  const EEXIST: number;
+  const EFAULT: number;
+  const EFBIG: number;
+  const EHOSTUNREACH: number;
+  const EIDRM: number;
+  const EILSEQ: number;
+  const EINPROGRESS: number;
+  const EINTR: number;
+  const EINVAL: number;
+  const EIO: number;
+  const EISCONN: number;
+  const EISDIR: number;
+  const ELOOP: number;
+  const EMFILE: number;
+  const EMLINK: number;
+  const EMSGSIZE: number;
+  const EMULTIHOP: number;
+  const ENAMETOOLONG: number;
+  const ENETDOWN: number;
+  const ENETRESET: number;
+  const ENETUNREACH: number;
+  const ENFILE: number;
+  const ENOBUFS: number;
+  const ENODATA: number;
+  const ENODEV: number;
+  const ENOENT: number;
+  const ENOEXEC: number;
+  const ENOLCK: number;
+  const ENOLINK: number;
+  const ENOMEM: number;
+  const ENOMSG: number;
+  const ENOPROTOOPT: number;
+  const ENOSPC: number;
+  const ENOSR: number;
+  const ENOSTR: number;
+  const ENOSYS: number;
+  const ENOTCONN: number;
+  const ENOTDIR: number;
+  const ENOTEMPTY: number;
+  const ENOTSOCK: number;
+  const ENOTSUP: number;
+  const ENOTTY: number;
+  const ENXIO: number;
+  const EOPNOTSUPP: number;
+  const EOVERFLOW: number;
+  const EPERM: number;
+  const EPIPE: number;
+  const EPROTO: number;
+  const EPROTONOSUPPORT: number;
+  const EPROTOTYPE: number;
+  const ERANGE: number;
+  const EROFS: number;
+  const ESPIPE: number;
+  const ESRCH: number;
+  const ESTALE: number;
+  const ETIME: number;
+  const ETIMEDOUT: number;
+  const ETXTBSY: number;
+  const EWOULDBLOCK: number;
+  const EXDEV: number;
+  const PRIORITY_LOW: number;
+  const PRIORITY_BELOW_NORMAL: number;
+  const PRIORITY_NORMAL: number;
+  const PRIORITY_ABOVE_NORMAL: number;
+  const PRIORITY_HIGH: number;
+  const PRIORITY_HIGHEST: number;
+  const SIGHUP: number;
+  const SIGINT: number;
+  const SIGQUIT: number;
+  const SIGILL: number;
+  const SIGTRAP: number;
+  const SIGABRT: number;
+  const SIGIOT: number;
+  const SIGBUS: number;
+  const SIGFPE: number;
+  const SIGKILL: number;
+  const SIGUSR1: number;
+  const SIGSEGV: number;
+  const SIGUSR2: number;
+  const SIGPIPE: number;
+  const SIGALRM: number;
+  const SIGTERM: number;
+  const SIGCHLD: number;
+  const SIGSTKFLT: number;
+  const SIGCONT: number;
+  const SIGSTOP: number;
+  const SIGTSTP: number;
+  const SIGTTIN: number;
+  const SIGTTOU: number;
+  const SIGURG: number;
+  const SIGXCPU: number;
+  const SIGXFSZ: number;
+  const SIGVTALRM: number;
+  const SIGPROF: number;
+  const SIGWINCH: number;
+  const SIGIO: number;
+  const SIGPOLL: number;
+  const SIGPWR: number;
+  const SIGSYS: number;
+  const UV_FS_SYMLINK_DIR: number;
+  const UV_FS_SYMLINK_JUNCTION: number;
+  const O_RDONLY: number;
+  const O_WRONLY: number;
+  const O_RDWR: number;
+  const UV_DIRENT_UNKNOWN: number;
+  const UV_DIRENT_FILE: number;
+  const UV_DIRENT_DIR: number;
+  const UV_DIRENT_LINK: number;
+  const UV_DIRENT_FIFO: number;
+  const UV_DIRENT_SOCKET: number;
+  const UV_DIRENT_CHAR: number;
+  const UV_DIRENT_BLOCK: number;
+  const S_IFMT: number;
+  const S_IFREG: number;
+  const S_IFDIR: number;
+  const S_IFCHR: number;
+  const S_IFBLK: number;
+  const S_IFIFO: number;
+  const S_IFLNK: number;
+  const S_IFSOCK: number;
+  const O_CREAT: number;
+  const O_EXCL: number;
+  const UV_FS_O_FILEMAP: number;
+  const UV_FS_O_TEMPORARY: number;
+  const UV_FS_O_SHORT_LIVED: number;
+  const UV_FS_O_SEQUENTIAL: number;
+  const UV_FS_O_RANDOM: number;
+  const O_NOCTTY: number;
+  const O_TRUNC: number;
+  const O_APPEND: number;
+  const O_DIRECTORY: number;
+  const O_NOATIME: number;
+  const O_NOFOLLOW: number;
+  const O_SYNC: number;
+  const O_DSYNC: number;
+  const O_DIRECT: number;
+  const O_NONBLOCK: number;
+  const S_IRWXU: number;
+  const S_IRUSR: number;
+  const S_IWUSR: number;
+  const S_IXUSR: number;
+  const S_IRWXG: number;
+  const S_IRGRP: number;
+  const S_IWGRP: number;
+  const S_IXGRP: number;
+  const S_IRWXO: number;
+  const S_IROTH: number;
+  const S_IWOTH: number;
+  const S_IXOTH: number;
+  const F_OK: number;
+  const R_OK: number;
+  const W_OK: number;
+  const X_OK: number;
+  const UV_FS_COPYFILE_EXCL: number;
+  const COPYFILE_EXCL: number;
+  const UV_FS_COPYFILE_FICLONE: number;
+  const COPYFILE_FICLONE: number;
+  const UV_FS_COPYFILE_FICLONE_FORCE: number;
+  const COPYFILE_FICLONE_FORCE: number;
+  const OPENSSL_VERSION_NUMBER: number;
+  const SSL_OP_ALL: number;
+  const SSL_OP_ALLOW_NO_DHE_KEX: number;
+  const SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION: number;
+  const SSL_OP_CIPHER_SERVER_PREFERENCE: number;
+  const SSL_OP_CISCO_ANYCONNECT: number;
+  const SSL_OP_COOKIE_EXCHANGE: number;
+  const SSL_OP_CRYPTOPRO_TLSEXT_BUG: number;
+  const SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS: number;
+  const SSL_OP_LEGACY_SERVER_CONNECT: number;
+  const SSL_OP_NO_COMPRESSION: number;
+  const SSL_OP_NO_ENCRYPT_THEN_MAC: number;
+  const SSL_OP_NO_QUERY_MTU: number;
+  const SSL_OP_NO_RENEGOTIATION: number;
+  const SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION: number;
+  const SSL_OP_NO_SSLv2: number;
+  const SSL_OP_NO_SSLv3: number;
+  const SSL_OP_NO_TICKET: number;
+  const SSL_OP_NO_TLSv1: number;
+  const SSL_OP_NO_TLSv1_1: number;
+  const SSL_OP_NO_TLSv1_2: number;
+  const SSL_OP_NO_TLSv1_3: number;
+  const SSL_OP_PRIORITIZE_CHACHA: number;
+  const SSL_OP_TLS_ROLLBACK_BUG: number;
+  const ENGINE_METHOD_RSA: number;
+  const ENGINE_METHOD_DSA: number;
+  const ENGINE_METHOD_DH: number;
+  const ENGINE_METHOD_RAND: number;
+  const ENGINE_METHOD_EC: number;
+  const ENGINE_METHOD_CIPHERS: number;
+  const ENGINE_METHOD_DIGESTS: number;
+  const ENGINE_METHOD_PKEY_METHS: number;
+  const ENGINE_METHOD_PKEY_ASN1_METHS: number;
+  const ENGINE_METHOD_ALL: number;
+  const ENGINE_METHOD_NONE: number;
+  const DH_CHECK_P_NOT_SAFE_PRIME: number;
+  const DH_CHECK_P_NOT_PRIME: number;
+  const DH_UNABLE_TO_CHECK_GENERATOR: number;
+  const DH_NOT_SUITABLE_GENERATOR: number;
+  const RSA_PKCS1_PADDING: number;
+  const RSA_SSLV23_PADDING: number;
+  const RSA_NO_PADDING: number;
+  const RSA_PKCS1_OAEP_PADDING: number;
+  const RSA_X931_PADDING: number;
+  const RSA_PKCS1_PSS_PADDING: number;
+  const RSA_PSS_SALTLEN_DIGEST: number;
+  const RSA_PSS_SALTLEN_MAX_SIGN: number;
+  const RSA_PSS_SALTLEN_AUTO: number;
+  const defaultCoreCipherList: string;
+  const TLS1_VERSION: number;
+  const TLS1_1_VERSION: number;
+  const TLS1_2_VERSION: number;
+  const TLS1_3_VERSION: number;
+  const POINT_CONVERSION_COMPRESSED: number;
+  const POINT_CONVERSION_UNCOMPRESSED: number;
+  const POINT_CONVERSION_HYBRID: number;
+  const defaultCipherList: string;
+}
+declare module "node:crypto" {
+  function createMac(...args: any[]): any;
+  function getMacs(...args: any[]): any;
+  function parsePKCS12(...args: any[]): any;
+}
+declare module "node:diagnostics_channel" {
+  function BoundedChannel(...args: any[]): any;
+}
+declare module "node:domain" {
+  function createDomain(...args: any[]): any;
+  const active: any;
+}
+declare module "node:ffi" {
+  const types: any;
+}
+declare module "node:fs" {
+  function mkstemp(...args: any[]): any;
+  function mkstempSync(...args: any[]): any;
+  function openAsBlobSync(...args: any[]): any;
+  function FileReadStream(...args: any[]): any;
+  function FileWriteStream(...args: any[]): any;
+}
+declare module "node:fs/promises" {
+  function mkstemp(...args: any[]): any;
+}
+declare module "node:http" {
+  function isValidHeaderName(...args: any[]): any;
+  function isValidHeaderValue(...args: any[]): any;
+  function websocketMask(...args: any[]): any;
+  function websocketUnmask(...args: any[]): any;
+}
+declare module "node:inspector/promises" {
+  function open(...args: any[]): any;
+  function close(...args: any[]): any;
+  function url(...args: any[]): any;
+  function waitForDebugger(...args: any[]): any;
+  const console: any;
+  const Network: any;
+  const NetworkResources: any;
+  const DOMStorage: any;
+}
+declare module "node:module" {
+  const globalPaths: any;
+}
+declare module "node:perf_hooks" {
+  function createSlidingWindowHistogram(...args: any[]): any;
+  function importHistogram(...args: any[]): any;
+}
+declare module "node:process" {
+  const moduleLoadList: any;
+  function binding(...args: any[]): any;
+  const domain: any;
+  function reallyExit(...args: any[]): any;
+  function openStdin(...args: any[]): any;
+  function initgroups(...args: any[]): any;
+}
+declare module "node:querystring" {
+  function unescapeBuffer(...args: any[]): any;
+}
+declare module "node:repl" {
+  function isValidSyntax(...args: any[]): any;
+}
+declare module "node:sqlite" {
+  function Database(...args: any[]): any;
+  function Statement(...args: any[]): any;
+  function Session(...args: any[]): any;
+}
+declare module "node:stream" {
+  function isDestroyed(...args: any[]): any;
+  function isDisturbed(...args: any[]): any;
+  function destroy(...args: any[]): any;
+}
+declare module "node:sys" {
+  function debug(...args: any[]): any;
+  function isPartialDeepStrictEqual(...args: any[]): any;
+  function markPromiseAsHandled(...args: any[]): any;
+  const types: any;
+  function debounce(...args: any[]): any;
+  function throttle(...args: any[]): any;
+}
+declare module "node:test" {
+  function expectFailure(...args: any[]): any;
+  function skip(...args: any[]): any;
+  function todo(...args: any[]): any;
+  function only(...args: any[]): any;
+  function getTestContext(...args: any[]): any;
+  function run(...args: any[]): any;
+  function suite(...args: any[]): any;
+  const mock: any;
+  const snapshot: any;
+  const assert: any;
+}
+declare module "node:tls" {
+  function convertALPNProtocols(...args: any[]): any;
+}
+declare module "node:url" {
+  function resolveObject(...args: any[]): any;
+}
+declare module "node:util" {
+  function debug(...args: any[]): any;
+  function isPartialDeepStrictEqual(...args: any[]): any;
+  function markPromiseAsHandled(...args: any[]): any;
+  function debounce(...args: any[]): any;
+  function throttle(...args: any[]): any;
+}
+declare module "node:v8" {
+  function setHeapProfileNearHeapLimit(...args: any[]): any;
+}
+declare module "node:zlib" {
+  function crc32c(...args: any[]): any;
+  const codes: any;
+}

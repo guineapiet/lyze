@@ -255,7 +255,82 @@ pub(super) fn build_dom_overlay(
         vec![prop("style", style_ty), prop("dataset", style_ty)],
     );
     let html_elem_or_null = store.union([html_element_ty, null]);
-    let elem_arr = store.array(html_element_ty);
+    let non_neg_int_dom = store.refined_number(NumDomain::non_negative_int());
+    let node_list_ty = {
+        let cb = fn_ty(
+            store,
+            vec![
+                param("value", html_element_ty),
+                opt_param("key", num),
+                opt_param("parent", unknown),
+            ],
+            void,
+        );
+        let item_fn = fn_ty(store, vec![param("index", num)], html_elem_or_null);
+        let for_each_fn = fn_ty(
+            store,
+            vec![param("callbackfn", cb), opt_param("thisArg", any)],
+            void,
+        );
+        let pair = store.intern(Ty::Tuple(vec![num, html_element_ty]));
+        let entries_iter = store.make_iterable_iterator(pair);
+        let entries_fn = fn_ty(store, vec![], entries_iter);
+        let keys_iter = store.make_iterable_iterator(num);
+        let keys_fn = fn_ty(store, vec![], keys_iter);
+        let values_iter = store.make_iterable_iterator(html_element_ty);
+        let values_fn = fn_ty(store, vec![], values_iter);
+        let sym_iter = store.make_iterator(html_element_ty);
+        let iter_fn = fn_ty(store, vec![], sym_iter);
+        let nom = store
+            .stdlib_nominal_by_name("NodeListOf")
+            .unwrap_or_else(|| store.new_stdlib_nominal("NodeListOf", None));
+        store.object_full(
+            vec![
+                prop("length", non_neg_int_dom),
+                prop("item", item_fn),
+                prop("forEach", for_each_fn),
+                prop("entries", entries_fn),
+                prop("keys", keys_fn),
+                prop("values", values_fn),
+                prop("[Symbol.iterator]", iter_fn),
+            ],
+            None,
+            Some(nom),
+        )
+    };
+    let node_list_ty = match store.get(node_list_ty).clone() {
+        Ty::Object(obj) => store.object_with_init(
+            obj.properties,
+            obj.string_index,
+            Some(html_element_ty),
+            obj.nominal,
+            Vec::new(),
+            false,
+        ),
+        _ => node_list_ty,
+    };
+    let html_collection_ty = {
+        let item_fn = fn_ty(store, vec![param("index", num)], html_elem_or_null);
+        let named_item_fn = fn_ty(store, vec![param("name", str_)], html_elem_or_null);
+        let sym_iter = store.make_iterator(html_element_ty);
+        let iter_fn = fn_ty(store, vec![], sym_iter);
+        let nom = store
+            .stdlib_nominal_by_name("HTMLCollectionOf")
+            .unwrap_or_else(|| store.new_stdlib_nominal("HTMLCollectionOf", None));
+        store.object_with_init(
+            vec![
+                prop("length", non_neg_int_dom),
+                prop("item", item_fn),
+                prop("namedItem", named_item_fn),
+                prop("[Symbol.iterator]", iter_fn),
+            ],
+            None,
+            Some(html_element_ty),
+            Some(nom),
+            Vec::new(),
+            false,
+        )
+    };
     let mut qs_sigs = Vec::with_capacity(11);
     let mut ce_sigs = Vec::with_capacity(11);
     for tag in [
@@ -280,8 +355,24 @@ pub(super) fn build_dom_overlay(
     ));
     let qs_ty = store.overloaded(qs_sigs);
     let ce_ty = store.overloaded(ce_sigs);
-    let qsa_ty = fn_ty(store, vec![param("selector", str_)], elem_arr);
+    let qsa_ty = fn_ty(store, vec![param("selector", str_)], node_list_ty);
+    let gebc_ty = fn_ty(store, vec![param("classNames", str_)], html_collection_ty);
+    let gebt_ty = fn_ty(
+        store,
+        vec![param("qualifiedName", str_)],
+        html_collection_ty,
+    );
     let gebi_ty = fn_ty(store, vec![param("id", str_)], html_elem_or_null);
+    let _ = overlay_nominal_props(
+        store,
+        "Element",
+        vec![
+            prop("querySelector", qs_ty),
+            prop("querySelectorAll", qsa_ty),
+            prop("getElementsByClassName", gebc_ty),
+            prop("getElementsByTagName", gebt_ty),
+        ],
+    );
     let document_ty = overlay_nominal_props(
         store,
         "Document",
@@ -291,8 +382,8 @@ pub(super) fn build_dom_overlay(
             prop("querySelector", qs_ty),
             prop("querySelectorAll", qsa_ty),
             prop("getElementById", gebi_ty),
-            prop("getElementsByClassName", qsa_ty),
-            prop("getElementsByTagName", qsa_ty),
+            prop("getElementsByClassName", gebc_ty),
+            prop("getElementsByTagName", gebt_ty),
             prop("createElement", ce_ty),
         ],
     );

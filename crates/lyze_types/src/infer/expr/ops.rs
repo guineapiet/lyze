@@ -119,7 +119,9 @@ impl<'a> InferCtx<'a> {
                     self.store.refined_number(nd.neg())
                 } else if let Some(bd) = self.store.as_bigint_domain(arg_ty) {
                     self.store.refined_bigint(bd.neg())
-                } else if matches!(self.store.get(arg_ty), Ty::Unknown) {
+                } else if matches!(self.store.get(arg_ty), Ty::Unknown | Ty::Object(_))
+                    && self.options.strict
+                {
                     self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
@@ -146,7 +148,9 @@ impl<'a> InferCtx<'a> {
                     } else {
                         TypeStore::BIGINT
                     }
-                } else if matches!(self.store.get(arg_ty), Ty::Unknown) {
+                } else if matches!(self.store.get(arg_ty), Ty::Unknown | Ty::Object(_))
+                    && self.options.strict
+                {
                     self.number_or_bigint()
                 } else {
                     TypeStore::NUMBER
@@ -344,12 +348,8 @@ impl<'a> InferCtx<'a> {
                     let out = ln.sub(&rn);
                     self.check_nan_arith(expr_id, "-", l_ty, r_ty, &out);
                     self.store.refined_number(out)
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::Mul => {
@@ -381,12 +381,8 @@ impl<'a> InferCtx<'a> {
                     let out = ln.mul(&rn);
                     self.check_nan_arith(expr_id, "*", l_ty, r_ty, &out);
                     self.store.refined_number(out)
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::Div => {
@@ -422,12 +418,8 @@ impl<'a> InferCtx<'a> {
                     let out = ln.div(&rn);
                     self.check_nan_arith(expr_id, "/", l_ty, r_ty, &out);
                     self.store.refined_number(out)
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::Mod => {
@@ -460,12 +452,8 @@ impl<'a> InferCtx<'a> {
                     let out = ln.rem(&rn);
                     self.check_nan_arith(expr_id, "%", l_ty, r_ty, &out);
                     self.store.refined_number(out)
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::Pow => {
@@ -498,12 +486,8 @@ impl<'a> InferCtx<'a> {
                     let out = ln.pow(&rn);
                     self.check_nan_arith(expr_id, "**", l_ty, r_ty, &out);
                     self.store.refined_number(out)
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::BitOr => {
@@ -529,12 +513,8 @@ impl<'a> InferCtx<'a> {
                     || matches!(self.store.get(l_ty), Ty::NumberLiteral(bits) if f64::from_bits(*bits) == 0.0)
                 {
                     self.store.refined_number(NumDomain::int32())
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::Ushr => {
@@ -587,12 +567,8 @@ impl<'a> InferCtx<'a> {
                     } else {
                         TypeStore::BIGINT
                     }
-                } else if matches!(self.store.get(l_ty), Ty::Unknown)
-                    || matches!(self.store.get(r_ty), Ty::Unknown)
-                {
-                    self.number_or_bigint()
                 } else {
-                    TypeStore::NUMBER
+                    self.numeric_or_bigint_fallback(l_ty, r_ty)
                 }
             }
             BinaryOp::StrictEq | BinaryOp::StrictNeq => {
@@ -616,6 +592,32 @@ impl<'a> InferCtx<'a> {
             }
             BinaryOp::Eq | BinaryOp::Neq => {
                 self.check_typeof_typo(expr_id, left, right);
+                let l_null_proto = crate::summary::eval::is_null_proto_no_prim(&self.store, l_ty);
+                let r_null_proto = crate::summary::eval::is_null_proto_no_prim(&self.store, r_ty);
+                let is_prim_for_eq = |ty: TypeId| {
+                    matches!(
+                        self.store.get(ty),
+                        Ty::Number
+                            | Ty::NumberLiteral(_)
+                            | Ty::RefinedNumber(_)
+                            | Ty::String
+                            | Ty::StringLiteral(_)
+                            | Ty::RefinedString(_)
+                            | Ty::Boolean
+                            | Ty::BoolLiteral(_)
+                            | Ty::BigInt
+                            | Ty::RefinedBigInt(_)
+                            | Ty::Symbol
+                            | Ty::RefinedSymbol(_)
+                    )
+                };
+                if (l_null_proto && is_prim_for_eq(r_ty)) || (r_null_proto && is_prim_for_eq(l_ty))
+                {
+                    return self.emit_coercion_type_error(
+                        expr_id,
+                        "Cannot convert object to primitive value in loose equality".to_string(),
+                    );
+                }
                 TypeStore::BOOLEAN
             }
             BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
@@ -638,6 +640,24 @@ impl<'a> InferCtx<'a> {
                     TypeStore::BOOLEAN
                 }
             }
+        }
+    }
+
+    fn numeric_or_bigint_fallback(&mut self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
+        let l_obj = matches!(self.store.get(l_ty), Ty::Object(_));
+        let r_obj = matches!(self.store.get(r_ty), Ty::Object(_));
+        if self.options.strict
+            && (self.is_bigint_like(l_ty) || self.is_bigint_like(r_ty))
+            && (l_obj || r_obj)
+        {
+            TypeStore::BIGINT
+        } else if matches!(self.store.get(l_ty), Ty::Unknown)
+            || matches!(self.store.get(r_ty), Ty::Unknown)
+            || (self.options.strict && (l_obj || r_obj))
+        {
+            self.number_or_bigint()
+        } else {
+            TypeStore::NUMBER
         }
     }
 

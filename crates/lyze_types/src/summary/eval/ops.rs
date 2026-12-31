@@ -4,12 +4,15 @@ use crate::ty::{Ty, TypeId, TypeStore};
 use super::super::ir::{ErrShape, SymBinOp, ThrowState};
 
 pub fn eval_inline_add_throw(store: &TypeStore, lhs: TypeId, rhs: TypeId) -> Option<ErrShape> {
-    if (is_bigint_like(store, lhs) && is_number_like(store, rhs))
-        || (is_number_like(store, lhs) && is_bigint_like(store, rhs))
+    if (is_bigint_like(store, lhs) && is_non_str_non_bigint_prim(store, rhs))
+        || (is_non_str_non_bigint_prim(store, lhs) && is_bigint_like(store, rhs))
     {
         return Some(ErrShape::Nominal("TypeError".into()));
     }
     if is_symbol_like(store, lhs) || is_symbol_like(store, rhs) {
+        return Some(ErrShape::Nominal("TypeError".into()));
+    }
+    if is_null_proto_no_prim(store, lhs) || is_null_proto_no_prim(store, rhs) {
         return Some(ErrShape::Nominal("TypeError".into()));
     }
     None
@@ -68,10 +71,26 @@ pub fn eval_inline_bigint_op_throw(
 }
 
 pub fn eval_inline_template_throw(store: &TypeStore, arg: TypeId) -> Option<ErrShape> {
-    if is_symbol_like(store, arg) {
+    if is_symbol_like(store, arg) || is_null_proto_no_prim(store, arg) {
         Some(ErrShape::Nominal("TypeError".into()))
     } else {
         None
+    }
+}
+
+pub(crate) fn is_null_proto_no_prim(store: &TypeStore, id: TypeId) -> bool {
+    match store.get(id) {
+        Ty::Object(obj) => {
+            obj.null_proto
+                && !obj
+                    .properties
+                    .iter()
+                    .any(|p| matches!(p.name.as_ref(), "toString" | "valueOf"))
+        }
+        Ty::Union(members) => {
+            !members.is_empty() && members.iter().all(|&m| is_null_proto_no_prim(store, m))
+        }
+        _ => false,
     }
 }
 
@@ -217,11 +236,26 @@ fn bigint_or_number_fallback(store: &TypeStore, l: TypeId, r: TypeId) -> TypeId 
     }
 }
 
-fn is_number_like(store: &TypeStore, id: TypeId) -> bool {
-    matches!(
-        store.get(id),
-        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_)
-    )
+fn is_non_str_non_bigint_prim(store: &TypeStore, id: TypeId) -> bool {
+    match store.get(id) {
+        Ty::Number
+        | Ty::NumberLiteral(_)
+        | Ty::RefinedNumber(_)
+        | Ty::Boolean
+        | Ty::BoolLiteral(_)
+        | Ty::Null
+        | Ty::Undefined
+        | Ty::Void
+        | Ty::Symbol
+        | Ty::RefinedSymbol(_) => true,
+        Ty::Union(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|&m| is_non_str_non_bigint_prim(store, m))
+        }
+        _ => false,
+    }
 }
 
 fn is_bigint_like(store: &TypeStore, id: TypeId) -> bool {

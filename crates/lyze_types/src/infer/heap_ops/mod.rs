@@ -119,11 +119,19 @@ impl<'a> InferCtx<'a> {
                 return Some(self.store.set_object_frozen(closed, true));
             }
             if prop == "create" && !args.is_empty() {
-                for &a in args {
-                    let _ = self.infer_expr(a, env, None);
+                let mut first_ty = None;
+                for (i, &a) in args.iter().enumerate() {
+                    let t = self.infer_expr(a, env, None);
+                    if i == 0 {
+                        first_ty = Some(t);
+                    }
                 }
                 let _ = callee;
-                return Some(self.store.open_object(Vec::new(), None, None));
+                let obj = self.store.open_object(Vec::new(), None, None);
+                if matches!(first_ty.map(|t| self.store.get(t)), Some(Ty::Null)) {
+                    return Some(self.store.set_object_null_proto(obj, true));
+                }
+                return Some(obj);
             }
             if prop == "hasOwn" && args.len() >= 2 {
                 let _ = self.infer_expr(args[0], env, None);
@@ -172,6 +180,9 @@ impl<'a> InferCtx<'a> {
                     }
                     self.bump_heap_rev(env, alloc);
                     if let Some(elem) = elem {
+                        if elem == TypeStore::NEVER {
+                            return Some(TypeStore::UNDEFINED);
+                        }
                         return Some(if guaranteed || !self.options.strict {
                             elem
                         } else {

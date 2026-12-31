@@ -67,6 +67,7 @@ pub struct ExportedObjectTy {
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
     pub open: bool,
     pub frozen: bool,
+    pub null_proto: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +175,7 @@ fn export_ty_shallow(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy 
                 init_fields: Vec::new(),
                 open: obj.open,
                 frozen: obj.frozen,
+                null_proto: obj.null_proto,
             })
         }
         Ty::Union(members) => ExportedTy::Union(
@@ -385,6 +387,7 @@ fn export_ty_inline(
                                 init_fields: Vec::new(),
                                 open: obj.open,
                                 frozen: obj.frozen,
+                                null_proto: obj.null_proto,
                             });
                         }
                     }
@@ -447,6 +450,7 @@ fn export_ty_inline(
                         init_fields: Vec::new(),
                         open: obj.open,
                         frozen: obj.frozen,
+                        null_proto: obj.null_proto,
                     });
                 }
             }
@@ -517,6 +521,7 @@ fn export_ty_inline(
                         .collect(),
                     open: obj.open,
                     frozen: obj.frozen,
+                    null_proto: obj.null_proto,
                 });
                 seen_nominals.pop();
                 return out;
@@ -575,6 +580,7 @@ fn export_ty_inline(
                     .collect(),
                 open: obj.open,
                 frozen: obj.frozen,
+                null_proto: obj.null_proto,
             })
         }
         Ty::Callable(c) => {

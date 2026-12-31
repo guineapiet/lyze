@@ -81,6 +81,15 @@ impl<'a> InferCtx<'a> {
             );
             return true;
         }
+        if crate::summary::eval::is_null_proto_no_prim(&self.store, l_ty)
+            || r_ty.is_some_and(|rt| crate::summary::eval::is_null_proto_no_prim(&self.store, rt))
+        {
+            self.emit_coercion_type_error(
+                expr_id,
+                format!("Cannot convert object to primitive value in `{op_str}`"),
+            );
+            return true;
+        }
         false
     }
 
@@ -258,7 +267,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn is_bigint_like(&self, ty: TypeId) -> bool {
+    pub(in crate::infer) fn is_bigint_like(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
             Ty::BigInt | Ty::RefinedBigInt(_) => true,
             Ty::Union(members) => {

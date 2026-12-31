@@ -306,6 +306,7 @@ pub(super) fn collect_unit_exports(
                 init_fields: Vec::new(),
                 open: false,
                 frozen: false,
+                null_proto: false,
             }),
         );
     }

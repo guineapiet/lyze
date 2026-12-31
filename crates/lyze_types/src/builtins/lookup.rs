@@ -97,7 +97,10 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
                     if let Some(ty) = store.lookup_lazy_namespace_prop(nom, prop_name) {
                         return Some(ty);
                     }
-                    return lookup_object_proto_member(store, prop_name);
+                    if !obj.null_proto {
+                        return lookup_object_proto_member(store, prop_name);
+                    }
+                    return None;
                 }
                 if let Some(canon_ty) = store.hydrate_nominal(nom)
                     && let Ty::Object(canon_obj) = store.get(canon_ty)
@@ -149,7 +152,11 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
             {
                 return Some(num_ty);
             }
-            lookup_object_proto_member(store, prop_name)
+            if obj.null_proto {
+                None
+            } else {
+                lookup_object_proto_member(store, prop_name)
+            }
         }
         Ty::Callable(c) => {
             if let Some(p) = c.static_props.iter().find(|p| &*p.name == prop_name) {

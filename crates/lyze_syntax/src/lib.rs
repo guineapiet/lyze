@@ -1,6 +1,8 @@
 #![deny(unsafe_code)]
 
 mod canon_f64;
+mod early_errors;
+mod early_errors_expr;
 mod html;
 mod ide_scan;
 mod importmap;

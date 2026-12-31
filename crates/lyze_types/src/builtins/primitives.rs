@@ -166,7 +166,15 @@ pub(super) fn lookup_string_member(store: &mut TypeStore, name: &str) -> Option<
             num,
         )),
         "charCodeAt" => Some(fn_ty(store, vec![opt_param("index", num)], num)),
-        "charAt" | "at" => Some(fn_ty(store, vec![opt_param("index", num)], str_)),
+        "charAt" => Some(fn_ty(store, vec![opt_param("index", num)], str_)),
+        "at" => {
+            let ret = if store.is_strict_mode() {
+                store.union([str_, TypeStore::UNDEFINED])
+            } else {
+                str_
+            };
+            Some(fn_ty(store, vec![opt_param("index", num)], ret))
+        }
         "padStart" | "padEnd" => Some(fn_ty(
             store,
             vec![param("targetLength", num), opt_param("padString", str_)],
@@ -235,12 +243,11 @@ pub(super) fn lookup_array_member(
         "length" => Some(store.refined_number(NumDomain::non_negative_int())),
         "push" | "unshift" => Some(fn_rest(store, vec![], elem, num)),
         "pop" | "shift" => {
-            let base = if elem == TypeStore::NEVER {
-                TypeStore::DYNAMIC_UNRESOLVED
+            let ret = if elem == TypeStore::NEVER {
+                TypeStore::UNDEFINED
             } else {
-                elem
+                store.union([elem, TypeStore::UNDEFINED])
             };
-            let ret = store.union([base, TypeStore::UNDEFINED]);
             Some(fn_ty(store, vec![], ret))
         }
         "at" => {

@@ -137,6 +137,7 @@ pub struct ObjectTy {
     pub init_fields: Vec<(Box<str>, TypeId)>,
     pub open: bool,
     pub frozen: bool,
+    pub null_proto: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -9,53 +9,88 @@ impl Builder {
     pub(crate) fn finalize_modules(&mut self) {
         let ifaces: &HashMap<u32, StdlibInterface> = &self.interfaces;
         for m in self.modules.values_mut() {
-            if let Some(StdlibType::Named(sym)) = m.default_ty
-                && let Some(found) = m.exports.iter().find(|e| e.name == sym).cloned()
-            {
-                match &found.ty {
-                    StdlibType::CtorObject { props, .. } => {
-                        m.default_ty = Some(found.ty.clone());
-                        for p in props {
-                            merge_prop(&mut m.exports, p.clone());
-                        }
-                    }
-                    StdlibType::Object(ns_props) => {
-                        m.default_ty = Some(found.ty.clone());
-                        for p in ns_props {
-                            merge_prop(&mut m.exports, p.clone());
-                        }
-                    }
-                    StdlibType::Named(iface_id) => {
-                        m.default_ty = None;
-                        let mut queue = vec![*iface_id];
-                        let mut visited = HashSet::new();
-                        while let Some(cur) = queue.pop() {
-                            if !visited.insert(cur) {
-                                continue;
-                            }
-                            let Some(iface) = ifaces.get(&cur) else {
-                                continue;
-                            };
-                            for mem in &iface.members {
-                                merge_prop(
-                                    &mut m.exports,
-                                    StdlibProp {
-                                        name: mem.name,
-                                        ty: mem.ty.clone(),
-                                        optional: mem.optional,
-                                        readonly: mem.readonly,
-                                        doc: mem.doc,
-                                        def: mem.def,
-                                    },
-                                );
-                            }
-                            for &ext in &iface.extends {
-                                queue.push(ext);
+            if let Some(StdlibType::Named(sym)) = m.default_ty {
+                if let Some(found) = m.exports.iter().find(|e| e.name == sym).cloned() {
+                    match &found.ty {
+                        StdlibType::CtorObject { props, .. } => {
+                            m.default_ty = Some(found.ty.clone());
+                            for p in props {
+                                merge_prop(&mut m.exports, p.clone());
                             }
                         }
+                        StdlibType::Object(ns_props) => {
+                            m.default_ty = Some(found.ty.clone());
+                            for p in ns_props {
+                                merge_prop(&mut m.exports, p.clone());
+                            }
+                        }
+                        StdlibType::Named(iface_id) => {
+                            m.default_ty = None;
+                            let mut queue = vec![*iface_id];
+                            let mut visited = HashSet::new();
+                            while let Some(cur) = queue.pop() {
+                                if !visited.insert(cur) {
+                                    continue;
+                                }
+                                let Some(iface) = ifaces.get(&cur) else {
+                                    continue;
+                                };
+                                for mem in &iface.members {
+                                    merge_prop(
+                                        &mut m.exports,
+                                        StdlibProp {
+                                            name: mem.name,
+                                            ty: mem.ty.clone(),
+                                            optional: mem.optional,
+                                            readonly: mem.readonly,
+                                            doc: mem.doc,
+                                            def: mem.def,
+                                        },
+                                    );
+                                }
+                                for &ext in &iface.extends {
+                                    queue.push(ext);
+                                }
+                            }
+                        }
+                        _ => {
+                            m.default_ty = None;
+                        }
                     }
-                    _ => {
-                        m.default_ty = None;
+                } else if let Some(g) = self.globals.get(&sym) {
+                    match &g.ty {
+                        StdlibType::Named(iface_id) => {
+                            m.default_ty = Some(g.ty.clone());
+                            let mut queue = vec![*iface_id];
+                            let mut visited = HashSet::new();
+                            while let Some(cur) = queue.pop() {
+                                if !visited.insert(cur) {
+                                    continue;
+                                }
+                                let Some(iface) = ifaces.get(&cur) else {
+                                    continue;
+                                };
+                                for mem in &iface.members {
+                                    merge_prop(
+                                        &mut m.exports,
+                                        StdlibProp {
+                                            name: mem.name,
+                                            ty: mem.ty.clone(),
+                                            optional: mem.optional,
+                                            readonly: mem.readonly,
+                                            doc: mem.doc,
+                                            def: mem.def,
+                                        },
+                                    );
+                                }
+                                for &ext in &iface.extends {
+                                    queue.push(ext);
+                                }
+                            }
+                        }
+                        other => {
+                            m.default_ty = Some(other.clone());
+                        }
                     }
                 }
             }

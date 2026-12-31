@@ -3,6 +3,7 @@ mod construct_special;
 mod construct_summary;
 mod fn_proto;
 mod hof;
+mod json;
 mod member;
 mod overload;
 mod regex;
@@ -109,6 +110,9 @@ impl<'a> InferCtx<'a> {
                     return crate::ty::import_ty(&mut self.store, &exported);
                 }
                 return TypeStore::DYNAMIC_UNRESOLVED;
+            }
+            if &*name == "String" {
+                return self.try_infer_string_call(expr_id, callee, args, env);
             }
             if &*name == "Symbol" {
                 let id = self.next_symbol_id;

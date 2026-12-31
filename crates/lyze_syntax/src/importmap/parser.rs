@@ -169,6 +169,12 @@ impl<'a> Parser<'a> {
                 }
                 entries.push((key.into_boxed_str(), val.into_boxed_str()));
                 spans.push((key_span, val_span));
+            } else if this.peek() == Some(b'n')
+                && let Some(val_span) = this.skip_value()
+                && &this.input[val_span.start as usize..val_span.end as usize] == "null"
+            {
+                entries.push((key.into_boxed_str(), "".into()));
+                spans.push((key_span, val_span));
             } else if let Some(val_span) = this.skip_value() {
                 this.warn(
                     format!("Entry value for `{key}` in `{context}` must be a string"),

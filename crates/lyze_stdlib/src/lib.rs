@@ -9,6 +9,8 @@ mod gen_node_finalize;
 #[cfg(feature = "gen")]
 pub mod gen_parse;
 #[cfg(feature = "gen")]
+mod gen_parse_iface;
+#[cfg(feature = "gen")]
 mod gen_types;
 pub mod model;
 

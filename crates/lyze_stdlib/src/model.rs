@@ -48,6 +48,7 @@ pub enum StdlibType {
         ctor_sigs: Vec<StdlibFnSig>,
     },
     IndexRecord(Box<StdlibType>),
+    KeyOf(Box<StdlibType>),
     TypeParam(u8),
 }
 

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use guard::{eval_guard_memo, refine_sym_under_guard};
 use ops::eval_binary;
+pub(crate) use ops::is_null_proto_no_prim;
 pub use ops::{eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw};
 
 use crate::ty::{Ty, TypeId, TypeStore, import_ty};

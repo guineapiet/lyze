@@ -228,48 +228,16 @@ fn esm_vs_cjs_scope_globals() {
 }
 
 #[test]
-fn node_core_modules_own_keys_reflection() {
-    let modules = [
-        "path",
-        "path/posix",
-        "path/win32",
-        "fs",
-        "fs/promises",
-        "http",
-        "https",
-        "http2",
-        "net",
-        "tls",
-        "crypto",
-        "stream",
-        "stream/promises",
-        "zlib",
-        "events",
-        "url",
-        "util",
-        "os",
-        "child_process",
-        "worker_threads",
-        "vm",
-        "dns",
-        "dns/promises",
-        "readline",
-        "perf_hooks",
-        "async_hooks",
-        "buffer",
-        "timers",
-        "timers/promises",
-        "querystring",
-        "string_decoder",
-        "dgram",
-        "cluster",
-        "v8",
-        "assert",
-        "assert/strict",
-    ];
+fn node_all_67_builtin_modules_own_keys_reflection() {
+    let modules = node_builtin_modules();
+    assert!(
+        modules.len() >= 67,
+        "expected >= 67 node builtins, got {}",
+        modules.len()
+    );
     let script = format!(
-        "const mods = {}; const out = {{}}; for (const m of mods) {{ out[m] = Object.keys(require('node:' + m)); }} console.log(JSON.stringify(out));",
-        serde_json::to_string(&modules[..]).expect("json modules")
+        "const mods = {}; const out = {{}}; for (const m of mods) {{ try {{ const spec = m.startsWith('node:') ? m : 'node:' + m; const mod = require(spec); out[m] = (mod && (typeof mod === 'object' || typeof mod === 'function')) ? Object.keys(mod) : []; }} catch (e) {{ out[m] = []; }} }} console.log(JSON.stringify(out));",
+        serde_json::to_string(&modules).expect("json modules")
     );
     let out = Command::new("node")
         .args(["-e", &script])
@@ -278,47 +246,16 @@ fn node_core_modules_own_keys_reflection() {
     assert!(out.status.success(), "node failed: {:?}", out.status);
     let map: std::collections::BTreeMap<String, Vec<String>> =
         serde_json::from_slice(&out.stdout).expect("valid reflection json");
-    const UNTYPED_NODE_V26_EXTRAS: &[&str] = &[
-        "fs.mkstemp",
-        "fs.mkstempSync",
-        "fs.openAsBlobSync",
-        "fs.FileReadStream",
-        "fs.FileWriteStream",
-        "fs/promises.mkstemp",
-        "http.isValidHeaderName",
-        "http.isValidHeaderValue",
-        "http.websocketMask",
-        "http.websocketUnmask",
-        "tls.convertALPNProtocols",
-        "crypto.createMac",
-        "crypto.getMacs",
-        "crypto.parsePKCS12",
-        "stream.isDestroyed",
-        "stream.isDisturbed",
-        "stream.destroy",
-        "zlib.crc32c",
-        "zlib.codes",
-        "url.resolveObject",
-        "util.debug",
-        "util.isPartialDeepStrictEqual",
-        "util.markPromiseAsHandled",
-        "util.debounce",
-        "util.throttle",
-        "perf_hooks.createSlidingWindowHistogram",
-        "perf_hooks.importHistogram",
-        "buffer.isLatin1",
-        "querystring.unescapeBuffer",
-        "v8.setHeapProfileNearHeapLimit",
-    ];
     let reg = StdlibRegistry::global();
     let mut missing: Vec<String> = Vec::new();
-    for m in &modules {
+    for raw in &modules {
+        let m = raw.strip_prefix("node:").unwrap_or(raw.as_str());
         let std_mod = reg
             .lookup_module(m)
             .unwrap_or_else(|| panic!("missing module {m} in LZS2"));
         let keys = map
-            .get(*m)
-            .unwrap_or_else(|| panic!("missing reflection keys for module {m}"));
+            .get(raw)
+            .unwrap_or_else(|| panic!("missing reflection keys for module {raw}"));
         assert!(
             !std_mod.exports.is_empty() || std_mod.default_ty.is_some(),
             "module {m} has no exports and no default_ty"
@@ -327,12 +264,8 @@ fn node_core_modules_own_keys_reflection() {
             if key.starts_with('_') || key == "default" {
                 continue;
             }
-            let fq = format!("{m}.{key}");
-            if UNTYPED_NODE_V26_EXTRAS.contains(&fq.as_str()) {
-                continue;
-            }
             if !std_mod.exports.iter().any(|e| reg.str_at(e.name) == key) {
-                missing.push(fq);
+                missing.push(format!("{m}.{key}"));
             }
         }
     }
@@ -341,6 +274,46 @@ fn node_core_modules_own_keys_reflection() {
         "missing {} reflected Node keys in LZS2: {:?}",
         missing.len(),
         missing
+    );
+
+    let mut import_lines = Vec::new();
+    let mut access_lines = Vec::new();
+    for (idx, raw) in modules.iter().enumerate() {
+        let m = raw.strip_prefix("node:").unwrap_or(raw.as_str());
+        let keys = &map[raw];
+        import_lines.push(format!("import * as m{idx} from 'node:{m}';"));
+        for key in keys {
+            if key.starts_with('_') || key == "default" {
+                continue;
+            }
+            access_lines.push(format!("void m{idx}.{key};"));
+        }
+    }
+    let full_src = format!("{}\n{}\n", import_lines.join("\n"), access_lines.join("\n"));
+    let mut e2e_db = RootDatabase::default();
+    let e2e_file = e2e_db.set_file(
+        PathBuf::from("/proj/all_67_node.mjs"),
+        FileKind::Js,
+        full_src,
+        Durability::LOW,
+    );
+    let e2e_diags = check_file_with_options(
+        &e2e_db,
+        e2e_file,
+        CheckOptions {
+            strict: true,
+            ..CheckOptions::default()
+        },
+    );
+    let e2e_bad: Vec<_> = e2e_diags
+        .iter()
+        .filter(|d| matches!(d.code, "unresolved-import" | "property-not-found"))
+        .collect();
+    assert!(
+        e2e_bad.is_empty(),
+        "end-to-end strict check across all 67 Node v26 modules failed ({}): {:?}",
+        e2e_bad.len(),
+        e2e_bad
     );
 
     let mut db = RootDatabase::default();

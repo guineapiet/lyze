@@ -159,9 +159,11 @@ fn collect_properties(
                 let nom_name = store.nominal_name(nom).to_owned();
                 merge_stdlib_props(store, &nom_name, out);
             }
-            for &n in OBJECT_PROTO_MEMBERS {
-                if let Some(t) = lookup_object_proto_member(store, n) {
-                    out.push((n.into(), t));
+            if !obj.null_proto {
+                for &n in OBJECT_PROTO_MEMBERS {
+                    if let Some(t) = lookup_object_proto_member(store, n) {
+                        out.push((n.into(), t));
+                    }
                 }
             }
         }

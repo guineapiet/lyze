@@ -3,6 +3,7 @@ mod domain;
 mod heap;
 mod infer;
 mod stdlib_bridge;
+mod stdlib_bridge_convert;
 mod stdlib_node;
 mod summary;
 mod trace;

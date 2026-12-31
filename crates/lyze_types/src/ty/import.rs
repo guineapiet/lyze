@@ -146,6 +146,11 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
             } else {
                 final_id
             };
+            let final_id = if obj.null_proto {
+                store.set_object_null_proto(final_id, true)
+            } else {
+                final_id
+            };
             if let Some(nom) = nominal
                 && !store.is_nominal_pending(nom)
             {

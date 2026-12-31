@@ -129,9 +129,32 @@ pub fn document_import_map(db: &dyn Db, html_file: SourceFile) -> Arc<DocumentIm
     let mut scopes_map: HashMap<Box<str>, HashMap<Box<str>, Box<str>>> = HashMap::new();
     let mut integrity_map: HashMap<Box<str>, Box<str>> = HashMap::new();
     let mut merge_warnings = Vec::new();
+    let mut seen_module_script = false;
 
     for script in &structure.scripts {
-        if script.in_template || !script.is_inline || script.kind != ScriptKind::ImportMap {
+        if script.in_template {
+            continue;
+        }
+        if script.kind == ScriptKind::Module {
+            seen_module_script = true;
+            continue;
+        }
+        if !script.is_inline || script.kind != ScriptKind::ImportMap {
+            continue;
+        }
+
+        let body_offset = source_map
+            .scripts
+            .get(script.index as usize)
+            .and_then(|s| s.body_span)
+            .map_or(0, |s| s.start);
+
+        if seen_module_script {
+            merge_warnings.push(ImportMapMergeWarning {
+                span: TextSpan::new(body_offset, body_offset),
+                message: "Import map cannot be processed after a module script has started"
+                    .to_string(),
+            });
             continue;
         }
 
@@ -145,24 +168,23 @@ pub fn document_import_map(db: &dyn Db, html_file: SourceFile) -> Arc<DocumentIm
             continue;
         };
 
-        let body_offset = source_map
-            .scripts
-            .get(script.index as usize)
-            .and_then(|s| s.body_span)
-            .map_or(0, |s| s.start);
-
         let script_id = ScriptId(script.index);
         let data = html_importmap_data(db, html_file, script_id);
         let map_spans = html_importmap_source_map(db, html_file, script_id);
 
         for (idx, (raw_key, raw_val)) in data.imports.iter().enumerate() {
             let key = normalize_specifier_key(&base_url, &web_root, raw_key);
-            let Some(resolved_val) = resolve_url_with_web_root(&base_url, &web_root, raw_val)
-            else {
+            let resolved_str: Box<str> = if raw_val.is_empty() {
+                "".into()
+            } else if let Some(resolved_val) =
+                resolve_url_with_web_root(&base_url, &web_root, raw_val)
+            {
+                String::from(resolved_val).into_boxed_str()
+            } else {
                 continue;
             };
             if let Entry::Vacant(e) = imports_map.entry(key) {
-                e.insert(String::from(resolved_val).into_boxed_str());
+                e.insert(resolved_str);
             } else {
                 let span = map_spans
                     .import_spans
@@ -187,12 +209,17 @@ pub fn document_import_map(db: &dyn Db, html_file: SourceFile) -> Arc<DocumentIm
 
             for (entry_idx, (raw_key, raw_val)) in entries.iter().enumerate() {
                 let key = normalize_specifier_key(&base_url, &web_root, raw_key);
-                let Some(resolved_val) = resolve_url_with_web_root(&base_url, &web_root, raw_val)
-                else {
+                let resolved_str: Box<str> = if raw_val.is_empty() {
+                    "".into()
+                } else if let Some(resolved_val) =
+                    resolve_url_with_web_root(&base_url, &web_root, raw_val)
+                {
+                    String::from(resolved_val).into_boxed_str()
+                } else {
                     continue;
                 };
                 if let Entry::Vacant(e) = target_scope.entry(key) {
-                    e.insert(String::from(resolved_val).into_boxed_str());
+                    e.insert(resolved_str);
                 } else {
                     let span = scope_entry_spans
                         .and_then(|(_, es)| es.get(entry_idx))
@@ -255,15 +282,27 @@ pub fn document_import_map(db: &dyn Db, html_file: SourceFile) -> Arc<DocumentIm
     })
 }
 
-fn resolve_imports_match(entries: &[(Box<str>, Box<str>)], specifier: &str) -> Option<Url> {
+fn resolve_imports_match(entries: &[(Box<str>, Box<str>)], specifier: &str) -> Option<Option<Url>> {
     if let Some((_, target)) = entries.iter().find(|(k, _)| k.as_ref() == specifier) {
-        return Url::parse(target).ok();
+        if target.is_empty() {
+            return Some(None);
+        }
+        return Some(Url::parse(target).ok());
     }
     for (key, target) in entries {
         if key.ends_with('/') && specifier.starts_with(key.as_ref()) {
+            if target.is_empty() {
+                return Some(None);
+            }
             let suffix = &specifier[key.len()..];
             let candidate = format!("{target}{suffix}");
-            return Url::parse(&candidate).ok();
+            let Some(resolved) = Url::parse(&candidate).ok() else {
+                return Some(None);
+            };
+            if !resolved.as_str().starts_with(target.as_ref()) {
+                return Some(None);
+            }
+            return Some(Some(resolved));
         }
     }
     None
@@ -285,9 +324,9 @@ pub fn resolve_importmap_specifier(
             || (scope_prefix.ends_with('/') && referrer.starts_with(scope_prefix.as_ref())))
             && let Some(matched) = resolve_imports_match(entries, normalized)
         {
-            return Some(matched);
+            return matched;
         }
     }
 
-    resolve_imports_match(&map.imports, normalized)
+    resolve_imports_match(&map.imports, normalized).flatten()
 }

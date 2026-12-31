@@ -193,6 +193,10 @@ impl Writer {
                 self.write_u32_varint(*n);
                 self.write_vec(args, Self::write_type);
             }
+            StdlibType::KeyOf(inner) => {
+                self.write_u8(29);
+                self.write_type(inner);
+            }
         }
     }
 
@@ -416,6 +420,7 @@ impl<'a> Reader<'a> {
                 let args = self.read_vec(Self::read_type)?;
                 StdlibType::NamedArgs(name, args)
             }
+            29 => StdlibType::KeyOf(Box::new(self.read_type()?)),
             _ => return None,
         };
         Some(ty)

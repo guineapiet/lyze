@@ -151,75 +151,10 @@ impl<'a> InferCtx<'a> {
             return Some(TypeStore::SYMBOL);
         }
 
-        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
-            && &*self.hir.references[ref_id.0 as usize].name == "JSON"
-            && self.hir.references[ref_id.0 as usize].resolved.is_none()
-            && prop == "parse"
-            && let Some(&arg0) = args.first()
+        if self.is_json_ident(receiver)
+            && let Some(ret) = self.try_infer_json_method(expr_id, callee, recv_ty, prop, args, env)
         {
-            let arg_ty = self.infer_expr(arg0, env, None);
-            for &extra in args.iter().skip(1) {
-                let _ = self.infer_expr(extra, env, None);
-            }
-            let mty = lookup_member_on_type(&mut self.store, recv_ty, prop);
-            if let Some(m) = mty {
-                self.record_expr(callee, m);
-            }
-            let literal_str = match self.store.get(arg_ty).clone() {
-                Ty::StringLiteral(s) => Some(s),
-                _ => self
-                    .store
-                    .as_str_domain(arg_ty)
-                    .and_then(|sd| sd.singleton_str().map(Box::from)),
-            };
-            if let Some(s) = literal_str {
-                match serde_json::from_str::<serde_json::Value>(&s) {
-                    Err(_) => {
-                        self.record_thrown_error_names(&["SyntaxError"]);
-                        if self.in_try_catch_depth == 0 && !self.in_expected_throw {
-                            self.emit(
-                                TypeDiagCode::AlwaysThrows,
-                                expr_id,
-                                "JSON.parse on invalid JSON literal always throws SyntaxError"
-                                    .to_string(),
-                                None,
-                            );
-                        }
-                        self.call_throws.insert(
-                            expr_id,
-                            crate::summary::CallThrowInfo::Always(vec!["SyntaxError".into()]),
-                        );
-                        return Some(TypeStore::NEVER);
-                    }
-                    Ok(_) => {
-                        self.call_throws
-                            .insert(expr_id, crate::summary::CallThrowInfo::Never);
-                        return Some(if self.options.strict_null() {
-                            TypeStore::UNKNOWN
-                        } else {
-                            TypeStore::ANY
-                        });
-                    }
-                }
-            }
-            if let Some(m) = mty
-                && let Ty::Callable(c) = self.store.get(m).clone()
-                && let Some(sig) = c.call_sigs.first()
-            {
-                if !sig.throws.is_empty() {
-                    self.record_declared_sync_throws(expr_id, &sig.throws);
-                }
-                if matches!(self.store.get(sig.ret), Ty::Unknown) && !self.options.strict_null() {
-                    return Some(TypeStore::ANY);
-                }
-                return Some(sig.ret);
-            }
-            if let Some(nom) = self.store.stdlib_nominal_by_name("SyntaxError")
-                && let Some(inst) = self.store.nominal_instance_ty(nom)
-            {
-                self.record_declared_sync_throws(expr_id, &[inst]);
-            }
-            return Some(TypeStore::ANY);
+            return Some(ret);
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]

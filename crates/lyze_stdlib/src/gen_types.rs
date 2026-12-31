@@ -225,6 +225,23 @@ pub(crate) fn lower_ts_type_with_ctx(
                 StdlibType::NumberLit(bits)
             }
             oxc_ast::ast::TSLiteral::BooleanLiteral(b) => StdlibType::BoolLit(b.value),
+            oxc_ast::ast::TSLiteral::UnaryExpression(u) => {
+                if let oxc_ast::ast::Expression::NumericLiteral(n) = &u.argument {
+                    let v = match u.operator {
+                        oxc_ast::ast::UnaryOperator::UnaryNegation => -n.value,
+                        oxc_ast::ast::UnaryOperator::UnaryPlus => n.value,
+                        _ => return StdlibType::Any,
+                    };
+                    let bits = if v.is_nan() {
+                        0x7ff8_0000_0000_0000
+                    } else {
+                        v.to_bits()
+                    };
+                    StdlibType::NumberLit(bits)
+                } else {
+                    StdlibType::Any
+                }
+            }
             _ => StdlibType::Any,
         },
         TSType::TSArrayType(arr) => StdlibType::Array(Box::new(lower_ts_type_with_ctx(
@@ -237,8 +254,15 @@ pub(crate) fn lower_ts_type_with_ctx(
             let elems = tup
                 .element_types
                 .iter()
-                .filter_map(|e| e.as_ts_type())
-                .map(|t| lower_ts_type_with_ctx(pool, t, ctx, tps))
+                .filter_map(|e| match e {
+                    oxc_ast::ast::TSTupleElement::TSNamedTupleMember(m) => m
+                        .element_type
+                        .as_ts_type()
+                        .map(|t| lower_ts_type_with_ctx(pool, t, ctx, tps)),
+                    _ => e
+                        .as_ts_type()
+                        .map(|t| lower_ts_type_with_ctx(pool, t, ctx, tps)),
+                })
                 .collect();
             StdlibType::Tuple(elems)
         }
@@ -287,9 +311,15 @@ pub(crate) fn lower_ts_type_with_ctx(
         TSType::TSParenthesizedType(p) => {
             lower_ts_type_with_ctx(pool, &p.type_annotation, ctx, tps)
         }
-        TSType::TSTypeOperatorType(op) => {
-            lower_ts_type_with_ctx(pool, &op.type_annotation, ctx, tps)
-        }
+        TSType::TSTypeOperatorType(op) => match op.operator {
+            oxc_ast::ast::TSTypeOperatorOperator::Keyof => StdlibType::KeyOf(Box::new(
+                lower_ts_type_with_ctx(pool, &op.type_annotation, ctx, tps),
+            )),
+            oxc_ast::ast::TSTypeOperatorOperator::Unique => StdlibType::Symbol,
+            oxc_ast::ast::TSTypeOperatorOperator::Readonly => {
+                lower_ts_type_with_ctx(pool, &op.type_annotation, ctx, tps)
+            }
+        },
         TSType::TSTypeReference(r) => {
             lower_type_ref(pool, &r.type_name, r.type_arguments.as_deref(), tps)
         }

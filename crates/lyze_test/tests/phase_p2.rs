@@ -243,8 +243,8 @@ fn p2_private_hard_error_and_jsdoc_private_severity() {
     );
     let hard_diag = hard_default
         .iter()
-        .find(|d| d.code == "private-access")
-        .expect("expected private-access for #code");
+        .find(|d| matches!(d.code, "private-access" | "js-syntax"))
+        .expect("expected private-access or js-syntax for #code");
     assert_eq!(hard_diag.severity, Severity::Error);
 
     let jsdoc_default = check_js(

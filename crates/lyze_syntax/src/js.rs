@@ -36,8 +36,16 @@ pub fn parse_js_with<R>(
 ) -> R {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, mode.to_source_type()).parse();
-    let diagnostics: Vec<SyntaxDiagnostic> =
+    let mut diagnostics: Vec<SyntaxDiagnostic> =
         ret.diagnostics.iter().map(convert_oxc_diagnostic).collect();
+    if mode != JsParseMode::Dts && diagnostics.is_empty() {
+        let is_module = matches!(mode, JsParseMode::Module | JsParseMode::JsxModule)
+            || ret.program.source_type.is_module();
+        diagnostics.extend(crate::early_errors::check_early_errors(
+            &ret.program,
+            is_module,
+        ));
+    }
     f(&ret.program, &diagnostics)
 }
 

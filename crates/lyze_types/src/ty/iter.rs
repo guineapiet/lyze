@@ -241,6 +241,13 @@ impl TypeStore {
                     if let Some(elem) = typed_array_elem_ty_for_name(self, &name) {
                         return Some(elem);
                     }
+                    if matches!(
+                        name.as_str(),
+                        "NodeListOf" | "NodeList" | "HTMLCollectionOf" | "HTMLCollection"
+                    ) && let Some(elem) = obj.number_index
+                    {
+                        return Some(elem);
+                    }
                 }
                 let next_prop_ty = obj
                     .properties
