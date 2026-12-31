@@ -421,7 +421,8 @@ impl<'a> SummaryCompiler<'a> {
         caught: &mut Vec<GuardedThrow>,
         caught_guard: GuardId,
     ) {
-        let mut subtracted: HashSet<Box<str>> = HashSet::new();
+        let mut rethrown: HashSet<Box<str>> = HashSet::new();
+        let mut swallowed: HashSet<Box<str>> = HashSet::new();
         for &sid in catch_body {
             match &self.hir.stmts[sid.0 as usize] {
                 Stmt::If {
@@ -438,10 +439,34 @@ impl<'a> SummaryCompiler<'a> {
                         && self.hir.references[lr.0 as usize].resolved == Some(catch_param)
                         && let Expr::Ident { ref_id: rr } = &self.hir.exprs[right.0 as usize]
                     {
-                        let err_name = self.hir.references[rr.0 as usize].name.clone();
-                        let sym = self.compile_stmt(*consequent, caught_guard);
-                        if self.bdd.is_false(sym) {
-                            subtracted.insert(err_name);
+                        let err_name = self.hir.references[rr.0 as usize]
+                            .resolved
+                            .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                            .unwrap_or_else(|| self.hir.references[rr.0 as usize].name.clone());
+                        let is_rethrow = match &self.hir.stmts[consequent.0 as usize] {
+                            Stmt::Throw(eid) => matches!(
+                                &self.hir.exprs[eid.0 as usize],
+                                Expr::Ident { ref_id }
+                                    if self.hir.references[ref_id.0 as usize].resolved == Some(catch_param)
+                            ),
+                            Stmt::Block(stmts) if stmts.len() == 1 => matches!(
+                                &self.hir.stmts[stmts[0].0 as usize],
+                                Stmt::Throw(eid)
+                                    if matches!(
+                                        &self.hir.exprs[eid.0 as usize],
+                                        Expr::Ident { ref_id }
+                                            if self.hir.references[ref_id.0 as usize].resolved == Some(catch_param)
+                                    )
+                            ),
+                            _ => false,
+                        };
+                        if is_rethrow {
+                            rethrown.insert(err_name);
+                        } else {
+                            let sym = self.compile_stmt(*consequent, caught_guard);
+                            if self.bdd.is_false(sym) {
+                                swallowed.insert(err_name);
+                            }
                         }
                     } else {
                         let _ = self.compile_stmt(sid, caught_guard);
@@ -451,7 +476,7 @@ impl<'a> SummaryCompiler<'a> {
                     if let Expr::Ident { ref_id } = &self.hir.exprs[eid.0 as usize]
                         && self.hir.references[ref_id.0 as usize].resolved == Some(catch_param)
                     {
-                        caught.retain(|gt| !subtracted.contains(gt.err_shape.display_name()));
+                        caught.retain(|gt| !swallowed.contains(gt.err_shape.display_name()));
                         return;
                     }
                     let _ = self.compile_stmt(sid, caught_guard);
@@ -461,7 +486,7 @@ impl<'a> SummaryCompiler<'a> {
                 }
             }
         }
-        caught.clear();
+        caught.retain(|gt| rethrown.contains(gt.err_shape.display_name()));
     }
 
     fn extract_thrown_error(&self, expr_id: ExprId) -> (ErrShape, Option<String>) {

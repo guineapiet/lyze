@@ -1,7 +1,9 @@
 mod construct;
 mod construct_special;
+mod construct_summary;
 mod hof;
 mod member;
+mod overload;
 mod regex;
 mod sig;
 mod special;
@@ -172,7 +174,36 @@ impl<'a> InferCtx<'a> {
                 self.infer_member_with_obj(callee, receiver, recv_ty, &prop, mem_opt, env)
             }
         } else if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
-            let ty = self.infer_sync_callback(&func, env, None);
+            let has_jsdoc_params = self
+                .hir
+                .expr_jsdoc
+                .iter()
+                .find(|(e, _)| *e == callee)
+                .is_some_and(|(_, j)| !j.params.is_empty());
+            let ctx_sig = if !args.is_empty() && !has_jsdoc_params {
+                let params: Vec<crate::ty::ParamTy> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, arg)| {
+                        let raw = self.infer_expr(arg.expr_id(), env, None);
+                        let ty = self.widen_iife_arg_ty(raw);
+                        crate::ty::ParamTy {
+                            name: func
+                                .params
+                                .get(i)
+                                .and_then(|p| p.binding)
+                                .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+                                .unwrap_or_else(|| format!("arg{i}").into()),
+                            ty,
+                            optional: false,
+                        }
+                    })
+                    .collect();
+                Some(FnSig::simple(params, None, TypeStore::ANY))
+            } else {
+                None
+            };
+            let ty = self.infer_sync_callback(&func, env, ctx_sig.as_ref());
             self.record_expr(callee, ty)
         } else if let Some(ty) = setup_fn_ty {
             self.record_expr(callee, ty)
@@ -348,57 +379,16 @@ impl<'a> InferCtx<'a> {
                         contextual,
                     )
                 } else if !c.call_sigs.is_empty() {
-                    let arg_tys: Vec<TypeId> = arg_ids
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, &a)| {
-                            if is_deferred_call
-                                && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
-                            {
-                                let ty = self.infer_deferred_callback(
-                                    a,
-                                    &func,
-                                    env,
-                                    None,
-                                    is_entrypoint_call,
-                                );
-                                return self.record_expr(a, ty);
-                            }
-                            let ctx = if matches!(self.hir.exprs[a.0 as usize], Expr::Object(_)) {
-                                c.call_sigs.iter().find_map(|s| {
-                                    let p = s.params.get(idx)?;
-                                    match self.store.get(p.ty) {
-                                        Ty::Object(o)
-                                            if o.properties
-                                                .iter()
-                                                .any(|pr| self.has_literal_type(pr.ty)) =>
-                                        {
-                                            Some(p.ty)
-                                        }
-                                        _ => None,
-                                    }
-                                })
-                            } else {
-                                None
-                            };
-                            self.infer_expr(a, env, ctx)
-                        })
-                        .collect();
-                    self.apply_reentrancy_widening_on_call(callee, &arg_ids, None, env);
-                    for sig in &c.call_sigs {
-                        if self.sig_matches_args(sig, &arg_tys) {
-                            return self.instantiate_sig_ret(sig, &arg_tys);
-                        }
-                    }
-                    let has_spread = args.iter().any(|a| a.is_spread());
-                    if !has_spread {
-                        self.check_overload_fallback(&c.call_sigs, &arg_ids, &arg_tys);
-                    }
-                    if let Some(last) = c.call_sigs.last() {
-                        self.instantiate_sig_ret(last, &arg_tys)
-                    } else {
-                        self.placeholder_ty()
-                    }
+                    self.call_overloaded_sigs(
+                        expr_id,
+                        callee,
+                        &c.call_sigs,
+                        args,
+                        is_deferred_call,
+                        is_entrypoint_call,
+                        env,
+                        contextual,
+                    )
                 } else {
                     for &a in &arg_ids {
                         let _ = self.infer_expr(a, env, None);
@@ -704,39 +694,17 @@ impl<'a> InferCtx<'a> {
         {
             return ret;
         }
-        let summary_ret = if sig.rejects.is_empty() {
-            self.eval_fn_summary_call(expr_id, sig, &arg_ids, &arg_tys, env)
+        let outcome = if sig.rejects.is_empty() {
+            self.eval_fn_summary_call(expr_id, sig, inst_sig.ret, &arg_ids, &arg_tys, env)
         } else {
-            None
-        };
-        if sig.rejects.is_empty()
-            && !sig.throws.is_empty()
-            && !matches!(
-                self.call_throws.get(&expr_id),
-                Some(crate::summary::CallThrowInfo::Always(_))
-            )
-        {
-            if let Some(summary) = sig.summary.as_deref() {
-                let unmodeled: Vec<TypeId> = sig
-                    .throws
-                    .iter()
-                    .copied()
-                    .filter(|&t| {
-                        let names = self.type_display_names(&[t]);
-                        !names.iter().any(|n| {
-                            summary
-                                .throws
-                                .iter()
-                                .any(|gt| gt.err_shape.display_name() == n.as_str())
-                        })
-                    })
-                    .collect();
-                if !unmodeled.is_empty() {
-                    self.record_declared_sync_throws(expr_id, &unmodeled);
-                }
-            } else {
-                self.record_declared_sync_throws(expr_id, &sig.throws);
+            construct_summary::SummaryCallOutcome {
+                ret: None,
+                always_throws: false,
+                may_throw_names: Vec::new(),
             }
+        };
+        if sig.rejects.is_empty() && !outcome.always_throws {
+            self.emit_merged_call_throws(expr_id, sig, &outcome.may_throw_names);
         }
         if sig.returns_this
             && let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
@@ -759,7 +727,7 @@ impl<'a> InferCtx<'a> {
                 return non_null_recv;
             }
         }
-        if let Some(ret) = summary_ret
+        if let Some(ret) = outcome.ret
             && (!is_generic || !matches!(self.store.get(ret), Ty::Unknown | Ty::Dynamic(_)))
         {
             return ret;

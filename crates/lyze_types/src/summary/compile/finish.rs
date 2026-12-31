@@ -219,6 +219,7 @@ impl<'a> SummaryCompiler<'a> {
                 param_field_deltas: self.param_field_deltas,
                 this_field_deltas: self.this_field_deltas,
                 is_async: self.is_async,
+                has_opaque_return: self.has_opaque_return || was_truncated || self.capped,
             },
             throw_messages: self.throw_messages,
             declared_throws,

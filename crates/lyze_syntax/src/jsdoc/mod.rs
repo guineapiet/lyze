@@ -93,6 +93,13 @@ pub struct JsDocParam {
     pub is_rest: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JsDocTemplateDecl {
+    pub name: Box<str>,
+    pub constraint: Option<TypeExpr>,
+    pub default: Option<TypeExpr>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct JsDocInfo {
     pub summary: Option<Box<str>>,
@@ -101,6 +108,8 @@ pub struct JsDocInfo {
     pub returns: Option<TypeExpr>,
     pub throws: Vec<TypeExpr>,
     pub templates: Vec<Box<str>>,
+    pub template_defs: Vec<JsDocTemplateDecl>,
+    pub extends_ty: Option<TypeExpr>,
     pub this_ty: Option<TypeExpr>,
     pub deprecated: Option<Box<str>>,
     pub readonly: bool,

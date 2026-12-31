@@ -181,6 +181,24 @@ impl NumDomain {
         )
     }
 
+    pub fn all_ints() -> Self {
+        Self::range(
+            Bound::neg_inf(false),
+            Bound::pos_inf(false),
+            true,
+            NanState::Absent,
+        )
+    }
+
+    pub fn finite() -> Self {
+        Self::range(
+            Bound::neg_inf(false),
+            Bound::pos_inf(false),
+            false,
+            NanState::Absent,
+        )
+    }
+
     pub fn unit_open_hi() -> Self {
         Self::range(
             Bound::finite(0.0, true),

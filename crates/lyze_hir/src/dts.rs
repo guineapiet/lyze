@@ -1,15 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use lyze_syntax::{DtsExport, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp};
+use lyze_syntax::{DtsExport, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprProp};
 use oxc_ast::ast::{
-    BindingPattern, Class, ClassElement, Declaration, FormalParameters, Function,
-    ImportDeclarationSpecifier, MethodDefinitionKind, Program, PropertyKey, Statement,
-    TSInterfaceDeclaration, TSLiteral, TSModuleReference, TSSignature, TSType, TSTypeName,
-    TSTypeOperatorOperator, UnaryOperator, VariableDeclaration,
+    BindingPattern, Class, ClassElement, Declaration, ImportDeclarationSpecifier,
+    MethodDefinitionKind, Program, Statement, TSInterfaceDeclaration, TSModuleReference,
+    VariableDeclaration,
 };
 
+use crate::dts_types::{
+    extract_type_params, lower_fn_sig, lower_formal_params, lower_qualified_value_ref,
+    lower_ts_signatures, lower_ts_type, lower_ts_type_with_this, property_key_name,
+};
+
+type TypedefEntry = (TypeExpr, Vec<Box<str>>);
+
 pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec<DtsExport>) {
-    let mut typedefs: BTreeMap<Box<str>, TypeExpr> = BTreeMap::new();
+    let mut typedefs: BTreeMap<Box<str>, TypedefEntry> = BTreeMap::new();
     let mut local_values: BTreeMap<Box<str>, TypeExpr> = BTreeMap::new();
     let mut imported_bindings: BTreeSet<Box<str>> = BTreeSet::new();
     let mut exports: BTreeMap<Box<str>, (TypeExpr, bool)> = BTreeMap::new();
@@ -48,12 +54,14 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
                 }
             }
             Statement::TSInterfaceDeclaration(iface) => {
-                let ty = lower_interface(iface);
-                merge_typedef(&mut typedefs, iface.id.name.as_str().into(), ty);
+                let (ty, templates) = lower_interface(iface);
+                merge_typedef(&mut typedefs, iface.id.name.as_str().into(), ty, templates);
             }
             Statement::TSTypeAliasDeclaration(alias) => {
-                let ty = lower_ts_type(&alias.type_annotation);
-                typedefs.insert(alias.id.name.as_str().into(), ty);
+                let name: Box<str> = alias.id.name.as_str().into();
+                let templates = extract_type_params(alias.type_parameters.as_deref());
+                let ty = lower_ts_type_with_this(&alias.type_annotation, Some((&name, &templates)));
+                typedefs.insert(name, (ty, templates));
             }
             Statement::VariableDeclaration(var_decl) => {
                 lower_var_into(var_decl, &mut local_values);
@@ -61,7 +69,7 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
             Statement::FunctionDeclaration(func) => {
                 if let Some(ident) = &func.id {
                     let name: Box<str> = ident.name.as_str().into();
-                    let sig = lower_fn_sig(func);
+                    let sig = lower_fn_sig(func, None);
                     push_fn_value(&mut local_values, name, sig);
                 }
             }
@@ -95,20 +103,22 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
                 }
                 Declaration::TSInterfaceDeclaration(iface) => {
                     let name: Box<str> = iface.id.name.as_str().into();
-                    let ty = lower_interface(iface);
-                    merge_typedef(&mut typedefs, name.clone(), ty.clone());
+                    let (ty, templates) = lower_interface(iface);
+                    merge_typedef(&mut typedefs, name.clone(), ty.clone(), templates);
                     merge_export(&mut exports, name, ty, true);
                 }
                 Declaration::TSTypeAliasDeclaration(alias) => {
                     let name: Box<str> = alias.id.name.as_str().into();
-                    let ty = lower_ts_type(&alias.type_annotation);
-                    typedefs.insert(name.clone(), ty.clone());
+                    let templates = extract_type_params(alias.type_parameters.as_deref());
+                    let ty =
+                        lower_ts_type_with_this(&alias.type_annotation, Some((&name, &templates)));
+                    typedefs.insert(name.clone(), (ty.clone(), templates));
                     exports.insert(name, (ty, true));
                 }
                 Declaration::FunctionDeclaration(func) => {
                     if let Some(ident) = &func.id {
                         let name: Box<str> = ident.name.as_str().into();
-                        let sig = lower_fn_sig(func);
+                        let sig = lower_fn_sig(func, None);
                         push_fn_value(&mut local_values, name.clone(), sig.clone());
                         push_fn_export(&mut exports, name, sig);
                     }
@@ -120,8 +130,8 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
                 Declaration::ClassDeclaration(class) => {
                     if let Some(ident) = &class.id {
                         let name: Box<str> = ident.name.as_str().into();
-                        let (inst_ty, ctor_ty) = lower_class_types(class);
-                        typedefs.insert(name.clone(), inst_ty);
+                        let (inst_ty, ctor_ty, templates) = lower_class_types(class);
+                        typedefs.insert(name.clone(), (inst_ty, templates));
                         local_values.insert(name.clone(), ctor_ty.clone());
                         exports.insert(name, (ctor_ty, false));
                     }
@@ -137,19 +147,24 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
             }
             Statement::ExportDefaultDeclaration(def) => match &def.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
-                    let sig = lower_fn_sig(func);
+                    let sig = lower_fn_sig(func, None);
                     exports.insert("default".into(), (TypeExpr::Function(sig), false));
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                    let (inst_ty, ctor_ty) = lower_class_types(class);
+                    let (inst_ty, ctor_ty, templates) = lower_class_types(class);
                     if let Some(ident) = &class.id {
-                        typedefs.insert(ident.name.as_str().into(), inst_ty);
+                        typedefs.insert(ident.name.as_str().into(), (inst_ty, templates));
                     }
                     exports.insert("default".into(), (ctor_ty, false));
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::TSInterfaceDeclaration(iface) => {
-                    let ty = lower_interface(iface);
-                    merge_typedef(&mut typedefs, iface.id.name.as_str().into(), ty.clone());
+                    let (ty, templates) = lower_interface(iface);
+                    merge_typedef(
+                        &mut typedefs,
+                        iface.id.name.as_str().into(),
+                        ty.clone(),
+                        templates,
+                    );
                     exports.insert("default".into(), (ty, true));
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(id) => {
@@ -165,8 +180,8 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
             Statement::ClassDeclaration(class) => {
                 if let Some(ident) = &class.id {
                     let name: Box<str> = ident.name.as_str().into();
-                    let (inst_ty, ctor_ty) = lower_class_types(class);
-                    typedefs.insert(name.clone(), inst_ty);
+                    let (inst_ty, ctor_ty, templates) = lower_class_types(class);
+                    typedefs.insert(name.clone(), (inst_ty, templates));
                     local_values.insert(name, ctor_ty);
                 }
             }
@@ -179,7 +194,7 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
             exports
                 .entry(exported)
                 .or_insert_with(|| (ty.clone(), false));
-        } else if let Some(ty) = typedefs.get(&local) {
+        } else if let Some((ty, _)) = typedefs.get(&local) {
             exports
                 .entry(exported)
                 .or_insert_with(|| (ty.clone(), true));
@@ -196,26 +211,40 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
         }
     }
     if let Some(name) = export_default_ident
-        && let Some(ty) = local_values.get(&name).or_else(|| typedefs.get(&name))
+        && let Some(ty) = local_values
+            .get(&name)
+            .or_else(|| typedefs.get(&name).map(|(t, _)| t))
     {
         exports.insert("default".into(), (ty.clone(), false));
     }
-    if let Some(name) = export_assignment_name
-        && let Some(ty) = local_values
+    if let Some(name) = export_assignment_name {
+        if let Some(ty) = local_values
             .get(&name)
-            .or_else(|| typedefs.get(&name))
+            .or_else(|| typedefs.get(&name).map(|(t, _)| t))
             .cloned()
-    {
-        exports.insert("default".into(), (ty.clone(), false));
-        export_object_props(&ty, &typedefs, &mut exports);
+        {
+            exports.insert("default".into(), (ty.clone(), false));
+            export_object_props(&ty, &typedefs, &mut exports);
+        } else if imported_bindings.contains(&name) {
+            exports.insert(
+                "default".into(),
+                (
+                    TypeExpr::Named {
+                        name,
+                        args: Vec::new(),
+                    },
+                    false,
+                ),
+            );
+        }
     }
 
     let typedef_list = typedefs
         .into_iter()
-        .map(|(name, ty)| TypeDefDecl {
+        .map(|(name, (ty, templates))| TypeDefDecl {
             name,
             ty,
-            templates: Vec::new(),
+            templates,
         })
         .collect();
     let export_list = exports
@@ -229,11 +258,19 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
     (typedef_list, export_list)
 }
 
-fn merge_typedef(map: &mut BTreeMap<Box<str>, TypeExpr>, name: Box<str>, ty: TypeExpr) {
-    if let Some(existing) = map.get_mut(&name) {
+fn merge_typedef(
+    map: &mut BTreeMap<Box<str>, TypedefEntry>,
+    name: Box<str>,
+    ty: TypeExpr,
+    templates: Vec<Box<str>>,
+) {
+    if let Some((existing, existing_tpls)) = map.get_mut(&name) {
         *existing = merge_object_types(existing.clone(), ty);
+        if existing_tpls.is_empty() && !templates.is_empty() {
+            *existing_tpls = templates;
+        }
     } else {
-        map.insert(name, ty);
+        map.insert(name, (ty, templates));
     }
 }
 
@@ -317,7 +354,7 @@ fn push_fn_value(map: &mut BTreeMap<Box<str>, TypeExpr>, name: Box<str>, sig: Ty
 
 fn export_object_props(
     ty: &TypeExpr,
-    typedefs: &BTreeMap<Box<str>, TypeExpr>,
+    typedefs: &BTreeMap<Box<str>, TypedefEntry>,
     exports: &mut BTreeMap<Box<str>, (TypeExpr, bool)>,
 ) {
     match ty {
@@ -334,7 +371,7 @@ fn export_object_props(
             }
         }
         TypeExpr::Named { name, .. } => {
-            if let Some(resolved) = typedefs.get(name) {
+            if let Some((resolved, _)) = typedefs.get(name) {
                 export_object_props(resolved, typedefs, exports);
             }
         }
@@ -371,69 +408,19 @@ fn lower_var_exports(
     }
 }
 
-fn lower_interface(iface: &TSInterfaceDeclaration<'_>) -> TypeExpr {
-    lower_ts_signatures(&iface.body.body)
+fn lower_interface(iface: &TSInterfaceDeclaration<'_>) -> (TypeExpr, Vec<Box<str>>) {
+    let name = iface.id.name.as_str();
+    let templates = extract_type_params(iface.type_parameters.as_deref());
+    let ty = lower_ts_signatures(&iface.body.body, Some((name, &templates)));
+    (ty, templates)
 }
 
-fn lower_ts_signatures(sigs: &[TSSignature<'_>]) -> TypeExpr {
-    let mut props = Vec::new();
-    let mut index_sig = None;
-
-    for sig in sigs {
-        match sig {
-            TSSignature::TSPropertySignature(prop) => {
-                if let Some(name) = property_key_name(&prop.key) {
-                    let ty = prop
-                        .type_annotation
-                        .as_ref()
-                        .map(|a| lower_ts_type(&a.type_annotation))
-                        .unwrap_or(TypeExpr::Any);
-                    props.push(TypeExprProp {
-                        name,
-                        ty,
-                        optional: prop.optional,
-                        readonly: prop.readonly,
-                    });
-                }
-            }
-            TSSignature::TSMethodSignature(method) => {
-                if let Some(name) = property_key_name(&method.key) {
-                    let (params, this_ty) = lower_formal_params_with_this(&method.params);
-                    let ret = method
-                        .return_type
-                        .as_ref()
-                        .map(|a| lower_ts_type(&a.type_annotation))
-                        .unwrap_or(TypeExpr::Void);
-                    props.push(TypeExprProp {
-                        name,
-                        ty: TypeExpr::Function(TypeExprFnSig {
-                            params,
-                            ret: Box::new(ret),
-                            this_ty,
-                        }),
-                        optional: method.optional,
-                        readonly: false,
-                    });
-                }
-            }
-            TSSignature::TSIndexSignature(idx) => {
-                index_sig = Some(Box::new(lower_ts_type(
-                    &idx.type_annotation.type_annotation,
-                )));
-            }
-            TSSignature::TSCallSignatureDeclaration(_)
-            | TSSignature::TSConstructSignatureDeclaration(_) => {}
-        }
-    }
-
-    TypeExpr::Object {
-        props,
-        index_sig,
-        ctor_sig: None,
-    }
-}
-
-fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
+fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr, Vec<Box<str>>) {
+    let templates = extract_type_params(class.type_parameters.as_deref());
+    let enc = class
+        .id
+        .as_ref()
+        .map(|id| (id.name.as_str(), templates.as_slice()));
     let mut instance_props = Vec::new();
     let mut static_props = Vec::new();
     let mut ctor_params = Vec::new();
@@ -445,7 +432,7 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
                     let ty = prop
                         .type_annotation
                         .as_ref()
-                        .map(|a| lower_ts_type(&a.type_annotation))
+                        .map(|a| lower_ts_type_with_this(&a.type_annotation, enc))
                         .unwrap_or(TypeExpr::Any);
                     let p = TypeExprProp {
                         name,
@@ -462,9 +449,9 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
             }
             ClassElement::MethodDefinition(method) => {
                 if method.kind == MethodDefinitionKind::Constructor {
-                    ctor_params = lower_formal_params(&method.value.params);
+                    ctor_params = lower_formal_params(&method.value.params, enc);
                 } else if let Some(name) = property_key_name(&method.key) {
-                    let sig = lower_fn_sig(&method.value);
+                    let sig = lower_fn_sig(&method.value, enc);
                     let p = TypeExprProp {
                         name,
                         ty: TypeExpr::Function(sig),
@@ -490,7 +477,13 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
     let ret = match &class.id {
         Some(ident) => TypeExpr::Named {
             name: ident.name.as_str().into(),
-            args: Vec::new(),
+            args: templates
+                .iter()
+                .map(|t| TypeExpr::Named {
+                    name: t.clone(),
+                    args: Vec::new(),
+                })
+                .collect(),
         },
         None => inst.clone(),
     };
@@ -499,274 +492,14 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
         ret: Box::new(ret),
         this_ty: None,
     };
-    if static_props.is_empty() {
-        (inst, TypeExpr::Function(ctor_sig))
+    let ctor_ty = if static_props.is_empty() {
+        TypeExpr::Function(ctor_sig)
     } else {
-        (
-            inst,
-            TypeExpr::Object {
-                props: static_props,
-                index_sig: None,
-                ctor_sig: Some(Box::new(ctor_sig)),
-            },
-        )
-    }
-}
-
-fn lower_fn_sig(func: &Function<'_>) -> TypeExprFnSig {
-    let (params, this_ty) = lower_formal_params_with_this(&func.params);
-    let ret = func
-        .return_type
-        .as_ref()
-        .map(|a| lower_ts_type(&a.type_annotation))
-        .unwrap_or(TypeExpr::Void);
-    TypeExprFnSig {
-        params,
-        ret: Box::new(ret),
-        this_ty,
-    }
-}
-
-fn lower_formal_params(params: &FormalParameters<'_>) -> Vec<TypeExprParam> {
-    lower_formal_params_with_this(params).0
-}
-
-fn lower_formal_params_with_this(
-    params: &FormalParameters<'_>,
-) -> (Vec<TypeExprParam>, Option<Box<TypeExpr>>) {
-    let mut out = Vec::with_capacity(params.items.len() + usize::from(params.rest.is_some()));
-    let mut this_ty = None;
-    for (idx, p) in params.items.iter().enumerate() {
-        let name: Box<str> = match &p.pattern {
-            BindingPattern::BindingIdentifier(ident) => ident.name.as_str().into(),
-            _ => "_".into(),
-        };
-        let ty = p
-            .type_annotation
-            .as_ref()
-            .map(|a| lower_ts_type(&a.type_annotation))
-            .unwrap_or(TypeExpr::Any);
-        if idx == 0 && name.as_ref() == "this" {
-            this_ty = Some(Box::new(ty));
-            continue;
+        TypeExpr::Object {
+            props: static_props,
+            index_sig: None,
+            ctor_sig: Some(Box::new(ctor_sig)),
         }
-        out.push(TypeExprParam {
-            name,
-            ty,
-            optional: p.optional || p.initializer.is_some(),
-            is_rest: false,
-        });
-    }
-    if let Some(rest) = &params.rest {
-        let name: Box<str> = match &rest.rest.argument {
-            BindingPattern::BindingIdentifier(ident) => ident.name.as_str().into(),
-            _ => "args".into(),
-        };
-        let ty = rest
-            .type_annotation
-            .as_ref()
-            .map(|a| lower_ts_type(&a.type_annotation))
-            .unwrap_or_else(|| TypeExpr::Array(Box::new(TypeExpr::Any)));
-        out.push(TypeExprParam {
-            name,
-            ty,
-            optional: false,
-            is_rest: true,
-        });
-    }
-    (out, this_ty)
-}
-
-fn property_key_name(key: &PropertyKey<'_>) -> Option<Box<str>> {
-    match key {
-        PropertyKey::StaticIdentifier(id) => Some(id.name.as_str().into()),
-        PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name).into()),
-        PropertyKey::StaticStringLiteral(s) | PropertyKey::StringLiteral(s) => {
-            Some(s.value.as_str().unwrap_or_default().into())
-        }
-        PropertyKey::StaticNumericLiteral(n) | PropertyKey::NumericLiteral(n) => Some(
-            n.raw
-                .as_ref()
-                .map(|r| r.as_str().into())
-                .unwrap_or_else(|| n.value.to_string().into()),
-        ),
-        _ => None,
-    }
-}
-
-fn lower_qualified_value_ref(name: &TSTypeName<'_>) -> TypeExpr {
-    match name {
-        TSTypeName::IdentifierReference(id) => TypeExpr::Named {
-            name: id.name.as_str().into(),
-            args: Vec::new(),
-        },
-        TSTypeName::QualifiedName(q) => TypeExpr::IndexedAccess(
-            Box::new(lower_qualified_value_ref(&q.left)),
-            Box::new(TypeExpr::StringLit(q.right.name.as_str().into())),
-        ),
-        TSTypeName::ThisExpression(_) => TypeExpr::Named {
-            name: "this".into(),
-            args: Vec::new(),
-        },
-    }
-}
-
-fn ts_type_name_str(name: &TSTypeName<'_>) -> Box<str> {
-    match name {
-        TSTypeName::IdentifierReference(id) => id.name.as_str().into(),
-        TSTypeName::QualifiedName(q) => {
-            format!("{}.{}", ts_type_name_str(&q.left), q.right.name).into_boxed_str()
-        }
-        TSTypeName::ThisExpression(_) => "this".into(),
-    }
-}
-
-pub(crate) fn lower_ts_type(ty: &TSType<'_>) -> TypeExpr {
-    match ty {
-        TSType::TSNumberKeyword(_) => TypeExpr::Number,
-        TSType::TSStringKeyword(_) => TypeExpr::String,
-        TSType::TSBooleanKeyword(_) => TypeExpr::Boolean,
-        TSType::TSBigIntKeyword(_) => TypeExpr::BigInt,
-        TSType::TSSymbolKeyword(_) => TypeExpr::Symbol,
-        TSType::TSNullKeyword(_) => TypeExpr::Null,
-        TSType::TSUndefinedKeyword(_) => TypeExpr::Undefined,
-        TSType::TSVoidKeyword(_) => TypeExpr::Void,
-        TSType::TSNeverKeyword(_) => TypeExpr::Never,
-        TSType::TSUnknownKeyword(_) => TypeExpr::Unknown,
-        TSType::TSAnyKeyword(_) | TSType::JSDocUnknownType(_) => TypeExpr::Any,
-        TSType::TSObjectKeyword(_) => TypeExpr::ObjectKind,
-        TSType::TSLiteralType(lit) => match &lit.literal {
-            TSLiteral::BooleanLiteral(b) => TypeExpr::BoolLit(b.value),
-            TSLiteral::NumericLiteral(n) => {
-                let norm = if n.value == 0.0 {
-                    0.0f64.to_bits()
-                } else {
-                    n.value.to_bits()
-                };
-                TypeExpr::NumberLit(norm)
-            }
-            TSLiteral::StringLiteral(s) => {
-                TypeExpr::StringLit(s.value.as_str().unwrap_or_default().into())
-            }
-            TSLiteral::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => {
-                if let oxc_ast::ast::Expression::NumericLiteral(n) = &u.argument {
-                    TypeExpr::NumberLit((-n.value).to_bits())
-                } else {
-                    TypeExpr::Number
-                }
-            }
-            TSLiteral::BigIntLiteral(_) => TypeExpr::BigInt,
-            TSLiteral::TemplateLiteral(_) => TypeExpr::UnsupportedDts,
-            _ => TypeExpr::Any,
-        },
-        TSType::TSUnionType(u) => TypeExpr::Union(u.types.iter().map(lower_ts_type).collect()),
-        TSType::TSIntersectionType(i) => {
-            TypeExpr::Intersection(i.types.iter().map(lower_ts_type).collect())
-        }
-        TSType::TSArrayType(a) => TypeExpr::Array(Box::new(lower_ts_type(&a.element_type))),
-        TSType::TSTupleType(t) => {
-            let items = t
-                .element_types
-                .iter()
-                .map(|elem| match elem.as_ts_type() {
-                    Some(inner) => lower_ts_type(inner),
-                    None => TypeExpr::Any,
-                })
-                .collect();
-            TypeExpr::Tuple(items)
-        }
-        TSType::TSTypeLiteral(lit) => lower_ts_signatures(&lit.members),
-        TSType::TSFunctionType(f) => {
-            let (params, this_ty) = lower_formal_params_with_this(&f.params);
-            TypeExpr::Function(TypeExprFnSig {
-                params,
-                ret: Box::new(lower_ts_type(&f.return_type.type_annotation)),
-                this_ty,
-            })
-        }
-        TSType::TSConstructorType(c) => {
-            let (params, this_ty) = lower_formal_params_with_this(&c.params);
-            TypeExpr::Function(TypeExprFnSig {
-                params,
-                ret: Box::new(lower_ts_type(&c.return_type.type_annotation)),
-                this_ty,
-            })
-        }
-        TSType::TSTypeReference(r) => {
-            let name = ts_type_name_str(&r.type_name);
-            let args: Vec<TypeExpr> = r
-                .type_arguments
-                .as_ref()
-                .map(|a| a.params.iter().map(lower_ts_type).collect())
-                .unwrap_or_default();
-            match name.as_ref() {
-                "Array" | "ReadonlyArray" => {
-                    TypeExpr::Array(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any)))
-                }
-                "Promise" => {
-                    TypeExpr::Promise(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any)))
-                }
-                "Set" => TypeExpr::Set(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any))),
-                "Map" => {
-                    let mut it = args.into_iter();
-                    let k = it.next().unwrap_or(TypeExpr::Any);
-                    let v = it.next().unwrap_or(TypeExpr::Any);
-                    TypeExpr::Map(Box::new(k), Box::new(v))
-                }
-                "Record" => {
-                    let mut it = args.into_iter();
-                    let k = it.next().unwrap_or(TypeExpr::String);
-                    let v = it.next().unwrap_or(TypeExpr::Any);
-                    TypeExpr::Record(Box::new(k), Box::new(v))
-                }
-                "Partial" => {
-                    TypeExpr::Partial(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any)))
-                }
-                "Required" => {
-                    TypeExpr::Required(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any)))
-                }
-                "Readonly" => {
-                    TypeExpr::Readonly(Box::new(args.into_iter().next().unwrap_or(TypeExpr::Any)))
-                }
-                "Pick" => {
-                    let mut it = args.into_iter();
-                    let t = it.next().unwrap_or(TypeExpr::Any);
-                    let k = it.next().unwrap_or(TypeExpr::Never);
-                    TypeExpr::Pick(Box::new(t), Box::new(k))
-                }
-                "Omit" => {
-                    let mut it = args.into_iter();
-                    let t = it.next().unwrap_or(TypeExpr::Any);
-                    let k = it.next().unwrap_or(TypeExpr::Never);
-                    TypeExpr::Omit(Box::new(t), Box::new(k))
-                }
-                _ => TypeExpr::Named { name, args },
-            }
-        }
-        TSType::TSTypeOperatorType(op) => match op.operator {
-            TSTypeOperatorOperator::Keyof => {
-                TypeExpr::KeyOf(Box::new(lower_ts_type(&op.type_annotation)))
-            }
-            TSTypeOperatorOperator::Readonly => {
-                TypeExpr::Readonly(Box::new(lower_ts_type(&op.type_annotation)))
-            }
-            TSTypeOperatorOperator::Unique => lower_ts_type(&op.type_annotation),
-        },
-        TSType::TSIndexedAccessType(idx) => TypeExpr::IndexedAccess(
-            Box::new(lower_ts_type(&idx.object_type)),
-            Box::new(lower_ts_type(&idx.index_type)),
-        ),
-        TSType::TSParenthesizedType(p) => lower_ts_type(&p.type_annotation),
-        TSType::JSDocNullableType(n) => {
-            TypeExpr::Union(vec![lower_ts_type(&n.type_annotation), TypeExpr::Null])
-        }
-        TSType::JSDocNonNullableType(n) => lower_ts_type(&n.type_annotation),
-        TSType::TSConditionalType(_)
-        | TSType::TSMappedType(_)
-        | TSType::TSTemplateLiteralType(_)
-        | TSType::TSInferType(_)
-        | TSType::TSTypeQuery(_)
-        | TSType::TSImportType(_) => TypeExpr::UnsupportedDts,
-        _ => TypeExpr::UnsupportedDts,
-    }
+    };
+    (inst, ctor_ty, templates)
 }

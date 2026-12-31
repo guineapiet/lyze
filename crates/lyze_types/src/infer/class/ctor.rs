@@ -35,7 +35,10 @@ impl<'a> InferCtx<'a> {
         let ctor_templates = ctor_jsdoc
             .map(|j| j.templates.as_slice())
             .unwrap_or(empty_templates);
-        self.push_template_scope(ctor_templates);
+        let ctor_template_defs = ctor_jsdoc
+            .map(|j| j.template_defs.as_slice())
+            .unwrap_or(&[]);
+        self.push_template_scope_with_defs(ctor_templates, ctor_template_defs);
 
         let mut ctor_env = self.closure_env(env);
         ctor_env.super_initialized = if class.super_class.is_some() {

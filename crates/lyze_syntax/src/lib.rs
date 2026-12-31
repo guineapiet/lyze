@@ -16,8 +16,8 @@ pub use importmap::{
 };
 pub use js::{JsParseMode, parse_js_diagnostics, parse_js_with};
 pub use jsdoc::{
-    DtsExport, JsDocInfo, JsDocParam, ParsedJsDoc, TypeDefDecl, TypeExpr, TypeExprFnSig,
-    TypeExprParam, TypeExprProp, extract_all_typedefs, extract_leading_jsdoc, parse_jsdoc_block,
-    parse_type_expr,
+    DtsExport, JsDocInfo, JsDocParam, JsDocTemplateDecl, ParsedJsDoc, TypeDefDecl, TypeExpr,
+    TypeExprFnSig, TypeExprParam, TypeExprProp, extract_all_typedefs, extract_leading_jsdoc,
+    parse_jsdoc_block, parse_type_expr,
 };
 pub use span::{DiagnosticLabel, SyntaxDiagnostic, TextSpan};

@@ -40,8 +40,8 @@ pub use crate::ty::{
     export_ty_with_arena, import_nominal_arena, import_ty,
 };
 pub use crate::type_expr::{
-    DtsExportsOutput, infer_dts_exports, infer_dts_exports_with_imports,
-    infer_dts_exports_with_imports_and_nominals,
+    DtsExportsOutput, JsDocImportSlice, infer_dts_exports, infer_dts_exports_with_imports,
+    infer_dts_exports_with_imports_and_nominals, infer_typedef_exports_with_nominals,
 };
 
 #[cfg(test)]

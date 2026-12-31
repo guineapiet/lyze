@@ -90,6 +90,8 @@ impl<'a> InferCtx<'a> {
         bound_own_methods: &HashSet<Box<str>>,
         instance_props: &mut BTreeMap<Box<str>, PropEntry>,
     ) {
+        let method_writes = super::writes::compute_class_method_this_writes(self.hir, class);
+        self.method_mutated_this_fields_stack.push(method_writes);
         let instance_methods: Vec<&ClassMethod> =
             class.methods.iter().filter(|m| !m.is_static).collect();
         let method_order: Vec<usize> = if self.options.interface_only {
@@ -253,6 +255,7 @@ impl<'a> InferCtx<'a> {
                 instance_props,
             );
         }
+        self.method_mutated_this_fields_stack.pop();
     }
 
     #[allow(clippy::too_many_arguments)]

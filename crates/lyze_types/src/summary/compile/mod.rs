@@ -52,6 +52,7 @@ pub(super) struct SummaryCompiler<'a> {
     contracts: Vec<ParamContract>,
     throw_frames: Vec<Vec<GuardedThrow>>,
     is_async: bool,
+    has_opaque_return: bool,
     capped: bool,
     capped_sym: Option<SymId>,
     pub(super) break_frames: Vec<BreakFrame>,
@@ -103,6 +104,7 @@ impl<'a> SummaryCompiler<'a> {
             contracts: vec![ParamContract::default(); func.params.len()],
             throw_frames: Vec::new(),
             is_async: func.is_async,
+            has_opaque_return: false,
             capped: false,
             capped_sym: None,
             break_frames: Vec::new(),
@@ -244,9 +246,6 @@ impl<'a> SummaryCompiler<'a> {
                     return sym;
                 }
                 let base = self.compile_expr(*object, path_guard);
-                if let Some(pidx) = self.sym_param_index(base) {
-                    self.contracts[pidx].calls_methods = true;
-                }
                 self.intern_node(SymNode::Prop {
                     base,
                     key: prop.clone(),
@@ -353,6 +352,19 @@ impl<'a> SummaryCompiler<'a> {
                                 NumDomain::unit_open_hi(),
                             ));
                         }
+                        if name == "Date"
+                            && hir.references[ref_id.0 as usize].resolved.is_none()
+                            && prop.as_ref() == "now"
+                        {
+                            return self.intern_const(ExportedTy::RefinedNumber(
+                                NumDomain::closed(
+                                    0.0,
+                                    8_640_000_000_000_000.0,
+                                    true,
+                                    crate::domain::NanState::Absent,
+                                ),
+                            ));
+                        }
                     }
                     let recv = self.compile_expr(*object, path_guard);
                     if let Some(pidx) = self.sym_param_index(recv) {
@@ -383,7 +395,18 @@ impl<'a> SummaryCompiler<'a> {
                             args: arg_syms,
                         });
                     }
+                    self.has_opaque_return = true;
                     return self.intern_const(ExportedTy::Unknown);
+                }
+
+                if let Expr::Ident { ref_id } = &hir.exprs[callee.0 as usize]
+                    && hir.references[ref_id.0 as usize].resolved.is_none()
+                    && hir.references[ref_id.0 as usize].name.as_ref() == "BigInt"
+                {
+                    for &a in args {
+                        let _ = self.compile_expr(a.expr_id(), path_guard);
+                    }
+                    return self.intern_const(ExportedTy::BigInt);
                 }
 
                 let arg_syms: Vec<SymId> = args
@@ -426,12 +449,29 @@ impl<'a> SummaryCompiler<'a> {
                     }
                 }
 
+                self.has_opaque_return = true;
                 self.intern_const(ExportedTy::Unknown)
             }
             Expr::Assign { target, op, value } => {
                 self.compile_assign_expr(target.clone(), *op, *value, path_guard)
             }
-            _ => self.intern_const(ExportedTy::Unknown),
+            _ => {
+                if let Some(&ty_id) = self.expr_types.get(expr_id.0 as usize)
+                    && !matches!(
+                        self.store.get(ty_id),
+                        crate::ty::Ty::Unknown
+                            | crate::ty::Ty::Error
+                            | crate::ty::Ty::TypeParam(_)
+                            | crate::ty::Ty::Dynamic(_)
+                            | crate::ty::Ty::Any
+                            | crate::ty::Ty::Never
+                    )
+                {
+                    return self.intern_const(crate::ty::export_ty(self.store, ty_id));
+                }
+                self.has_opaque_return = true;
+                self.intern_const(ExportedTy::Unknown)
+            }
         }
     }
 
@@ -487,6 +527,35 @@ impl<'a> SummaryCompiler<'a> {
                             sym: s,
                             nominal_name: "Array".into(),
                         });
+                    }
+                    if let Expr::Ident { ref_id } = &hir.exprs[object.0 as usize]
+                        && &*hir.references[ref_id.0 as usize].name == "Number"
+                        && hir.references[ref_id.0 as usize].resolved.is_none()
+                    {
+                        match prop.as_ref() {
+                            "isInteger" | "isSafeInteger" => {
+                                let s = self.compile_expr(arg0, GuardId::TRUE);
+                                return self.bdd.atom(GuardAtom::InNumDomain {
+                                    sym: s,
+                                    domain: NumDomain::all_ints(),
+                                });
+                            }
+                            "isFinite" => {
+                                let s = self.compile_expr(arg0, GuardId::TRUE);
+                                return self.bdd.atom(GuardAtom::InNumDomain {
+                                    sym: s,
+                                    domain: NumDomain::finite(),
+                                });
+                            }
+                            "isNaN" => {
+                                let s = self.compile_expr(arg0, GuardId::TRUE);
+                                return self.bdd.atom(GuardAtom::InNumDomain {
+                                    sym: s,
+                                    domain: NumDomain::explicit_nan(),
+                                });
+                            }
+                            _ => {}
+                        }
                     }
                     if matches!(prop.as_ref(), "startsWith" | "endsWith" | "includes")
                         && let Expr::Str(lit) = &hir.exprs[arg0.0 as usize]

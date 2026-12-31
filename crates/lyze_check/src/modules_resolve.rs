@@ -72,6 +72,17 @@ fn collect_jsdoc_info_imports(info: &JsDocInfo, out: &mut Vec<(Box<str>, Option<
     if let Some(this_ty) = &info.this_ty {
         collect_type_expr_imports(this_ty, out);
     }
+    if let Some(ext_ty) = &info.extends_ty {
+        collect_type_expr_imports(ext_ty, out);
+    }
+    for td in &info.template_defs {
+        if let Some(c) = &td.constraint {
+            collect_type_expr_imports(c, out);
+        }
+        if let Some(d) = &td.default {
+            collect_type_expr_imports(d, out);
+        }
+    }
 }
 
 fn collect_type_expr_imports(expr: &TypeExpr, out: &mut Vec<(Box<str>, Option<Box<str>>)>) {
@@ -177,6 +188,7 @@ pub(crate) fn resolve_unit_jsdoc_imports<'db>(
             let ty = if let Some(q) = &qual {
                 let first = q.split('.').next().unwrap_or(q);
                 lookup_export(&target_summary.exports, first)
+                    .or_else(|| lookup_export(&target_summary.type_exports, first))
                     .map(|t| (**t).clone())
                     .map(|base| match base {
                         ExportedTy::Callable(c) => {
@@ -220,7 +232,12 @@ pub(crate) fn resolve_unit_requires<'db>(
             if !seen.insert(spec.clone()) {
                 continue;
             }
-            if spec.starts_with('.') {
+            if let Some(node_ns) = lyze_types::node_builtin_exports(spec) {
+                let ty = lookup_export(&node_ns, "default")
+                    .map(|t| (**t).clone())
+                    .unwrap_or_else(|| build_namespace_export(&node_ns));
+                requires.push((spec.clone(), ty));
+            } else {
                 match resolve_specifier(db, from_file, spec, ResolveMode::Cjs, None) {
                     ResolutionResult::LocalFile(path) => {
                         if let Some(target) = target_file_preferring_dts(db, &path) {
@@ -255,16 +272,6 @@ pub(crate) fn resolve_unit_requires<'db>(
                             .push((spec.clone(), ExportedTy::Dynamic(DynamicReason::Unresolved)));
                     }
                 }
-            } else if let Some(node_ns) = lyze_types::node_builtin_exports(spec) {
-                let ty = lookup_export(&node_ns, "default")
-                    .map(|t| (**t).clone())
-                    .unwrap_or_else(|| build_namespace_export(&node_ns));
-                requires.push((spec.clone(), ty));
-            } else {
-                requires.push((
-                    spec.clone(),
-                    ExportedTy::Dynamic(DynamicReason::ExternalUrl),
-                ));
             }
         }
     }

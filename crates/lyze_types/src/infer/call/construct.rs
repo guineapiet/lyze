@@ -1,10 +1,8 @@
 use lyze_hir::{CallArg, Expr, ExprId};
 
 use crate::heap::{HeapFact, InstanceTypestate};
-use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary};
-use crate::ty::{FnSig, Ty, TypeId, TypeStore, import_ty};
+use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
-use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
@@ -274,40 +272,73 @@ impl<'a> InferCtx<'a> {
             if resolved.is_none()
                 && let Some(&inst) = self.builtins.ctor_instances.get(&name)
             {
+                let gty_opt = self.globals.get(&name).copied();
+                let ctor_sigs: Vec<FnSig> = gty_opt
+                    .and_then(|gty| match self.store.get(gty) {
+                        Ty::Callable(c) => Some(c.ctor_sigs.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let _ = self.infer_expr(callee, env, None);
-                if &*name == "Array" {
-                    let arg_tys: Vec<TypeId> = args
+                let (inst_sig_opt, arg_tys) = if ctor_sigs.len() == 1 {
+                    let (inst_sig, tys) =
+                        self.infer_ctor_args_two_stage(&ctor_sigs[0], args, env, expected);
+                    (Some(inst_sig), tys)
+                } else if ctor_sigs.len() > 1 {
+                    let tys = self.infer_overload_ctor_args(&ctor_sigs, args, env);
+                    let matched = ctor_sigs
                         .iter()
-                        .map(|&a| self.expr_types[a.0 as usize])
+                        .find(|s| self.sig_matches_args(s, &tys))
+                        .cloned();
+                    (matched, tys)
+                } else {
+                    let tys: Vec<TypeId> = args
+                        .iter()
+                        .map(|&a| self.infer_expr(a, env, None))
                         .collect();
-                    if let Some(check) =
+                    (None, tys)
+                };
+                if &*name == "Array"
+                    && let Some(check) =
                         crate::builtins::exceptions::check_new_array_len(&arg_tys, &self.store)
-                    {
-                        self.record_range_check(expr_id, check);
-                        if matches!(
-                            check,
-                            crate::builtins::exceptions::RangeCheckResult::AlwaysThrows { .. }
-                        ) {
-                            return TypeStore::NEVER;
-                        }
+                {
+                    self.record_range_check(expr_id, check);
+                    if matches!(
+                        check,
+                        crate::builtins::exceptions::RangeCheckResult::AlwaysThrows { .. }
+                    ) {
+                        return TypeStore::NEVER;
                     }
                 }
-                let arg_tys: Vec<TypeId> = args
-                    .iter()
-                    .map(|&a| self.expr_types[a.0 as usize])
-                    .collect();
-                if let Some(&gty) = self.globals.get(&name) {
-                    let ctor_sig = match self.store.get(gty) {
-                        Ty::Callable(c) => c.ctor_sigs.first().cloned(),
-                        _ => None,
-                    };
-                    if let Some(sig) = ctor_sig {
-                        if !sig.throws.is_empty() {
-                            self.record_declared_sync_throws(expr_id, &sig.throws);
-                        }
-                        if self.store.contains_type_param(sig.ret) {
-                            return self.instantiate_sig_ret(&sig, &arg_tys);
-                        }
+                if let Some(sig) = inst_sig_opt {
+                    if !matches!(
+                        name.as_ref(),
+                        "Array"
+                            | "Map"
+                            | "Set"
+                            | "WeakMap"
+                            | "WeakSet"
+                            | "RegExp"
+                            | "Date"
+                            | "URL"
+                            | "Error"
+                            | "TypeError"
+                            | "RangeError"
+                            | "SyntaxError"
+                            | "ReferenceError"
+                            | "URIError"
+                            | "EvalError"
+                            | "AggregateError"
+                    ) {
+                        let call_args: Vec<CallArg> =
+                            args.iter().map(|&a| CallArg::Expr(a)).collect();
+                        self.check_call_sig(expr_id, &sig, &call_args, &arg_tys, env);
+                    }
+                    if !sig.throws.is_empty() {
+                        self.record_declared_sync_throws(expr_id, &sig.throws);
+                    }
+                    if self.store.contains_type_param(sig.ret) {
+                        return self.instantiate_sig_ret(&sig, &arg_tys);
                     }
                 }
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
@@ -322,18 +353,34 @@ impl<'a> InferCtx<'a> {
                     self.options.env,
                 )
             {
-                let arg_tys: Vec<TypeId> = args
-                    .iter()
-                    .map(|&a| self.expr_types[a.0 as usize])
-                    .collect();
-                let ctor_sig = match self.store.get(gty) {
-                    Ty::Callable(c) => c.ctor_sigs.first().cloned(),
-                    _ => None,
+                let ctor_sigs: Vec<FnSig> = match self.store.get(gty) {
+                    Ty::Callable(c) => c.ctor_sigs.clone(),
+                    _ => Vec::new(),
                 };
                 self.globals.insert(name.clone(), gty);
-                self.builtins.ctor_instances.insert(name, inst);
+                self.builtins.ctor_instances.insert(name.clone(), inst);
                 self.record_expr(callee, gty);
-                if let Some(sig) = ctor_sig {
+                let (inst_sig_opt, arg_tys) = if ctor_sigs.len() == 1 {
+                    let (inst_sig, tys) =
+                        self.infer_ctor_args_two_stage(&ctor_sigs[0], args, env, expected);
+                    (Some(inst_sig), tys)
+                } else if ctor_sigs.len() > 1 {
+                    let tys = self.infer_overload_ctor_args(&ctor_sigs, args, env);
+                    let matched = ctor_sigs
+                        .iter()
+                        .find(|s| self.sig_matches_args(s, &tys))
+                        .cloned();
+                    (matched, tys)
+                } else {
+                    let tys: Vec<TypeId> = args
+                        .iter()
+                        .map(|&a| self.infer_expr(a, env, None))
+                        .collect();
+                    (None, tys)
+                };
+                if let Some(sig) = inst_sig_opt {
+                    let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
+                    self.check_call_sig(expr_id, &sig, &call_args, &arg_tys, env);
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
@@ -521,279 +568,26 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(in crate::infer) fn record_range_check(
+    fn infer_overload_ctor_args(
         &mut self,
-        expr_id: ExprId,
-        check: crate::builtins::exceptions::RangeCheckResult,
-    ) {
-        use crate::builtins::exceptions::RangeCheckResult;
-        match check {
-            RangeCheckResult::NeverThrows => {
-                self.call_throws.insert(expr_id, CallThrowInfo::Never);
-            }
-            RangeCheckResult::MayThrow(err_name) => {
-                let err_inst = self
-                    .store
-                    .stdlib_nominal_by_name(err_name)
-                    .and_then(|nom| self.store.nominal_instance_ty(nom));
-                if let Some((frame, _)) = self.throws_stack.last_mut()
-                    && let Some(inst) = err_inst
-                {
-                    frame.push(inst);
-                }
-                self.call_throws
-                    .insert(expr_id, CallThrowInfo::May(vec![Box::from(err_name)]));
-                let suppressed = err_inst.is_some_and(|inst| self.is_declared_thrown(inst));
-                if !suppressed && self.should_emit_may_throw() {
-                    self.emit(
-                        TypeDiagCode::MayThrow,
-                        expr_id,
-                        format!("Call may throw `{err_name}`"),
-                        Some(
-                            "Guard the arguments before calling or wrap in `try { ... } catch`"
-                                .to_string(),
-                        ),
-                    );
-                }
-            }
-            RangeCheckResult::AlwaysThrows { err_name, msg } => {
-                self.record_thrown_error_names(&[err_name]);
-                self.call_throws
-                    .insert(expr_id, CallThrowInfo::Always(vec![Box::from(err_name)]));
-                if self.in_try_catch_depth == 0 && !self.in_expected_throw {
-                    self.emit(
-                        TypeDiagCode::AlwaysThrows,
-                        expr_id,
-                        format!("Call always throws {err_name} (\"{msg}\")"),
-                        None,
-                    );
-                }
-            }
-        }
-    }
-
-    pub(in crate::infer) fn should_emit_may_throw(&self) -> bool {
-        self.in_try_catch_depth == 0
-            && !self.in_expected_throw
-            && (self.return_stack.is_empty() || self.in_entrypoint_callback)
-    }
-
-    pub(in crate::infer) fn emit_may_throw(
-        &mut self,
-        expr_id: ExprId,
-        errs: &[crate::summary::ErrShape],
-    ) {
-        if !self.should_emit_may_throw() || errs.is_empty() {
-            return;
-        }
-        let mut names: Vec<&str> = errs
-            .iter()
-            .filter(|e| {
-                let name = e.display_name();
-                let inst = self
-                    .store
-                    .stdlib_nominal_by_name(name)
-                    .and_then(|nom| self.store.nominal_instance_ty(nom));
-                !inst.is_some_and(|i| self.is_declared_thrown(i))
-            })
-            .map(|e| e.display_name())
-            .collect();
-        names.sort();
-        names.dedup();
-        if names.is_empty() {
-            return;
-        }
-        self.emit(
-            TypeDiagCode::MayThrow,
-            expr_id,
-            format!("Call may throw `{}`", names.join(" | ")),
-            Some("Guard the arguments before calling or wrap in `try { ... } catch`".to_string()),
-        );
-    }
-
-    pub(super) fn apply_param_field_deltas(
-        &mut self,
-        sig: &FnSig,
+        sigs: &[FnSig],
         args: &[ExprId],
         env: &mut FlowEnv,
-    ) {
-        let Some(summary) = sig.summary.as_deref() else {
-            return;
-        };
-        if summary.param_field_deltas.is_empty() {
-            return;
-        }
-        for (pidx, prop, exp_ty) in &summary.param_field_deltas {
-            let Some(&arg_expr) = args.get(*pidx as usize) else {
+    ) -> Vec<TypeId> {
+        let mut arg_tys = vec![TypeStore::UNKNOWN; args.len()];
+        let mut fn_indices = Vec::new();
+        for (i, &arg) in args.iter().enumerate() {
+            if matches!(self.hir.exprs[arg.0 as usize], Expr::Function(_)) {
+                fn_indices.push(i);
                 continue;
-            };
-            let delta_ty = import_ty(&mut self.store, exp_ty);
-            let is_unknown_delta = matches!(self.store.get(delta_ty), Ty::Unknown);
-            if let Some(target_path) = self.extract_access_path(arg_expr) {
-                if let Some(b) = target_path.as_binding() {
-                    let cur_obj = env.get_binding(b);
-                    if is_unknown_delta
-                        && let Some(existing) =
-                            crate::builtins::lookup_member_on_type(&mut self.store, cur_obj, prop)
-                        && !matches!(self.store.get(existing), Ty::Unknown)
-                    {
-                        continue;
-                    }
-                    let field_path = crate::infer::flow::AccessPath::member(
-                        crate::infer::flow::AccessRoot::Binding(b),
-                        prop.clone(),
-                    );
-                    env.invalidate_path_prefix(&field_path);
-                    let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
-                    env.set_binding(b, updated);
-                } else if !target_path.props.is_empty()
-                    && let Some(outer_ty) = env.get_path(&target_path)
-                {
-                    if is_unknown_delta
-                        && let Some(existing) =
-                            crate::builtins::lookup_member_on_type(&mut self.store, outer_ty, prop)
-                        && !matches!(self.store.get(existing), Ty::Unknown)
-                    {
-                        continue;
-                    }
-                    let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
-                    env.narrow_path(target_path, updated);
-                }
             }
+            arg_tys[i] = self.infer_expr(arg, env, None);
         }
-    }
-
-    pub(super) fn apply_this_field_deltas(
-        &mut self,
-        sig: &FnSig,
-        recv_expr: ExprId,
-        env: &mut FlowEnv,
-    ) {
-        let Some(summary) = sig.summary.as_deref() else {
-            return;
-        };
-        if summary.this_field_deltas.is_empty() {
-            return;
+        for i in fn_indices {
+            let arg = args[i];
+            let ctx = sigs.iter().find_map(|s| s.params.get(i).map(|p| p.ty));
+            arg_tys[i] = self.infer_expr(arg, env, ctx);
         }
-        let Some(recv_path) = self.extract_access_path(recv_expr) else {
-            return;
-        };
-        for (prop, exp_ty) in &summary.this_field_deltas {
-            let delta_ty = import_ty(&mut self.store, exp_ty);
-            if let Some(field_path) = recv_path.extend(prop.clone()) {
-                env.invalidate_path_children(&field_path);
-                env.narrow_path(field_path, delta_ty);
-            }
-        }
-    }
-
-    pub(super) fn eval_fn_summary_call(
-        &mut self,
-        expr_id: ExprId,
-        sig: &FnSig,
-        args: &[ExprId],
-        arg_tys: &[TypeId],
-        env: &mut FlowEnv,
-    ) -> Option<TypeId> {
-        let summary = sig.summary.as_ref()?;
-        let eval_res = eval_fn_summary(&mut self.store, summary, arg_tys, 0);
-        let info = CallThrowInfo::from_state(&eval_res.throw_state);
-        self.call_throws.insert(expr_id, info);
-        match &eval_res.throw_state {
-            ThrowState::Always(errs) => {
-                let mut err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
-                err_names.sort();
-                err_names.dedup();
-                self.record_thrown_error_names(&err_names);
-                let is_unconditional_helper = if summary.can_return
-                    == crate::summary::GuardId::FALSE
-                {
-                    true
-                } else {
-                    let abstract_args = vec![TypeStore::DYNAMIC_PARAM; arg_tys.len()];
-                    let abstract_res = eval_fn_summary(&mut self.store, summary, &abstract_args, 0);
-                    matches!(abstract_res.throw_state, ThrowState::Always(_))
-                };
-                let msg_hint = self.lookup_throw_message(expr_id, err_names.first().copied());
-                if self.in_try_catch_depth == 0
-                    && !self.in_expected_throw
-                    && !is_unconditional_helper
-                {
-                    let label = if let Some(m) = msg_hint {
-                        format!("Call always throws {} (\"{}\")", err_names.join(" | "), m)
-                    } else {
-                        format!("Call always throws {}", err_names.join(" | "))
-                    };
-                    self.emit(TypeDiagCode::AlwaysThrows, expr_id, label, None);
-                }
-                return Some(TypeStore::NEVER);
-            }
-            ThrowState::May(errs) => {
-                if let Some((frame, _)) = self.throws_stack.last_mut() {
-                    for e in errs {
-                        if let Some(nom) = self.store.stdlib_nominal_by_name(e.display_name())
-                            && let Some(inst) = self.store.nominal_instance_ty(nom)
-                        {
-                            frame.push(inst);
-                        }
-                    }
-                }
-                self.emit_may_throw(expr_id, &eval_res.domain_throws);
-            }
-            ThrowState::Never => {}
-        }
-        for (pidx, atom) in eval_res.post_narrowings {
-            if let Some(&arg_expr) = args.get(pidx)
-                && let Some(target) = self.extract_binding_or_member(arg_expr)
-            {
-                let target: NarrowTarget = target;
-                self.apply_guard_atom_narrowing(&target, &atom, env);
-            }
-        }
-        let eval_has_void = match self.store.get(eval_res.ret) {
-            Ty::Void => true,
-            Ty::Union(ms) => ms.iter().any(|&m| matches!(self.store.get(m), Ty::Void)),
-            _ => false,
-        };
-        let sig_has_void_or_undef = match self.store.get(sig.ret) {
-            Ty::Void | Ty::Undefined => true,
-            Ty::Union(ms) => ms
-                .iter()
-                .any(|&m| matches!(self.store.get(m), Ty::Void | Ty::Undefined)),
-            _ => false,
-        };
-        let eval_is_unknown_promise = matches!(
-            (self.store.get(eval_res.ret), self.store.get(sig.ret)),
-            (Ty::Promise(ei), Ty::Promise(si))
-                if (matches!(self.store.get(*ei), Ty::Unknown) || self.store.is_gradual(*ei))
-                    && !matches!(self.store.get(*si), Ty::Unknown)
-        );
-        if !eval_is_unknown_promise
-            && !matches!(self.store.get(eval_res.ret), Ty::Unknown)
-            && (!eval_has_void || sig_has_void_or_undef)
-        {
-            if let (Ty::Object(mut eval_obj), Ty::Object(sig_obj)) = (
-                self.store.get(eval_res.ret).clone(),
-                self.store.get(sig.ret).clone(),
-            ) {
-                let mut changed = false;
-                for prop in &mut eval_obj.properties {
-                    if matches!(self.store.get(prop.ty), Ty::Unknown)
-                        && let Some(sig_prop) =
-                            sig_obj.properties.iter().find(|sp| sp.name == prop.name)
-                        && !matches!(self.store.get(sig_prop.ty), Ty::Unknown)
-                        && !self.store.contains_type_param(sig_prop.ty)
-                    {
-                        prop.ty = sig_prop.ty;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    return Some(self.store.intern(Ty::Object(eval_obj)));
-                }
-            }
-            return Some(eval_res.ret);
-        }
-        None
+        arg_tys
     }
 }

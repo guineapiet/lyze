@@ -38,6 +38,7 @@ pub struct HostContext<'db> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModuleSummary {
     pub exports: ExportedNamespace,
+    pub type_exports: ExportedNamespace,
     pub nominals: Vec<Arc<ExportedNominalDef>>,
     pub regex_exports: Vec<(Box<str>, Box<str>, Box<str>)>,
 }
@@ -46,6 +47,7 @@ impl Default for ModuleSummary {
     fn default() -> Self {
         Self {
             exports: Arc::from(Vec::new()),
+            type_exports: Arc::from(Vec::new()),
             nominals: Vec::new(),
             regex_exports: Vec::new(),
         }
@@ -316,6 +318,7 @@ pub fn module_summary<'db>(
             .into();
         return Arc::new(ModuleSummary {
             exports,
+            type_exports: Arc::from(Vec::new()),
             nominals,
             regex_exports: Vec::new(),
         });
@@ -357,7 +360,7 @@ pub fn module_summary<'db>(
             imported_types,
             imported_regexes,
             cjs_requires,
-            jsdoc_imports,
+            jsdoc_imports: jsdoc_imports.clone(),
             html_dom: None,
             trace_flow: false,
             interface_only,
@@ -468,8 +471,21 @@ pub fn module_summary<'db>(
         }
     }
 
+    let (raw_type_exports, typedef_nominals) = lyze_types::infer_typedef_exports_with_nominals(
+        &hir,
+        &nominals,
+        &jsdoc_imports,
+        path_file_hash(db, file),
+    );
+    merge_nominals(&mut nominals, &typedef_nominals);
+    let mut type_export_map: BTreeMap<Box<str>, Arc<ExportedTy>> = BTreeMap::new();
+    for (name, ty) in raw_type_exports {
+        type_export_map.insert(name, Arc::new(ty));
+    }
+
     Arc::new(ModuleSummary {
         exports: exports.into_iter().collect::<Vec<_>>().into(),
+        type_exports: type_export_map.into_iter().collect::<Vec<_>>().into(),
         nominals,
         regex_exports: regex_exports
             .into_iter()

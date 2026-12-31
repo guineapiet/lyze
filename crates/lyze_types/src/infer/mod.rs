@@ -174,6 +174,8 @@ pub struct UnitInferenceResult {
 
 const MAX_LIFECYCLE_LITERALS: usize = 4;
 
+type MethodThisWritesMap = FxHashMap<Box<str>, Option<FxHashSet<Box<str>>>>;
+
 pub(super) struct InferCtx<'a> {
     pub(super) hir: &'a HirUnit,
     pub(super) options: &'a InferOptions,
@@ -214,6 +216,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) annotated_var_types: FxHashMap<BindingId, TypeId>,
     pub(super) expr_jsdoc: FxHashMap<ExprId, &'a JsDocInfo>,
     pub(super) current_class_nominal: Vec<crate::ty::NominalId>,
+    pub(super) method_mutated_this_fields_stack: Vec<MethodThisWritesMap>,
     pub(super) super_parent_stack: Vec<Option<crate::ty::NominalId>>,
     pub(super) super_ctor_stack: Vec<Option<TypeId>>,
     pub(super) fn_ctor_bindings: FxHashSet<BindingId>,
@@ -368,6 +371,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         annotated_var_types: FxHashMap::default(),
         expr_jsdoc,
         current_class_nominal: Vec::new(),
+        method_mutated_this_fields_stack: Vec::new(),
         super_parent_stack: Vec::new(),
         super_ctor_stack: Vec::new(),
         fn_ctor_bindings: FxHashSet::default(),
@@ -676,8 +680,30 @@ impl<'a> InferCtx<'a> {
         self.local_type_stack.push(map);
     }
 
+    pub(super) fn push_template_scope_with_defs(
+        &mut self,
+        templates: &[Box<str>],
+        defs: &[lyze_hir::JsDocTemplateDecl],
+    ) {
+        self.push_template_scope(templates);
+        for (idx, def) in defs.iter().enumerate() {
+            if let Some(constraint) = &def.constraint {
+                let bound = self.eval_type(constraint);
+                if !matches!(
+                    self.store.get(bound),
+                    Ty::Unknown | Ty::Any | Ty::Dynamic(_)
+                ) {
+                    self.store.set_type_param_bound(idx as u8, bound);
+                }
+            }
+        }
+    }
+
     pub(super) fn pop_template_scope(&mut self, templates: &[Box<str>]) {
         if !templates.is_empty() {
+            for idx in 0..templates.len() {
+                self.store.remove_type_param_bound(idx as u8);
+            }
             self.local_type_stack.pop();
         }
     }

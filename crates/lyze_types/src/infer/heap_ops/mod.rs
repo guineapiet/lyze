@@ -493,6 +493,42 @@ impl<'a> InferCtx<'a> {
             return;
         }
 
+        if let Expr::Member {
+            object: recv, prop, ..
+        } = &self.hir.exprs[callee.0 as usize]
+            && matches!(self.hir.exprs[recv.0 as usize], Expr::This)
+            && let Some(method_map) = self.method_mutated_this_fields_stack.last()
+            && let Some(Some(mutated_fields)) = method_map.get(prop)
+        {
+            let this_path = crate::infer::flow::AccessPath {
+                root: crate::infer::flow::AccessRoot::This,
+                props: Vec::new(),
+            };
+            for f in mutated_fields {
+                if let Some(fp) = this_path.extend(f.clone()) {
+                    env.invalidate_path_prefix(&fp);
+                }
+            }
+            return;
+        }
+
+        let preserve_this_private = !matches!(
+            &self.hir.exprs[callee.0 as usize],
+            Expr::Member { object, .. } if matches!(self.hir.exprs[object.0 as usize], Expr::This)
+        );
+        let saved_this_private: Vec<_> = if preserve_this_private {
+            env.path_narrowings
+                .iter()
+                .filter(|(p, _)| {
+                    matches!(p.root, crate::infer::flow::AccessRoot::This)
+                        && p.props.first().is_some_and(|f| f.starts_with('#'))
+                })
+                .map(|(p, &t)| (p.clone(), t))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         if let Some(sum) = callee_sig.and_then(|s| s.summary.as_ref()) {
             let calls_any_method = sum.params.iter().any(|c| c.calls_methods);
             if calls_any_method {
@@ -555,6 +591,9 @@ impl<'a> InferCtx<'a> {
             }
         } else {
             env.path_narrowings.clear();
+        }
+        for (p, t) in saved_this_private {
+            env.path_narrowings.entry(p).or_insert(t);
         }
 
         let is_readonly_builtin = self.is_readonly_builtin_call(callee);

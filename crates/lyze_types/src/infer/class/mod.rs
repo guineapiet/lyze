@@ -3,6 +3,7 @@ mod harvest;
 mod methods;
 mod skeleton;
 mod statics;
+mod writes;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -92,12 +93,18 @@ impl<'a> InferCtx<'a> {
             .name
             .and_then(|b| self.jsdoc_map.get(&b))
             .is_some_and(|j| j.is_abstract);
-        let class_templates: Vec<Box<str>> = class
+        let (class_templates, class_template_defs, class_extends_ty) = class
             .name
             .and_then(|b| self.jsdoc_map.get(&b))
-            .map(|j| j.templates.clone())
+            .map(|j| {
+                (
+                    j.templates.clone(),
+                    j.template_defs.clone(),
+                    j.extends_ty.clone(),
+                )
+            })
             .unwrap_or_default();
-        self.push_template_scope(&class_templates);
+        self.push_template_scope_with_defs(&class_templates, &class_template_defs);
 
         let (parent_nom, super_ctor_ty) = self.resolve_superclass(class.super_class, env);
 
@@ -113,6 +120,23 @@ impl<'a> InferCtx<'a> {
         } else {
             self.alloc_module_nominal(name, parent_nom)
         };
+
+        if let Some(ext_ty) = &class_extends_ty {
+            let raw_args: Option<&[lyze_hir::TypeExpr]> = match ext_ty {
+                lyze_hir::TypeExpr::Named { args, .. }
+                | lyze_hir::TypeExpr::Import { args, .. }
+                    if !args.is_empty() =>
+                {
+                    Some(args.as_slice())
+                }
+                _ => None,
+            };
+            if let Some(args) = raw_args {
+                let eval_args: Vec<Option<TypeId>> =
+                    args.iter().map(|a| Some(self.eval_type(a))).collect();
+                self.store.set_nominal_super_type_args(nom, eval_args);
+            }
+        }
 
         let mut instance_props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();
         let mut static_props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();

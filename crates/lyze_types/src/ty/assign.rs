@@ -265,6 +265,11 @@ impl TypeStore {
         if src == dst || depth > 16 {
             return true;
         }
+        let u_src = self.unwrap_recursive_alias(src);
+        let u_dst = self.unwrap_recursive_alias(dst);
+        if u_src != src || u_dst != dst {
+            return self.is_assignable_inner(u_src, u_dst, depth + 1);
+        }
         let s = self.get(src);
         let d = self.get(dst);
 

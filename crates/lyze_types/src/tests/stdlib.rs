@@ -82,7 +82,10 @@ fn curated_builtins_do_not_shadow_stdlib_static_or_instance_members() {
     assert_eq!(binding_display(&hir, &res, "anySig"), "AbortSignal");
     assert_eq!(binding_display(&hir, &res, "canParse"), "boolean");
     assert_eq!(binding_display(&hir, &res, "resp"), "Response");
-    assert_eq!(binding_display(&hir, &res, "now"), "number");
+    assert_eq!(
+        binding_display(&hir, &res, "now"),
+        "number ([0, 8640000000000000], int)"
+    );
     assert_eq!(binding_display(&hir, &res, "fmt"), "string");
 
     let (_, bad) = infer_js("AbortSignal.doesNotExist();\n", InferOptions::default());

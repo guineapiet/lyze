@@ -152,7 +152,8 @@ impl<'a> InferCtx<'a> {
         let fn_templates = jsdoc
             .map(|j| j.templates.as_slice())
             .unwrap_or(empty_templates);
-        self.push_template_scope(fn_templates);
+        let fn_template_defs = jsdoc.map(|j| j.template_defs.as_slice()).unwrap_or(&[]);
+        self.push_template_scope_with_defs(fn_templates, fn_template_defs);
         let pushed_jsdoc_this = if let Some(this_expr) = jsdoc.and_then(|j| j.this_ty.as_ref()) {
             let this_ty = self.eval_type(this_expr);
             self.this_stack.push(this_ty);
@@ -219,6 +220,7 @@ impl<'a> InferCtx<'a> {
                     param_field_deltas: Vec::new(),
                     this_field_deltas,
                     is_async: func.is_async,
+                    has_opaque_return: true,
                 }))
             };
             let returns_this = is_method

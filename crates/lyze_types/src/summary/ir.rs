@@ -302,6 +302,7 @@ pub struct ExportedFnSummary {
     pub param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
     pub this_field_deltas: Vec<(Box<str>, ExportedTy)>,
     pub is_async: bool,
+    pub has_opaque_return: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

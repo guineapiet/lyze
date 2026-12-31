@@ -389,14 +389,48 @@ impl<'a> InferCtx<'a> {
         sigs: &[FnSig],
         arg_ids: &[ExprId],
         arg_tys: &[TypeId],
+        call_expr: ExprId,
     ) {
+        let min_req = sigs
+            .iter()
+            .map(|s| s.params.iter().take_while(|p| !p.optional).count())
+            .min()
+            .unwrap_or(0);
+        let max_acc = sigs
+            .iter()
+            .map(|s| {
+                if s.rest_param.is_some() {
+                    usize::MAX
+                } else {
+                    s.params.len()
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        if arg_tys.len() < min_req || arg_tys.len() > max_acc {
+            let expected_msg = if max_acc == usize::MAX {
+                format!("at least {min_req}")
+            } else if min_req == max_acc {
+                format!("{min_req}")
+            } else {
+                format!("{min_req}-{max_acc}")
+            };
+            self.emit(
+                TypeDiagCode::WrongArity,
+                call_expr,
+                format!("Expected {expected_msg} argument(s), got {}", arg_tys.len()),
+                None,
+            );
+            return;
+        }
+        let mut active: Vec<&FnSig> = sigs.iter().collect();
         for (idx, &arg_ty) in arg_tys.iter().enumerate() {
             if matches!(self.store.get(arg_ty), Ty::Any | Ty::Dynamic(_) | Ty::Error) {
                 continue;
             }
             let mut param_tys: Vec<TypeId> = Vec::new();
             let mut open_at_idx = false;
-            for sig in sigs {
+            for sig in &active {
                 if let Some(p) = sig.params.get(idx) {
                     if matches!(
                         self.store.get(p.ty),
@@ -426,6 +460,20 @@ impl<'a> InferCtx<'a> {
                     );
                     break;
                 }
+            }
+            active.retain(|sig| {
+                if let Some(p) = sig.params.get(idx) {
+                    if p.optional {
+                        self.store.is_assignable_to_optional(arg_ty, p.ty)
+                    } else {
+                        self.store.is_assignable(arg_ty, p.ty)
+                    }
+                } else {
+                    sig.rest_param.is_some()
+                }
+            });
+            if active.is_empty() {
+                break;
             }
         }
     }

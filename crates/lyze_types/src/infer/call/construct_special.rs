@@ -290,6 +290,33 @@ impl<'a> InferCtx<'a> {
     ) -> Option<TypeId> {
         let &target_expr = args.first()?;
         let target_ty = self.infer_expr(target_expr, env, None);
+        if matches!(
+            self.store.get(target_ty),
+            Ty::String
+                | Ty::StringLiteral(_)
+                | Ty::RefinedString(_)
+                | Ty::Number
+                | Ty::NumberLiteral(_)
+                | Ty::RefinedNumber(_)
+                | Ty::Boolean
+                | Ty::BoolLiteral(_)
+                | Ty::BigInt
+                | Ty::RefinedBigInt(_)
+                | Ty::Symbol
+                | Ty::RefinedSymbol(_)
+                | Ty::Null
+                | Ty::Undefined
+        ) {
+            self.emit(
+                crate::infer::TypeDiagCode::TypeMismatch,
+                target_expr,
+                format!(
+                    "Argument of type `{}` is not assignable to parameter of type `object`",
+                    self.store.display(target_ty)
+                ),
+                None,
+            );
+        }
         let handler_ctx = self.build_proxy_handler_ctx(target_ty);
         let handler_expr = args.get(1).copied();
         let (effective_handler_expr, handler_ty) = if let Some(he) = handler_expr {

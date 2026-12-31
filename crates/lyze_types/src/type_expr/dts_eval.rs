@@ -12,11 +12,16 @@ use crate::ty::{
 
 use super::{TypeDefEntry, TypeDefMap, eval_type_expr_cached};
 
+pub(crate) const MAX_TYPE_EVAL_STEPS: u32 = 50_000;
+
+pub(crate) type TypeCacheKey = (Box<str>, Vec<TypeId>);
+
 #[derive(Default)]
 pub(crate) struct TypeEvalCache {
-    pub(crate) memo: FxHashMap<Box<str>, TypeId>,
-    pub(crate) in_progress: FxHashMap<Box<str>, NominalId>,
+    pub(crate) memo: FxHashMap<TypeCacheKey, TypeId>,
+    pub(crate) in_progress: FxHashMap<TypeCacheKey, NominalId>,
     pub(crate) referenced_cycles: FxHashSet<NominalId>,
+    pub(crate) steps: u32,
     pub(crate) file_hash: u64,
     pub(crate) is_dts: bool,
 }
@@ -95,6 +100,92 @@ pub fn infer_dts_exports_with_imports_and_nominals(
             );
             (
                 exp.name.clone(),
+                export_ty_with_arena(&store, id, &mut arena),
+            )
+        })
+        .collect();
+
+    (exports, arena.nominals)
+}
+
+pub type JsDocImportSlice<'a> = &'a [(Box<str>, Option<Box<str>>, ExportedTy)];
+
+pub fn infer_typedef_exports_with_nominals(
+    hir: &HirUnit,
+    imported_nominals: &[Arc<ExportedNominalDef>],
+    jsdoc_imports: JsDocImportSlice<'_>,
+    file_hash: u64,
+) -> DtsExportsOutput {
+    if hir.typedefs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut store = TypeStore::new();
+    let builtins = populate_builtins(&mut store, EnvKind::Universal);
+    if !imported_nominals.is_empty() {
+        import_nominal_arena(&mut store, imported_nominals);
+    }
+    let typedefs: TypeDefMap = hir
+        .typedefs
+        .iter()
+        .map(|td| {
+            (
+                td.name.clone(),
+                TypeDefEntry {
+                    ty: td.ty.clone(),
+                    templates: td.templates.clone(),
+                },
+            )
+        })
+        .collect();
+    let jsdoc_vec = jsdoc_imports.to_vec();
+    let jsdoc_ref = (!jsdoc_vec.is_empty()).then_some(&jsdoc_vec);
+    let mut unsupported_count = 0u32;
+    let mut cache = TypeEvalCache::new_dts(file_hash);
+    let mut arena = ExportArena::default();
+
+    let exports = hir
+        .typedefs
+        .iter()
+        .map(|td| {
+            let id = if td.templates.is_empty() {
+                eval_type_expr_cached(
+                    &mut store,
+                    &lyze_hir::TypeExpr::Named {
+                        name: td.name.clone(),
+                        args: Vec::new(),
+                    },
+                    &typedefs,
+                    &builtins,
+                    None,
+                    jsdoc_ref,
+                    false,
+                    0,
+                    &mut unsupported_count,
+                    &mut cache,
+                )
+            } else {
+                let mut scoped = FxHashMap::default();
+                for (i, tname) in td.templates.iter().enumerate() {
+                    scoped.insert(
+                        tname.clone(),
+                        store.intern(crate::ty::Ty::TypeParam(i as u8)),
+                    );
+                }
+                eval_type_expr_cached(
+                    &mut store,
+                    &td.ty,
+                    &typedefs,
+                    &builtins,
+                    Some(&scoped),
+                    jsdoc_ref,
+                    false,
+                    0,
+                    &mut unsupported_count,
+                    &mut cache,
+                )
+            };
+            (
+                td.name.clone(),
                 export_ty_with_arena(&store, id, &mut arena),
             )
         })

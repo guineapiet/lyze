@@ -570,7 +570,8 @@ impl<'a> InferCtx<'a> {
         let fn_templates = jsdoc
             .map(|j| j.templates.as_slice())
             .unwrap_or(empty_templates);
-        self.push_template_scope(fn_templates);
+        let fn_template_defs = jsdoc.map(|j| j.template_defs.as_slice()).unwrap_or(&[]);
+        self.push_template_scope_with_defs(fn_templates, fn_template_defs);
         let mut params = Vec::new();
         let mut param_doc_exprs: Vec<(Option<BindingId>, Option<&TypeExpr>)> = Vec::new();
         let mut rest_param = None;

@@ -10,8 +10,8 @@ mod nominal;
 
 use dts_eval::TypeEvalCache;
 pub use dts_eval::{
-    DtsExportsOutput, infer_dts_exports, infer_dts_exports_with_imports,
-    infer_dts_exports_with_imports_and_nominals,
+    DtsExportsOutput, JsDocImportSlice, infer_dts_exports, infer_dts_exports_with_imports,
+    infer_dts_exports_with_imports_and_nominals, infer_typedef_exports_with_nominals,
 };
 use nominal::{
     collect_string_keys, eval_fn_sig, eval_indexed_access, eval_keyof, eval_prop,
@@ -70,6 +70,11 @@ pub(crate) fn eval_type_expr_cached(
     unsupported_count: &mut u32,
     cache: &mut TypeEvalCache,
 ) -> TypeId {
+    cache.steps = cache.steps.saturating_add(1);
+    if cache.steps > dts_eval::MAX_TYPE_EVAL_STEPS {
+        *unsupported_count = unsupported_count.saturating_add(1);
+        return TypeStore::DYNAMIC_DTS;
+    }
     if depth >= MAX_TYPE_EVAL_DEPTH {
         *unsupported_count = unsupported_count.saturating_add(1);
         return TypeStore::DYNAMIC_DTS;
@@ -403,6 +408,58 @@ pub(crate) fn eval_type_expr_cached(
             };
             match name.as_ref() {
                 "NoInfer" => return elem_or_unknown(store, args, unsupported_count, cache),
+                "ReadonlyArray" => {
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
+                    return store.array(elem);
+                }
+                "ReadonlyMap" => {
+                    let k = args.first().map_or(TypeStore::UNKNOWN, |a| {
+                        rec(store, a, unsupported_count, cache)
+                    });
+                    let v = args.get(1).map_or(TypeStore::UNKNOWN, |a| {
+                        rec(store, a, unsupported_count, cache)
+                    });
+                    return store.intern(Ty::Map(k, v));
+                }
+                "ReadonlySet" => {
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
+                    return store.intern(Ty::Set(elem));
+                }
+                "ReturnType" => {
+                    let f = elem_or_unknown(store, args, unsupported_count, cache);
+                    return match store.get(f) {
+                        Ty::Callable(c) => c
+                            .call_sigs
+                            .last()
+                            .map(|s| s.ret)
+                            .unwrap_or(TypeStore::UNKNOWN),
+                        Ty::Any | Ty::Dynamic(_) => f,
+                        _ => TypeStore::UNKNOWN,
+                    };
+                }
+                "Parameters" => {
+                    let f = elem_or_unknown(store, args, unsupported_count, cache);
+                    return match store.get(f).clone() {
+                        Ty::Callable(c) => {
+                            if let Some(s) = c.call_sigs.last() {
+                                let params: Vec<TypeId> = s.params.iter().map(|p| p.ty).collect();
+                                store.intern(Ty::Tuple(params))
+                            } else {
+                                store.intern(Ty::Tuple(Vec::new()))
+                            }
+                        }
+                        Ty::Any | Ty::Dynamic(_) => store.array(f),
+                        _ => store.array(TypeStore::UNKNOWN),
+                    };
+                }
+                "Awaited" => {
+                    let t = elem_or_unknown(store, args, unsupported_count, cache);
+                    return store.awaited(t);
+                }
+                "NonNullable" => {
+                    let t = elem_or_unknown(store, args, unsupported_count, cache);
+                    return store.remove_nullish(t);
+                }
                 "Iterable" => {
                     let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_iterable(elem);
@@ -449,14 +506,22 @@ pub(crate) fn eval_type_expr_cached(
         TypeExpr::Import {
             specifier,
             qualifier,
-            ..
+            args,
         } => {
             if let Some(imports) = jsdoc_imports
                 && let Some((_, _, exp)) = imports
                     .iter()
                     .find(|(s, q, _)| s == specifier && q == qualifier)
             {
-                return import_ty(store, exp);
+                let base = import_ty(store, exp);
+                if !args.is_empty() && store.contains_type_param(base) {
+                    let subst: Vec<Option<TypeId>> = args
+                        .iter()
+                        .map(|a| Some(rec(store, a, unsupported_count, cache)))
+                        .collect();
+                    return store.substitute_type_params(base, &subst);
+                }
+                return base;
             }
             *unsupported_count = unsupported_count.saturating_add(1);
             TypeStore::DYNAMIC_DTS

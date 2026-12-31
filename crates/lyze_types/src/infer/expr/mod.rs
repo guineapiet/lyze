@@ -1,4 +1,6 @@
+mod as_const;
 mod assign;
+mod object_lit;
 mod ops;
 
 use std::collections::BTreeMap;
@@ -12,62 +14,6 @@ use crate::ty::{PropTy, PropVisibility, Ty, TypeId, TypeStore};
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
-    pub(super) fn has_literal_type(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::StringLiteral(_) | Ty::NumberLiteral(_) | Ty::BoolLiteral(_) => true,
-            Ty::Union(members) => members.iter().any(|&m| self.has_literal_type(m)),
-            _ => false,
-        }
-    }
-
-    pub(super) fn prop_expects_literal(&self, ctx_ty: TypeId, key: &str) -> bool {
-        match self.store.get(ctx_ty) {
-            Ty::Object(obj) => obj
-                .properties
-                .iter()
-                .find(|p| p.name.as_ref() == key)
-                .is_some_and(|p| self.has_literal_type(p.ty)),
-            Ty::Callable(c) => c
-                .static_props
-                .iter()
-                .find(|p| p.name.as_ref() == key)
-                .is_some_and(|p| self.has_literal_type(p.ty)),
-            Ty::Union(members) => members.iter().any(|&m| self.prop_expects_literal(m, key)),
-            _ => false,
-        }
-    }
-
-    pub(super) fn expected_prop_ty(&mut self, ctx_ty: TypeId, key: &str) -> Option<TypeId> {
-        let clean = self.store.remove_nullish(ctx_ty);
-        match self.store.get(clean).clone() {
-            Ty::Object(obj) => obj
-                .properties
-                .iter()
-                .find(|p| p.name.as_ref() == key)
-                .map(|p| p.ty)
-                .or(obj.string_index),
-            Ty::Callable(c) => c
-                .static_props
-                .iter()
-                .find(|p| p.name.as_ref() == key)
-                .map(|p| p.ty),
-            Ty::Union(members) => {
-                let mut found = Vec::new();
-                for m in members {
-                    if let Some(pt) = self.expected_prop_ty(m, key) {
-                        found.push(pt);
-                    }
-                }
-                if found.is_empty() {
-                    None
-                } else {
-                    Some(self.store.union(found))
-                }
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn infer_return_expr_with_tuple(
         &mut self,
         expr_id: ExprId,
@@ -107,6 +53,17 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
         contextual: Option<TypeId>,
     ) -> TypeId {
+        let is_as_const = !matches!(self.hir.exprs[expr_id.0 as usize], Expr::Assign { .. })
+            && self.expr_jsdoc.get(&expr_id).is_some_and(|j| {
+                matches!(
+                    j.type_ann.as_ref(),
+                    Some(lyze_hir::TypeExpr::Named { name, args })
+                        if name.as_ref() == "const" && args.is_empty()
+                )
+            });
+        if is_as_const {
+            return self.infer_as_const(expr_id, env);
+        }
         let cast_ty = if !matches!(self.hir.exprs[expr_id.0 as usize], Expr::Assign { .. }) {
             self.expr_jsdoc
                 .get(&expr_id)

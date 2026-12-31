@@ -86,6 +86,22 @@ impl<'a> InferCtx<'a> {
         }
 
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "Date"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && prop == "now"
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            return Some(self.store.refined_number(NumDomain::closed(
+                0.0,
+                8_640_000_000_000_000.0,
+                true,
+                crate::domain::NanState::Absent,
+            )));
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "Symbol"
             && prop == "for"
             && let Some(&arg0) = args.first()
@@ -314,6 +330,20 @@ impl<'a> InferCtx<'a> {
             }
             match prop {
                 "timeout" => {
+                    if let Some(&arg0) = args.first()
+                        && let Some(&ms_ty) = arg_tys.first()
+                        && !self.store.is_assignable(ms_ty, TypeStore::NUMBER)
+                    {
+                        self.emit(
+                            TypeDiagCode::TypeMismatch,
+                            arg0,
+                            format!(
+                                "Argument of type `{}` is not assignable to parameter of type `number`",
+                                self.store.display(ms_ty)
+                            ),
+                            None,
+                        );
+                    }
                     if let Some(nom) = self.store.stdlib_nominal_by_name("TimeoutError")
                         && let Some(timeout_err) = self.store.nominal_instance_ty(nom)
                     {
@@ -337,6 +367,21 @@ impl<'a> InferCtx<'a> {
                 }
                 "any" => {
                     if let Some(&signals_ty) = arg_tys.first() {
+                        if let Some(&arg0) = args.first()
+                            && !self.store.is_gradual(signals_ty)
+                            && !matches!(self.store.get(signals_ty), Ty::Unknown)
+                            && self.store.iterable_elem_ty(signals_ty).is_none()
+                        {
+                            self.emit(
+                                TypeDiagCode::TypeMismatch,
+                                arg0,
+                                format!(
+                                    "Argument of type `{}` is not assignable to parameter of type `Iterable<AbortSignal>`",
+                                    self.store.display(signals_ty)
+                                ),
+                                None,
+                            );
+                        }
                         let items = match self.store.get(signals_ty).clone() {
                             Ty::Tuple(elems) => elems,
                             Ty::Array(elem) => match self.store.get(elem).clone() {

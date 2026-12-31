@@ -109,7 +109,7 @@ pub(super) fn eval_binary(
             } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
                 store.refined_number(ln.sub(&rn))
             } else {
-                TypeStore::NUMBER
+                bigint_or_number_fallback(store, l, r)
             }
         }
         SymBinOp::Mul => {
@@ -118,7 +118,7 @@ pub(super) fn eval_binary(
             } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
                 store.refined_number(ln.mul(&rn))
             } else {
-                TypeStore::NUMBER
+                bigint_or_number_fallback(store, l, r)
             }
         }
         SymBinOp::Div => {
@@ -138,7 +138,7 @@ pub(super) fn eval_binary(
             } else if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
                 store.refined_number(ln.div(&rn))
             } else {
-                TypeStore::NUMBER
+                bigint_or_number_fallback(store, l, r)
             }
         }
         SymBinOp::Mod => {
@@ -156,7 +156,7 @@ pub(super) fn eval_binary(
             if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
                 store.refined_number(ln.rem(&rn))
             } else {
-                TypeStore::NUMBER
+                bigint_or_number_fallback(store, l, r)
             }
         }
         SymBinOp::Pow => {
@@ -174,7 +174,7 @@ pub(super) fn eval_binary(
             if let (Some(ln), Some(rn)) = (store.as_num_domain(l), store.as_num_domain(r)) {
                 store.refined_number(ln.pow(&rn))
             } else {
-                TypeStore::NUMBER
+                bigint_or_number_fallback(store, l, r)
             }
         }
         SymBinOp::BitOr | SymBinOp::BitAnd | SymBinOp::BitXor | SymBinOp::Shl | SymBinOp::Shr => {
@@ -184,6 +184,8 @@ pub(super) fn eval_binary(
             let r_open = store.is_gradual(r) || matches!(store.get(r), Ty::Unknown);
             if (l_bigint && (r_bigint || r_open)) || (r_bigint && l_open) {
                 TypeStore::BIGINT
+            } else if l_open && r_open {
+                TypeStore::UNKNOWN
             } else {
                 store.refined_number(NumDomain::int32())
             }
@@ -198,6 +200,20 @@ pub(super) fn eval_binary(
         | SymBinOp::Gt
         | SymBinOp::Gte
         | SymBinOp::Instanceof => TypeStore::BOOLEAN,
+    }
+}
+
+fn bigint_or_number_fallback(store: &TypeStore, l: TypeId, r: TypeId) -> TypeId {
+    let l_bigint = is_bigint_like(store, l);
+    let r_bigint = is_bigint_like(store, r);
+    let l_open = store.is_gradual(l) || matches!(store.get(l), Ty::Unknown);
+    let r_open = store.is_gradual(r) || matches!(store.get(r), Ty::Unknown);
+    if (l_bigint && (r_bigint || r_open)) || (r_bigint && l_open) {
+        TypeStore::BIGINT
+    } else if l_open && r_open {
+        TypeStore::UNKNOWN
+    } else {
+        TypeStore::NUMBER
     }
 }
 

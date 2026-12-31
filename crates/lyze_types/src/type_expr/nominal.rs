@@ -64,62 +64,51 @@ pub(super) fn resolve_named_type(
         return local_ty;
     }
     if let Some(def) = typedefs.get(name) {
-        if def.templates.is_empty() && args.is_empty() {
-            if let Some(&cached) = cache.memo.get(name) {
-                return cached;
-            }
-            if let Some(&nom) = cache.in_progress.get(name) {
-                if matches!(def.ty, TypeExpr::Object { .. }) {
-                    cache.referenced_cycles.insert(nom);
-                    return store.object_full(Vec::new(), None, Some(nom));
-                }
-                return TypeStore::DYNAMIC_DTS;
-            }
-            let nom = store.module_nominal_id_by_name(name).unwrap_or_else(|| {
+        let eval_args: Vec<TypeId> = if def.templates.is_empty() && args.is_empty() {
+            Vec::new()
+        } else {
+            def.templates
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    if let Some(arg_expr) = args.get(i) {
+                        eval_type_expr_cached(
+                            store,
+                            arg_expr,
+                            typedefs,
+                            builtins,
+                            local_types,
+                            jsdoc_imports,
+                            prefer_open_dom_collision,
+                            depth + 1,
+                            unsupported_count,
+                            cache,
+                        )
+                    } else {
+                        TypeStore::DYNAMIC_UNRESOLVED
+                    }
+                })
+                .collect()
+        };
+        let cache_key: (Box<str>, Vec<TypeId>) = (name.into(), eval_args.clone());
+        if let Some(&cached) = cache.memo.get(&cache_key) {
+            return cached;
+        }
+        if let Some(&nom) = cache.in_progress.get(&cache_key) {
+            cache.referenced_cycles.insert(nom);
+            return store.object_full(Vec::new(), None, Some(nom));
+        }
+        let nom = if def.templates.is_empty() && eval_args.is_empty() {
+            store.module_nominal_id_by_name(name).unwrap_or_else(|| {
                 let idx = store.next_module_nominal_idx();
                 store.new_module_nominal(cache.file_hash, idx, name, None)
-            });
-            let key: Box<str> = name.into();
-            cache.in_progress.insert(key.clone(), nom);
-            let mut id = eval_type_expr_cached(
-                store,
-                &def.ty,
-                typedefs,
-                builtins,
-                local_types,
-                jsdoc_imports,
-                prefer_open_dom_collision,
-                depth + 1,
-                unsupported_count,
-                cache,
-            );
-            cache.in_progress.remove(name);
-            let had_cycle = cache.referenced_cycles.contains(&nom);
-            if let Ty::Object(obj) = store.get(id).clone() {
-                if obj.nominal.is_none()
-                    && (had_cycle || (cache.is_dts && !obj.properties.is_empty()))
-                {
-                    let attached = store.object_with_init(
-                        obj.properties,
-                        obj.string_index,
-                        obj.number_index,
-                        Some(nom),
-                        obj.init_fields,
-                        obj.open,
-                    );
-                    store.set_nominal_instance_ty(nom, attached);
-                    id = attached;
-                } else if had_cycle {
-                    store.set_nominal_instance_ty(nom, id);
-                }
-            } else if had_cycle {
-                store.set_nominal_instance_ty(nom, id);
-            }
-            store.set_type_alias(id, key.clone());
-            cache.memo.insert(key, id);
-            return id;
-        }
-        let id = if def.templates.is_empty() {
+            })
+        } else {
+            let idx = store.next_module_nominal_idx();
+            store.new_module_nominal(cache.file_hash, idx, name, None)
+        };
+        cache.in_progress.insert(cache_key.clone(), nom);
+        let mut id = if def.templates.is_empty() {
             eval_type_expr_cached(
                 store,
                 &def.ty,
@@ -134,23 +123,7 @@ pub(super) fn resolve_named_type(
             )
         } else {
             let mut scoped = local_types.cloned().unwrap_or_default();
-            for (i, tname) in def.templates.iter().enumerate() {
-                let arg_ty = if let Some(arg_expr) = args.get(i) {
-                    eval_type_expr_cached(
-                        store,
-                        arg_expr,
-                        typedefs,
-                        builtins,
-                        local_types,
-                        jsdoc_imports,
-                        prefer_open_dom_collision,
-                        depth + 1,
-                        unsupported_count,
-                        cache,
-                    )
-                } else {
-                    TypeStore::DYNAMIC_UNRESOLVED
-                };
+            for (tname, &arg_ty) in def.templates.iter().zip(eval_args.iter()) {
                 scoped.insert(tname.clone(), arg_ty);
             }
             eval_type_expr_cached(
@@ -166,9 +139,31 @@ pub(super) fn resolve_named_type(
                 cache,
             )
         };
+        cache.in_progress.remove(&cache_key);
+        let had_cycle = cache.referenced_cycles.contains(&nom);
+        if let Ty::Object(obj) = store.get(id).clone() {
+            if obj.nominal.is_none() && (had_cycle || (cache.is_dts && !obj.properties.is_empty()))
+            {
+                let attached = store.object_with_init(
+                    obj.properties,
+                    obj.string_index,
+                    obj.number_index,
+                    Some(nom),
+                    obj.init_fields,
+                    obj.open,
+                );
+                store.set_nominal_instance_ty(nom, attached);
+                id = attached;
+            } else if had_cycle {
+                store.set_nominal_instance_ty(nom, id);
+            }
+        } else if had_cycle {
+            store.set_nominal_instance_ty(nom, id);
+        }
         if args.is_empty() {
             store.set_type_alias(id, name.into());
         }
+        cache.memo.insert(cache_key, id);
         return id;
     }
     if let Some(nom) = store.module_nominal_id_by_name(name)

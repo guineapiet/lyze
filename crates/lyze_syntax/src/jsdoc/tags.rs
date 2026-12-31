@@ -153,14 +153,21 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                         info.this_ty = Some(parse_type_expr(type_str));
                     }
                 }
+                "extends" | "augments" => {
+                    if let Some((type_str, _)) = extract_braced(after_tag) {
+                        info.extends_ty = Some(parse_type_expr(type_str));
+                    }
+                }
                 "template" => {
-                    let names = parse_template_names(after_tag);
+                    let defs = parse_template_decls(after_tag);
+                    let names: Vec<Box<str>> = defs.iter().map(|d| d.name.clone()).collect();
                     if let Some(ref mut td) = active_typedef {
                         td.templates.extend(names);
                     } else if let Some(ref mut cb) = active_callback {
                         cb.templates.extend(names);
                     } else {
                         info.templates.extend(names);
+                        info.template_defs.extend(defs);
                     }
                 }
                 "callback" => {
@@ -323,26 +330,41 @@ fn flush_callback(active: &mut Option<ActiveCallback>, out: &mut Vec<TypeDefDecl
     }
 }
 
-fn parse_template_names(s: &str) -> Vec<Box<str>> {
-    let rest = if let Some((_, after)) = extract_braced(s) {
-        after
+fn parse_template_decls(s: &str) -> Vec<super::JsDocTemplateDecl> {
+    let (constraint, rest) = if let Some((type_str, after)) = extract_braced(s) {
+        (Some(parse_type_expr(type_str)), after)
     } else {
-        s.trim_start()
+        (None, s.trim_start())
     };
     let mut out = Vec::new();
-    for tok in rest.split([',', ' ', '\t']) {
-        let t = tok.trim();
-        if t.is_empty() {
+    for raw_tok in rest.split(',') {
+        let tok = raw_tok.trim();
+        if tok.is_empty() {
             continue;
         }
-        let mut chars = t.chars();
+        let (tok, default) =
+            if let Some(inner) = tok.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                if let Some((name_part, def_part)) = inner.split_once('=') {
+                    (name_part.trim(), Some(parse_type_expr(def_part.trim())))
+                } else {
+                    (inner.trim(), None)
+                }
+            } else {
+                (tok, None)
+            };
+        let first_word = tok.split_whitespace().next().unwrap_or("");
+        let mut chars = first_word.chars();
         let Some(first) = chars.next() else {
             continue;
         };
         if (first.is_ascii_alphabetic() || first == '_' || first == '$')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         {
-            out.push(t.into());
+            out.push(super::JsDocTemplateDecl {
+                name: first_word.into(),
+                constraint: constraint.clone(),
+                default,
+            });
         } else {
             break;
         }

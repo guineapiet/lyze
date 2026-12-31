@@ -144,6 +144,32 @@ impl TypeStore {
         self.nominal_instance_tys[id.0 as usize]
     }
 
+    pub fn unwrap_recursive_alias(&self, ty: crate::ty::TypeId) -> crate::ty::TypeId {
+        if let crate::ty::Ty::Object(o) = self.get(ty)
+            && o.properties.is_empty()
+            && o.string_index.is_none()
+            && o.number_index.is_none()
+            && let Some(nom) = o.nominal
+            && !self.is_stdlib_nominal(nom)
+            && !self.is_nominal_strict_closed(nom)
+            && let Some(inst) = self.nominal_instance_ty(nom)
+            && inst != ty
+        {
+            return match self.get(inst) {
+                crate::ty::Ty::Union(_) => inst,
+                crate::ty::Ty::Object(io)
+                    if !io.properties.is_empty()
+                        || io.string_index.is_some()
+                        || io.number_index.is_some() =>
+                {
+                    inst
+                }
+                _ => ty,
+            };
+        }
+        ty
+    }
+
     pub fn set_type_param_bound(&mut self, idx: u8, bound: crate::ty::TypeId) {
         self.type_param_bounds.insert(idx, bound);
     }

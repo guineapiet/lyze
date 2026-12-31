@@ -25,6 +25,10 @@ impl TypeStore {
                 ..Default::default()
             };
         }
+        let unwrapped = self.unwrap_recursive_alias(ty);
+        if unwrapped != ty {
+            return self.resolve_member_inner(unwrapped, prop_name, depth + 1);
+        }
         match self.get(ty).clone() {
             Ty::Never => MemberResolution::default(),
             Ty::Null | Ty::Undefined | Ty::Void => MemberResolution {
@@ -188,6 +192,10 @@ impl TypeStore {
     fn peek_member_inner(&self, ty: TypeId, prop_name: &str, depth: usize) -> Option<TypeId> {
         if depth > 16 {
             return None;
+        }
+        let unwrapped = self.unwrap_recursive_alias(ty);
+        if unwrapped != ty {
+            return self.peek_member_inner(unwrapped, prop_name, depth + 1);
         }
         match self.get(ty) {
             Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),

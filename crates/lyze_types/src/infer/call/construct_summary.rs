@@ -1,0 +1,334 @@
+use lyze_hir::ExprId;
+
+use crate::infer::narrow::NarrowTarget;
+use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
+use crate::summary::{CallThrowInfo, ErrShape, ThrowState, eval_fn_summary};
+use crate::ty::{FnSig, Ty, TypeId, TypeStore, import_ty};
+
+pub(super) struct SummaryCallOutcome {
+    pub(super) ret: Option<TypeId>,
+    pub(super) always_throws: bool,
+    pub(super) may_throw_names: Vec<Box<str>>,
+}
+
+impl<'a> InferCtx<'a> {
+    pub(in crate::infer) fn record_range_check(
+        &mut self,
+        expr_id: ExprId,
+        check: crate::builtins::exceptions::RangeCheckResult,
+    ) {
+        use crate::builtins::exceptions::RangeCheckResult;
+        match check {
+            RangeCheckResult::NeverThrows => {
+                self.call_throws.insert(expr_id, CallThrowInfo::Never);
+            }
+            RangeCheckResult::MayThrow(err_name) => {
+                let err_inst = self
+                    .store
+                    .stdlib_nominal_by_name(err_name)
+                    .and_then(|nom| self.store.nominal_instance_ty(nom));
+                if let Some((frame, _)) = self.throws_stack.last_mut()
+                    && let Some(inst) = err_inst
+                {
+                    frame.push(inst);
+                }
+                self.call_throws
+                    .insert(expr_id, CallThrowInfo::May(vec![Box::from(err_name)]));
+                let suppressed = err_inst.is_some_and(|inst| self.is_declared_thrown(inst));
+                if !suppressed && self.should_emit_may_throw() {
+                    self.emit(
+                        TypeDiagCode::MayThrow,
+                        expr_id,
+                        format!("Call may throw `{err_name}`"),
+                        Some(
+                            "Guard the arguments before calling or wrap in `try { ... } catch`"
+                                .to_string(),
+                        ),
+                    );
+                }
+            }
+            RangeCheckResult::AlwaysThrows { err_name, msg } => {
+                self.record_thrown_error_names(&[err_name]);
+                self.call_throws
+                    .insert(expr_id, CallThrowInfo::Always(vec![Box::from(err_name)]));
+                if self.in_try_catch_depth == 0 && !self.in_expected_throw {
+                    self.emit(
+                        TypeDiagCode::AlwaysThrows,
+                        expr_id,
+                        format!("Call always throws {err_name} (\"{msg}\")"),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::infer) fn should_emit_may_throw(&self) -> bool {
+        self.in_try_catch_depth == 0
+            && !self.in_expected_throw
+            && (self.return_stack.is_empty() || self.in_entrypoint_callback)
+    }
+
+    pub(in crate::infer) fn emit_may_throw(&mut self, expr_id: ExprId, errs: &[ErrShape]) {
+        let names: Vec<Box<str>> = errs.iter().map(|e| Box::from(e.display_name())).collect();
+        self.emit_may_throw_names(expr_id, &names);
+    }
+
+    pub(super) fn emit_may_throw_names(&mut self, expr_id: ExprId, err_names: &[Box<str>]) {
+        if !self.should_emit_may_throw() || err_names.is_empty() {
+            return;
+        }
+        let mut names: Vec<&str> = err_names
+            .iter()
+            .map(|s| s.as_ref())
+            .filter(|&name| {
+                let inst = self
+                    .store
+                    .stdlib_nominal_by_name(name)
+                    .and_then(|nom| self.store.nominal_instance_ty(nom));
+                !inst.is_some_and(|i| self.is_declared_thrown(i))
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        self.emit(
+            TypeDiagCode::MayThrow,
+            expr_id,
+            format!("Call may throw `{}`", names.join(" | ")),
+            Some("Guard the arguments before calling or wrap in `try { ... } catch`".to_string()),
+        );
+    }
+
+    pub(super) fn apply_param_field_deltas(
+        &mut self,
+        sig: &FnSig,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+    ) {
+        let Some(summary) = sig.summary.as_deref() else {
+            return;
+        };
+        if summary.param_field_deltas.is_empty() {
+            return;
+        }
+        for (pidx, prop, exp_ty) in &summary.param_field_deltas {
+            let Some(&arg_expr) = args.get(*pidx as usize) else {
+                continue;
+            };
+            let delta_ty = import_ty(&mut self.store, exp_ty);
+            let is_unknown_delta = matches!(self.store.get(delta_ty), Ty::Unknown);
+            if let Some(target_path) = self.extract_access_path(arg_expr) {
+                if let Some(b) = target_path.as_binding() {
+                    let cur_obj = env.get_binding(b);
+                    if is_unknown_delta
+                        && let Some(existing) =
+                            crate::builtins::lookup_member_on_type(&mut self.store, cur_obj, prop)
+                        && !matches!(self.store.get(existing), Ty::Unknown)
+                    {
+                        continue;
+                    }
+                    let field_path = crate::infer::flow::AccessPath::member(
+                        crate::infer::flow::AccessRoot::Binding(b),
+                        prop.clone(),
+                    );
+                    env.invalidate_path_prefix(&field_path);
+                    let updated = self.store.merge_object_prop(cur_obj, prop, delta_ty);
+                    env.set_binding(b, updated);
+                } else if !target_path.props.is_empty()
+                    && let Some(outer_ty) = env.get_path(&target_path)
+                {
+                    if is_unknown_delta
+                        && let Some(existing) =
+                            crate::builtins::lookup_member_on_type(&mut self.store, outer_ty, prop)
+                        && !matches!(self.store.get(existing), Ty::Unknown)
+                    {
+                        continue;
+                    }
+                    let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
+                    env.narrow_path(target_path, updated);
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_this_field_deltas(
+        &mut self,
+        sig: &FnSig,
+        recv_expr: ExprId,
+        env: &mut FlowEnv,
+    ) {
+        let Some(summary) = sig.summary.as_deref() else {
+            return;
+        };
+        if summary.this_field_deltas.is_empty() {
+            return;
+        }
+        let Some(recv_path) = self.extract_access_path(recv_expr) else {
+            return;
+        };
+        for (prop, exp_ty) in &summary.this_field_deltas {
+            let delta_ty = import_ty(&mut self.store, exp_ty);
+            if let Some(field_path) = recv_path.extend(prop.clone()) {
+                env.invalidate_path_children(&field_path);
+                env.narrow_path(field_path, delta_ty);
+            }
+        }
+    }
+
+    pub(super) fn eval_fn_summary_call(
+        &mut self,
+        expr_id: ExprId,
+        sig: &FnSig,
+        inst_ret: TypeId,
+        args: &[ExprId],
+        arg_tys: &[TypeId],
+        env: &mut FlowEnv,
+    ) -> SummaryCallOutcome {
+        let Some(summary) = sig.summary.as_ref() else {
+            return SummaryCallOutcome {
+                ret: None,
+                always_throws: false,
+                may_throw_names: Vec::new(),
+            };
+        };
+        let eval_res = eval_fn_summary(&mut self.store, summary, arg_tys, 0);
+        let info = CallThrowInfo::from_state(&eval_res.throw_state);
+        self.call_throws.insert(expr_id, info);
+        let mut may_throw_names: Vec<Box<str>> = Vec::new();
+        match &eval_res.throw_state {
+            ThrowState::Always(errs) => {
+                let mut err_names: Vec<&str> = errs.iter().map(|e| e.display_name()).collect();
+                err_names.sort();
+                err_names.dedup();
+                self.record_thrown_error_names(&err_names);
+                let is_unconditional_helper = if summary.can_return
+                    == crate::summary::GuardId::FALSE
+                {
+                    true
+                } else {
+                    let abstract_args = vec![TypeStore::DYNAMIC_PARAM; arg_tys.len()];
+                    let abstract_res = eval_fn_summary(&mut self.store, summary, &abstract_args, 0);
+                    matches!(abstract_res.throw_state, ThrowState::Always(_))
+                };
+                let msg_hint = self.lookup_throw_message(expr_id, err_names.first().copied());
+                if self.in_try_catch_depth == 0
+                    && !self.in_expected_throw
+                    && !is_unconditional_helper
+                {
+                    let label = if let Some(m) = msg_hint {
+                        format!("Call always throws {} (\"{}\")", err_names.join(" | "), m)
+                    } else {
+                        format!("Call always throws {}", err_names.join(" | "))
+                    };
+                    self.emit(TypeDiagCode::AlwaysThrows, expr_id, label, None);
+                }
+                return SummaryCallOutcome {
+                    ret: Some(TypeStore::NEVER),
+                    always_throws: true,
+                    may_throw_names: Vec::new(),
+                };
+            }
+            ThrowState::May(errs) => {
+                if let Some((frame, _)) = self.throws_stack.last_mut() {
+                    for e in errs {
+                        if let Some(nom) = self.store.stdlib_nominal_by_name(e.display_name())
+                            && let Some(inst) = self.store.nominal_instance_ty(nom)
+                        {
+                            frame.push(inst);
+                        }
+                    }
+                }
+                may_throw_names.extend(
+                    eval_res
+                        .domain_throws
+                        .iter()
+                        .map(|e| Box::from(e.display_name())),
+                );
+            }
+            ThrowState::Never => {}
+        }
+        for (pidx, atom) in eval_res.post_narrowings {
+            if let Some(&arg_expr) = args.get(pidx)
+                && let Some(target) = self.extract_binding_or_member(arg_expr)
+            {
+                let target: NarrowTarget = target;
+                self.apply_guard_atom_narrowing(&target, &atom, env);
+            }
+        }
+        let ret = self.clamp_summary_return(summary, inst_ret, eval_res.ret);
+        SummaryCallOutcome {
+            ret,
+            always_throws: false,
+            may_throw_names,
+        }
+    }
+
+    fn clamp_summary_return(
+        &mut self,
+        summary: &crate::summary::ExportedFnSummary,
+        inst_ret: TypeId,
+        summary_ret: TypeId,
+    ) -> Option<TypeId> {
+        let eval_has_void = match self.store.get(summary_ret) {
+            Ty::Void => true,
+            Ty::Union(ms) => ms.iter().any(|&m| matches!(self.store.get(m), Ty::Void)),
+            _ => false,
+        };
+        let sig_has_void_or_undef = match self.store.get(inst_ret) {
+            Ty::Void | Ty::Undefined => true,
+            Ty::Union(ms) => ms
+                .iter()
+                .any(|&m| matches!(self.store.get(m), Ty::Void | Ty::Undefined)),
+            _ => false,
+        };
+        let eval_is_unknown_promise = matches!(
+            (self.store.get(summary_ret), self.store.get(inst_ret)),
+            (Ty::Promise(ei), Ty::Promise(si))
+                if (matches!(self.store.get(*ei), Ty::Unknown) || self.store.is_gradual(*ei))
+                    && !matches!(self.store.get(*si), Ty::Unknown)
+        );
+        if eval_is_unknown_promise
+            || matches!(self.store.get(summary_ret), Ty::Unknown)
+            || (eval_has_void && !sig_has_void_or_undef)
+        {
+            return None;
+        }
+        if summary.has_opaque_return && matches!(self.store.get(inst_ret), Ty::Union(_)) {
+            return Some(inst_ret);
+        }
+        if let (Ty::Object(mut eval_obj), Ty::Object(sig_obj)) = (
+            self.store.get(summary_ret).clone(),
+            self.store.get(inst_ret).clone(),
+        ) {
+            let mut changed = false;
+            for prop in &mut eval_obj.properties {
+                if matches!(self.store.get(prop.ty), Ty::Unknown)
+                    && let Some(sig_prop) =
+                        sig_obj.properties.iter().find(|sp| sp.name == prop.name)
+                    && !matches!(self.store.get(sig_prop.ty), Ty::Unknown)
+                    && !self.store.contains_type_param(sig_prop.ty)
+                {
+                    prop.ty = sig_prop.ty;
+                    changed = true;
+                }
+            }
+            if changed {
+                return Some(self.store.intern(Ty::Object(eval_obj)));
+            }
+        }
+        if !matches!(
+            self.store.get(inst_ret),
+            Ty::Unknown | Ty::Any | Ty::Dynamic(_)
+        ) {
+            let clamped = self.store.meet(inst_ret, summary_ret);
+            if matches!(self.store.get(clamped), Ty::Never) {
+                return Some(inst_ret);
+            }
+            return Some(clamped);
+        }
+        Some(summary_ret)
+    }
+}
