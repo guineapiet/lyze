@@ -127,6 +127,11 @@ pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {
             if let Some(key) = &obj.nominal
                 && matches!(key.origin, NominalOrigin::Stdlib)
             {
+                if key.name.as_ref() == "ReadonlyArray"
+                    && let Some(elem) = number_index
+                {
+                    return store.readonly_array(elem);
+                }
                 let mut base = crate::stdlib_bridge::ensure_stdlib_nominal(store, &key.name);
                 for p in properties {
                     base = store.merge_object_prop(base, &p.name, p.ty);

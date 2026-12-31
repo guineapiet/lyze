@@ -78,7 +78,8 @@ impl TypeStore {
             .enumerate()
             .rev()
             .find(|(_, key)| {
-                matches!(key.origin, NominalOrigin::Module { .. }) && key.name.as_ref() == name
+                matches!(key.origin, NominalOrigin::Module { def_idx, .. } if def_idx < 0x8000_0000)
+                    && key.name.as_ref() == name
             })
             .map(|(idx, _)| NominalId(idx as u32))
     }
@@ -89,7 +90,8 @@ impl TypeStore {
             .enumerate()
             .rev()
             .find(|(_, key)| {
-                matches!(key.origin, NominalOrigin::Module { .. }) && key.name.as_ref() == name
+                matches!(key.origin, NominalOrigin::Module { def_idx, .. } if def_idx < 0x8000_0000)
+                    && key.name.as_ref() == name
             })
             .and_then(|(idx, _)| self.nominal_instance_tys[idx])
     }
@@ -106,6 +108,13 @@ impl TypeStore {
         matches!(
             self.nominal_keys[id.0 as usize].origin,
             NominalOrigin::Stdlib
+        )
+    }
+
+    pub fn is_specialized_nominal(&self, id: NominalId) -> bool {
+        matches!(
+            self.nominal_keys[id.0 as usize].origin,
+            NominalOrigin::Module { def_idx, .. } if def_idx >= 0x8000_0000
         )
     }
 

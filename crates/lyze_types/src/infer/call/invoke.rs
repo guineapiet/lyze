@@ -194,12 +194,12 @@ impl<'a> InferCtx<'a> {
         }
         if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize]
             && let Some(ret) =
-                self.apply_method_call_with_typestate(expr_id, recv, sig, &arg_tys, env)
+                self.apply_method_call_with_typestate(expr_id, recv, sig_ref, &arg_tys, env)
         {
             return ret;
         }
         let outcome = if sig.rejects.is_empty() {
-            self.eval_fn_summary_call(expr_id, sig, inst_sig.ret, &arg_ids, &arg_tys, env)
+            self.eval_fn_summary_call(expr_id, sig_ref, inst_sig.ret, &arg_ids, &arg_tys, env)
         } else {
             super::construct_summary::SummaryCallOutcome {
                 ret: None,
@@ -232,6 +232,7 @@ impl<'a> InferCtx<'a> {
             }
         }
         if let Some(ret) = outcome.ret
+            && !self.store.contains_type_param(ret)
             && (!is_generic || !matches!(self.store.get(ret), Ty::Unknown | Ty::Dynamic(_)))
         {
             return ret;

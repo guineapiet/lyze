@@ -440,3 +440,260 @@ export class ValidSub extends Migration {
         "expected property-not-found for `@override nope()` in sub.js, got: {diags:?}"
     );
 }
+
+#[test]
+fn w4_reg_cross_file_generic_schema_assert_and_nested_export() {
+    let diags = check_files(
+        &[
+            (
+                "types.js",
+                r#"
+/**
+ * @typedef {object} UserRecord
+ * @property {string} id
+ * @property {string} email
+ */
+export {};
+"#,
+            ),
+            (
+                "schema.js",
+                r#"
+/**
+ * @template T
+ */
+export class Schema {
+  /** @param {string} name */
+  constructor(name) {
+    this.name = name;
+  }
+  /**
+   * @param {unknown} value
+   * @returns {asserts value is T}
+   */
+  assert(value) {
+    if (!value) throw new Error("invalid");
+  }
+}
+
+/**
+ * @template T
+ * @param {Record<string, Schema<any>>} shape
+ * @returns {Schema<T>}
+ */
+export function object(shape) {
+  void shape;
+  return new Schema("object");
+}
+
+/** @returns {Schema<string>} */
+export function string() {
+  return new Schema("string");
+}
+"#,
+            ),
+            (
+                "service.js",
+                r#"
+import { object, string } from "./schema.js";
+
+/** @type {import("./schema.js").Schema<import("./types.js").UserRecord>} */
+export const userRecordSchema = object({
+  id: string(),
+  email: string(),
+});
+
+export const bundle = { userSchema: userRecordSchema };
+"#,
+            ),
+            (
+                "test.js",
+                r#"
+import { userRecordSchema, bundle } from "./service.js";
+
+/** @param {unknown} raw */
+export function checkDirect(raw) {
+  userRecordSchema.assert(raw);
+  return raw.email;
+}
+
+/** @param {unknown} raw */
+export function checkNested(raw) {
+  bundle.userSchema.assert(raw);
+  return raw.email;
+}
+"#,
+            ),
+        ],
+        "w4_reg_schema_assert",
+    );
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|(_, d)| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected 0 errors for cross-file Schema<UserRecord>.assert, got: {errors:?}"
+    );
+}
+
+#[test]
+fn w4_reg_generic_async_summary_no_t0_leak() {
+    let diags = check_files(
+        &[
+            (
+                "types.js",
+                r#"
+/**
+ * @typedef {object} UserRecord
+ * @property {string} id
+ * @property {string} email
+ */
+export {};
+"#,
+            ),
+            (
+                "rpc.js",
+                r#"
+export class RpcClient {
+  /**
+   * @template R
+   * @param {string} method
+   * @param {unknown} payload
+   * @returns {Promise<R>}
+   * @throws {Error}
+   */
+  async call(method, payload) {
+    void method;
+    void payload;
+    const res = /** @type {unknown} */ ({});
+    return /** @type {R} */ (res);
+  }
+}
+"#,
+            ),
+            (
+                "test.js",
+                r#"
+import { RpcClient } from "./rpc.js";
+
+export async function run() {
+  const client = new RpcClient();
+  /** @type {import("./types.js").UserRecord} */
+  const user = await client.call("users.create", { email: "a@b.com" });
+  const unannotated = await client.call("users.get", { id: "1" });
+  void unannotated;
+  return user.email;
+}
+"#,
+            ),
+        ],
+        "w4_reg_async_summary",
+    );
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|(_, d)| d.severity == Severity::Error)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "expected 0 errors for generic async call, got: {errors:?}"
+    );
+}
+
+#[test]
+fn w4_reg_deep_typedef_ast_preserves_concrete_types() {
+    let diags = check_files(
+        &[
+            (
+                "ast.js",
+                r#"
+/**
+ * @typedef {object} IntValueNode
+ * @property {"IntValue"} kind
+ * @property {string} value
+ */
+/**
+ * @typedef {object} StringValueNode
+ * @property {"StringValue"} kind
+ * @property {string} value
+ */
+/**
+ * @typedef {IntValueNode | StringValueNode} ValueNode
+ */
+/**
+ * @typedef {object} VariableDefinitionNode
+ * @property {"VariableDefinition"} kind
+ * @property {ValueNode | null} defaultValue
+ */
+/**
+ * @typedef {object} OperationDefinitionNode
+ * @property {"OperationDefinition"} kind
+ * @property {ReadonlyArray<VariableDefinitionNode>} variableDefinitions
+ */
+/**
+ * @typedef {object} DocumentNode
+ * @property {"Document"} kind
+ * @property {ReadonlyArray<OperationDefinitionNode>} definitions
+ */
+export {};
+"#,
+            ),
+            (
+                "parser.js",
+                r#"
+/**
+ * @param {string} src
+ * @returns {import("./ast.js").DocumentNode}
+ */
+export function parse(src) {
+  void src;
+  return /** @type {import("./ast.js").DocumentNode} */ ({
+    kind: "Document",
+    definitions: [
+      {
+        kind: "OperationDefinition",
+        variableDefinitions: [
+          {
+            kind: "VariableDefinition",
+            defaultValue: { kind: "IntValue", value: "5" },
+          },
+        ],
+      },
+    ],
+  });
+}
+
+/**
+ * @param {import("./ast.js").ValueNode} node
+ * @returns {string}
+ */
+export function printValueNode(node) {
+  return node.value;
+}
+"#,
+            ),
+            (
+                "test.js",
+                r#"
+import { parse, printValueNode } from "./parser.js";
+
+const doc = parse("query {}");
+const op = doc.definitions[0];
+printValueNode(op.variableDefinitions[0].defaultValue);
+"#,
+            ),
+        ],
+        "w4_reg_deep_ast",
+    );
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|(f, d)| {
+            f == "test.js" && d.severity == Severity::Error && d.code == "type-mismatch"
+        })
+        .collect();
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected type-mismatch passing ValueNode | null to ValueNode, got: {diags:?}"
+    );
+}

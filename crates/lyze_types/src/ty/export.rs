@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
-
 use crate::domain::{BigIntDomain, NumDomain, StrDomain, SymbolDomain};
 use crate::summary::ExportedFnSummary;
 
 pub type ExportedNamespace = Arc<[(Box<str>, Arc<ExportedTy>)]>;
 
+use super::export_arena::{
+    ExportArena, export_nominal_into_arena, export_specialized_nominal_into_arena,
+};
 use super::{
     ArityMode, DynamicReason, FnCallKind, FnSig, NominalId, NominalKey, NominalOrigin, PropTy,
     PropVisibility, Ty, TypeId, TypeStore,
@@ -118,13 +119,7 @@ pub enum ExportedTy {
     Namespace(ExportedNamespace),
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ExportArena {
-    pub nominals: Vec<std::sync::Arc<ExportedNominalDef>>,
-    seen: FxHashMap<NominalKey, usize>,
-}
-
-const EXPORT_MAX_DEPTH: usize = 6;
+const EXPORT_MAX_DEPTH: usize = 10;
 
 pub fn export_ty(store: &TypeStore, id: TypeId) -> ExportedTy {
     let mut seen_nominals = Vec::new();
@@ -206,124 +201,7 @@ fn export_ty_shallow(store: &TypeStore, id: TypeId, depth: usize) -> ExportedTy 
     }
 }
 
-fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut ExportArena) {
-    let key = store.nominal_key(nom).clone();
-    if matches!(key.origin, NominalOrigin::Stdlib) || arena.seen.contains_key(&key) {
-        return;
-    }
-    if let Some(pending) = store.take_pending_nominal(nom) {
-        let slot = arena.nominals.len();
-        arena.seen.insert(key, slot);
-        arena.nominals.push(std::sync::Arc::clone(pending));
-        return;
-    }
-    let slot = arena.nominals.len();
-    arena.seen.insert(key.clone(), slot);
-    arena.nominals.push(std::sync::Arc::new(ExportedNominalDef {
-        key: key.clone(),
-        parent: None,
-        properties: Vec::new(),
-        string_index: None,
-        number_index: None,
-        open: false,
-        strict_closed: false,
-        init_fields: Vec::new(),
-        param_truthy_non_null_fields: Vec::new(),
-        super_type_args: Vec::new(),
-        alias_ty: None,
-        abstract_methods: Vec::new(),
-        explicit_void_methods: Vec::new(),
-    }));
-    let parent_nom = store.nominal_parent(nom);
-    let parent_key = parent_nom.map(|p| {
-        export_nominal_into_arena(store, p, arena);
-        store.nominal_key(p).clone()
-    });
-    let mut properties = Vec::new();
-    let mut string_index = None;
-    let mut number_index = None;
-    let mut open = false;
-    let mut init_fields = Vec::new();
-    let mut alias_ty = None;
-    if let Some(inst) = store.nominal_instance_ty(nom) {
-        let mut seen = vec![nom];
-        if let Ty::Object(obj) = store.get(inst) {
-            properties = obj
-                .properties
-                .iter()
-                .map(|p| ExportedPropTy {
-                    name: p.name.clone(),
-                    ty: export_ty_inline(store, p.ty, 1, &mut seen, Some(arena)),
-                    optional: p.optional,
-                    readonly: p.readonly,
-                    visibility: p.visibility,
-                })
-                .collect();
-            string_index = obj
-                .string_index
-                .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
-            number_index = obj
-                .number_index
-                .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
-            open = obj.open;
-            init_fields = obj
-                .init_fields
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.clone(),
-                        export_ty_inline(store, *v, 1, &mut seen, Some(arena)),
-                    )
-                })
-                .collect();
-        } else {
-            alias_ty = Some(Box::new(export_ty_inline(
-                store,
-                inst,
-                1,
-                &mut seen,
-                Some(arena),
-            )));
-        }
-    }
-    arena.nominals[slot] = std::sync::Arc::new(ExportedNominalDef {
-        key,
-        parent: parent_key,
-        properties,
-        string_index,
-        number_index,
-        open,
-        strict_closed: store.is_nominal_strict_closed(nom),
-        init_fields,
-        param_truthy_non_null_fields: store
-            .nominal_param_truthy_non_null_fields(nom)
-            .map(|s| s.to_vec())
-            .unwrap_or_default(),
-        super_type_args: store
-            .nominal_super_type_args(nom)
-            .map(|args| {
-                let mut seen = Vec::new();
-                args.iter()
-                    .map(|opt| match opt {
-                        Some(ty) => export_ty_inline(store, *ty, 1, &mut seen, Some(arena)),
-                        None => ExportedTy::Unknown,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        alias_ty,
-        abstract_methods: store
-            .nominal_contracts(nom)
-            .map(|c| c.abstract_methods.clone())
-            .unwrap_or_default(),
-        explicit_void_methods: store
-            .nominal_contracts(nom)
-            .map(|c| c.explicit_void_methods.clone())
-            .unwrap_or_default(),
-    });
-}
-
-fn export_ty_inline(
+pub(super) fn export_ty_inline(
     store: &TypeStore,
     id: TypeId,
     depth: usize,
@@ -369,6 +247,42 @@ fn export_ty_inline(
                 }
                 let key = store.nominal_key(nom).clone();
                 if matches!(key.origin, NominalOrigin::Stdlib) {
+                    if obj.number_index.is_some() && key.name.as_ref() == "ReadonlyArray" {
+                        return ExportedTy::Object(ExportedObjectTy {
+                            properties: obj
+                                .properties
+                                .iter()
+                                .map(|p| ExportedPropTy {
+                                    name: p.name.clone(),
+                                    ty: export_ty_inline(
+                                        store,
+                                        p.ty,
+                                        depth + 1,
+                                        seen_nominals,
+                                        arena.as_deref_mut(),
+                                    ),
+                                    optional: p.optional,
+                                    readonly: p.readonly,
+                                    visibility: p.visibility,
+                                })
+                                .collect(),
+                            string_index: None,
+                            number_index: obj.number_index.map(|idx| {
+                                Box::new(export_ty_inline(
+                                    store,
+                                    idx,
+                                    depth + 1,
+                                    seen_nominals,
+                                    arena.as_deref_mut(),
+                                ))
+                            }),
+                            nominal: Some(key),
+                            init_fields: Vec::new(),
+                            open: obj.open,
+                            frozen: obj.frozen,
+                            null_proto: obj.null_proto,
+                        });
+                    }
                     if !obj.properties.is_empty()
                         && let Some(canon_ty) = store.nominal_instance_ty(nom)
                         && let Ty::Object(canon_obj) = store.get(canon_ty)
@@ -419,9 +333,7 @@ fn export_ty_inline(
                                     && co.number_index == obj.number_index
                         )
                 });
-                if (is_canon_inst || depth >= 2)
-                    && let Some(a) = arena.as_deref_mut()
-                {
+                if is_canon_inst && let Some(a) = arena.as_deref_mut() {
                     export_nominal_into_arena(store, nom, a);
                     if !canon_has_tparams
                         && let Some(canon_ty) = canon_ty_opt
@@ -465,6 +377,31 @@ fn export_ty_inline(
                             }
                         }
                     }
+                    return ExportedTy::Nominal(key);
+                }
+                if !is_canon_inst
+                    && depth >= 2
+                    && let Some(a) = arena.as_deref_mut()
+                {
+                    if matches!(key.origin, NominalOrigin::Module { .. })
+                        && !store.contains_type_param(id)
+                    {
+                        let spec_key = match key.origin {
+                            NominalOrigin::Module { file_hash, .. } => NominalKey {
+                                origin: NominalOrigin::Module {
+                                    file_hash,
+                                    def_idx: 0x8000_0000 | id.0,
+                                },
+                                name: key.name.clone(),
+                            },
+                            _ => key.clone(),
+                        };
+                        export_specialized_nominal_into_arena(
+                            store, nom, id, &key, &spec_key, depth, a,
+                        );
+                        return ExportedTy::Nominal(spec_key);
+                    }
+                    export_nominal_into_arena(store, nom, a);
                     return ExportedTy::Nominal(key);
                 }
                 if seen_nominals.contains(&nom) {

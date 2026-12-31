@@ -1,6 +1,7 @@
 mod assign;
 mod assign_obj;
 mod export;
+mod export_arena;
 mod format;
 mod import;
 mod iter;
@@ -14,9 +15,10 @@ pub(crate) use iter::{is_numeric_typed_array_name, typed_array_elem_ty_for_name}
 
 pub(crate) use export::export_ty_nominal_ref;
 pub use export::{
-    ExportArena, ExportedCallableTy, ExportedFnSig, ExportedNamespace, ExportedNominalDef,
-    ExportedObjectTy, ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
+    ExportedCallableTy, ExportedFnSig, ExportedNamespace, ExportedNominalDef, ExportedObjectTy,
+    ExportedParamTy, ExportedPropTy, ExportedTy, export_ty, export_ty_with_arena,
 };
+pub use export_arena::ExportArena;
 pub use import::{import_nominal_arena, import_ty};
 pub use member::MemberResolution;
 pub(crate) use nominal::NominalContractMeta;

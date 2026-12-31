@@ -478,7 +478,18 @@ impl<'a> InferCtx<'a> {
                 }
             }
             &Expr::Await(inner) => {
-                let t = self.infer_expr(inner, env, None);
+                let inner_ctx = contextual.and_then(|c| {
+                    if matches!(self.hir.exprs[inner.0 as usize], Expr::Call { .. }) {
+                        Some(if matches!(self.store.get(c), Ty::Promise(_)) {
+                            c
+                        } else {
+                            self.store.promise(c)
+                        })
+                    } else {
+                        None
+                    }
+                });
+                let t = self.infer_expr(inner, env, inner_ctx);
                 let rejects = self.lookup_expr_rejects(inner);
                 if !rejects.is_empty() {
                     if let Some((frame, _)) = self.throws_stack.last_mut() {

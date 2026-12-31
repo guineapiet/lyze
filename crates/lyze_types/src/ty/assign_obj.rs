@@ -129,14 +129,21 @@ impl TypeStore {
         if let Some(dn) = do_.nominal
             && !so.nominal.is_some_and(|sn| self.is_nominal_subtype(sn, dn))
         {
-            if self.is_stdlib_nominal(dn)
+            if so.nominal.is_some_and(|sn| {
+                self.is_specialized_nominal(dn)
+                    && self.nominal_parent(dn).is_some_and(|dp| {
+                        dp == sn
+                            || (self.is_specialized_nominal(sn)
+                                && self.nominal_parent(sn) == Some(dp))
+                    })
+            }) {
+            } else if self.is_stdlib_nominal(dn)
                 && do_.properties.is_empty()
                 && do_.string_index.is_none()
                 && self.is_object_assignable_to_stdlib_dict(so, self.nominal_name(dn))
             {
                 return true;
-            }
-            if so.nominal.is_none()
+            } else if so.nominal.is_none()
                 && !self.is_stdlib_nominal(dn)
                 && !self.is_nominal_strict_closed(dn)
                 && !do_.properties.is_empty()

@@ -518,12 +518,25 @@ pub(crate) fn eval_type_expr_cached(
                     .find(|(s, q, _)| s == specifier && q == qualifier)
             {
                 let base = import_ty(store, exp);
-                if !args.is_empty() && store.contains_type_param(base) {
-                    let subst: Vec<Option<TypeId>> = args
-                        .iter()
-                        .map(|a| Some(rec(store, a, unsupported_count, cache)))
-                        .collect();
-                    return store.substitute_type_params(base, &subst);
+                if !args.is_empty() {
+                    let hydrated = match store.get(base) {
+                        Ty::Object(o) => o
+                            .nominal
+                            .and_then(|n| {
+                                store
+                                    .hydrate_nominal(n)
+                                    .or_else(|| store.nominal_instance_ty(n))
+                            })
+                            .unwrap_or(base),
+                        _ => base,
+                    };
+                    if store.contains_type_param(hydrated) {
+                        let subst: Vec<Option<TypeId>> = args
+                            .iter()
+                            .map(|a| Some(rec(store, a, unsupported_count, cache)))
+                            .collect();
+                        return store.substitute_type_params(hydrated, &subst);
+                    }
                 }
                 return base;
             }
