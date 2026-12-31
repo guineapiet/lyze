@@ -1,5 +1,5 @@
 use crate::stdlib_bridge::ensure_stdlib_nominal;
-use crate::ty::{FnSig, TypeId, TypeStore};
+use crate::ty::{FnSig, PropTy, PropVisibility, TypeId, TypeStore};
 
 use super::super::{fn_ty, opt_param, param, prop};
 use super::{build_buffer_instance_ty, export_entries};
@@ -38,8 +38,39 @@ pub(super) fn build_fs_promises_entries(store: &mut TypeStore) -> Vec<(Box<str>,
         None,
         p_str,
     );
+    let enc_opt_ty = store.union([str_, TypeStore::NULL, TypeStore::UNDEFINED]);
+    let flag_opt_ty = store.union([str_, TypeStore::UNDEFINED]);
+    let abort_signal = ensure_stdlib_nominal(store, "AbortSignal");
+    let signal_opt_ty = store.union([abort_signal, TypeStore::UNDEFINED]);
+    let read_opts_obj = store.object(vec![
+        PropTy {
+            name: "encoding".into(),
+            ty: enc_opt_ty,
+            optional: true,
+            readonly: false,
+            visibility: PropVisibility::Public,
+        },
+        PropTy {
+            name: "flag".into(),
+            ty: flag_opt_ty,
+            optional: true,
+            readonly: false,
+            visibility: PropVisibility::Public,
+        },
+        PropTy {
+            name: "signal".into(),
+            ty: signal_opt_ty,
+            optional: true,
+            readonly: false,
+            visibility: PropVisibility::Public,
+        },
+    ]);
+    let read_opts_any = store.union([str_, read_opts_obj, TypeStore::NULL, TypeStore::UNDEFINED]);
     let read_file_buf = FnSig::simple(
-        vec![param("path", path_like), opt_param("options", unknown)],
+        vec![
+            param("path", path_like),
+            opt_param("options", read_opts_any),
+        ],
         None,
         p_buf,
     );
@@ -157,6 +188,30 @@ pub(super) fn build_fs_entries(store: &mut TypeStore) -> Vec<(Box<str>, TypeId)>
     let buf_ty = build_buffer_instance_ty(store, uint8_ty, num, str_, bool_);
     let enc_opts = store.object(vec![prop("encoding", str_)]);
     let enc_or_opts = store.union([str_, enc_opts]);
+    let sync_enc_opt_ty = store.union([str_, TypeStore::NULL, TypeStore::UNDEFINED]);
+    let sync_flag_opt_ty = store.union([str_, TypeStore::UNDEFINED]);
+    let read_sync_opts_obj = store.object(vec![
+        PropTy {
+            name: "encoding".into(),
+            ty: sync_enc_opt_ty,
+            optional: true,
+            readonly: false,
+            visibility: PropVisibility::Public,
+        },
+        PropTy {
+            name: "flag".into(),
+            ty: sync_flag_opt_ty,
+            optional: true,
+            readonly: false,
+            visibility: PropVisibility::Public,
+        },
+    ]);
+    let read_sync_opts_any = store.union([
+        str_,
+        read_sync_opts_obj,
+        TypeStore::NULL,
+        TypeStore::UNDEFINED,
+    ]);
     let read_sync = store.overloaded(vec![
         FnSig::simple(
             vec![param("path", path_like), param("encoding", enc_or_opts)],
@@ -164,7 +219,10 @@ pub(super) fn build_fs_entries(store: &mut TypeStore) -> Vec<(Box<str>, TypeId)>
             str_,
         ),
         FnSig::simple(
-            vec![param("path", path_like), opt_param("options", unknown)],
+            vec![
+                param("path", path_like),
+                opt_param("options", read_sync_opts_any),
+            ],
             None,
             buf_ty,
         ),

@@ -509,11 +509,15 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         let process_ty = store.object(vec![
             prop("env", env_obj),
             prop("argv", str_arr),
+            prop("execArgv", str_arr),
+            prop("execPath", str_),
             prop("platform", str_),
             prop("arch", str_),
             prop("version", str_),
             prop("versions", versions_obj),
             prop("pid", num),
+            prop("ppid", num),
+            prop("title", str_),
             prop("cwd", str_fn_0),
             prop("exit", proc_exit),
             prop("stdin", any),
@@ -524,6 +528,8 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("on", ev_on),
             prop("once", ev_on),
             prop("off", ev_on),
+            prop("addListener", ev_on),
+            prop("removeListener", ev_on),
             prop("emit", ev_emit),
         ]);
         let uint8_ty = ensure_stdlib_nominal(store, "Uint8Array");

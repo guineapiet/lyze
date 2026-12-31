@@ -1,0 +1,104 @@
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use lyze_hir::HirUnit;
+
+use crate::builtins::{EnvKind, populate_builtins};
+use crate::ty::{
+    ExportArena, ExportedNominalDef, ExportedTy, NominalId, TypeId, TypeStore,
+    export_ty_with_arena, import_nominal_arena, import_ty,
+};
+
+use super::{TypeDefEntry, TypeDefMap, eval_type_expr_cached};
+
+#[derive(Default)]
+pub(crate) struct TypeEvalCache {
+    pub(crate) memo: FxHashMap<Box<str>, TypeId>,
+    pub(crate) in_progress: FxHashMap<Box<str>, NominalId>,
+    pub(crate) referenced_cycles: FxHashSet<NominalId>,
+    pub(crate) file_hash: u64,
+    pub(crate) is_dts: bool,
+}
+
+impl TypeEvalCache {
+    pub(crate) fn new_dts(file_hash: u64) -> Self {
+        Self {
+            file_hash,
+            is_dts: true,
+            ..Self::default()
+        }
+    }
+}
+
+pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
+    infer_dts_exports_with_imports(hir, &[])
+}
+
+pub fn infer_dts_exports_with_imports(
+    hir: &HirUnit,
+    imports: &[(Box<str>, ExportedTy)],
+) -> Vec<(Box<str>, ExportedTy)> {
+    infer_dts_exports_with_imports_and_nominals(hir, imports, &[], 0).0
+}
+
+pub type DtsExportsOutput = (Vec<(Box<str>, ExportedTy)>, Vec<Arc<ExportedNominalDef>>);
+
+pub fn infer_dts_exports_with_imports_and_nominals(
+    hir: &HirUnit,
+    imports: &[(Box<str>, ExportedTy)],
+    imported_nominals: &[Arc<ExportedNominalDef>],
+    file_hash: u64,
+) -> DtsExportsOutput {
+    let mut store = TypeStore::new();
+    let builtins = populate_builtins(&mut store, EnvKind::Universal);
+    if !imported_nominals.is_empty() {
+        import_nominal_arena(&mut store, imported_nominals);
+    }
+    let typedefs: TypeDefMap = hir
+        .typedefs
+        .iter()
+        .map(|td| {
+            (
+                td.name.clone(),
+                TypeDefEntry {
+                    ty: td.ty.clone(),
+                    templates: td.templates.clone(),
+                },
+            )
+        })
+        .collect();
+    let local_types: FxHashMap<Box<str>, TypeId> = imports
+        .iter()
+        .map(|(name, exp)| (name.clone(), import_ty(&mut store, exp)))
+        .collect();
+    let local_ref = (!local_types.is_empty()).then_some(&local_types);
+    let mut unsupported_count = 0u32;
+    let mut cache = TypeEvalCache::new_dts(file_hash);
+    let mut arena = ExportArena::default();
+
+    let exports = hir
+        .dts_exports
+        .iter()
+        .map(|exp| {
+            let id = eval_type_expr_cached(
+                &mut store,
+                &exp.ty,
+                &typedefs,
+                &builtins,
+                local_ref,
+                None,
+                false,
+                0,
+                &mut unsupported_count,
+                &mut cache,
+            );
+            (
+                exp.name.clone(),
+                export_ty_with_arena(&store, id, &mut arena),
+            )
+        })
+        .collect();
+
+    (exports, arena.nominals)
+}

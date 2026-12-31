@@ -6,7 +6,7 @@ use lyze_hir::{BindingKind, HirSourceMap, Stmt, TextSpan, unit_hir};
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{
     DynamicReason, EnvKind, ExportedNamespace, ExportedNominalDef, ExportedTy, InferOptions,
-    infer_dts_exports_with_imports, infer_unit,
+    infer_dts_exports_with_imports_and_nominals, infer_unit,
 };
 
 use crate::{path_file_hash, standalone_env_kind};
@@ -217,6 +217,7 @@ pub fn module_summary<'db>(
     if file.kind(db) == FileKind::Dts {
         let html_host = html_host_of(db, host_ctx);
         let mut dts_imports: Vec<(Box<str>, ExportedTy)> = Vec::new();
+        let mut imported_nominals: Vec<Arc<ExportedNominalDef>> = Vec::new();
         for &stmt_id in &hir.root_stmts {
             if let Stmt::ImportDecl {
                 source, specifiers, ..
@@ -227,13 +228,22 @@ pub fn module_summary<'db>(
                 && target != file
             {
                 let target_summary = module_summary(db, target, host_ctx);
+                merge_nominals(&mut imported_nominals, &target_summary.nominals);
                 for spec in specifiers {
                     let local_name = hir.bindings[spec.local.0 as usize].name.clone();
                     let ty = if spec.imported.as_ref() == "*" {
                         Some(build_namespace_export(&target_summary.exports))
-                    } else {
+                    } else if let Some(found) =
                         lookup_export(&target_summary.exports, &spec.imported)
-                            .map(|ty| (**ty).clone())
+                    {
+                        Some((**found).clone())
+                    } else if spec.imported.as_ref() == "default"
+                        && target.kind(db) == FileKind::Dts
+                        && !target_summary.exports.is_empty()
+                    {
+                        Some(build_namespace_export(&target_summary.exports))
+                    } else {
+                        None
                     };
                     if let Some(ty) = ty {
                         dts_imports.push((local_name, ty));
@@ -241,10 +251,15 @@ pub fn module_summary<'db>(
                 }
             }
         }
-        let mut export_map: BTreeMap<Box<str>, ExportedTy> =
-            infer_dts_exports_with_imports(&hir, &dts_imports)
-                .into_iter()
-                .collect();
+        let (dts_exports, exported_nominals) = infer_dts_exports_with_imports_and_nominals(
+            &hir,
+            &dts_imports,
+            &imported_nominals,
+            path_file_hash(db, file),
+        );
+        let mut nominals = imported_nominals;
+        merge_nominals(&mut nominals, &exported_nominals);
+        let mut export_map: BTreeMap<Box<str>, ExportedTy> = dts_exports.into_iter().collect();
         for &stmt_id in &hir.root_stmts {
             match &hir.stmts[stmt_id.0 as usize] {
                 Stmt::ExportNamed {
@@ -258,6 +273,7 @@ pub fn module_summary<'db>(
                         && target != file
                     {
                         let target_summary = module_summary(db, target, host_ctx);
+                        merge_nominals(&mut nominals, &target_summary.nominals);
                         for (local, exported, _) in specifiers {
                             if let Some(ty) = lookup_export(&target_summary.exports, local) {
                                 export_map
@@ -274,6 +290,7 @@ pub fn module_summary<'db>(
                         && target != file
                     {
                         let target_summary = module_summary(db, target, host_ctx);
+                        merge_nominals(&mut nominals, &target_summary.nominals);
                         if let Some(alias) = exported {
                             export_map
                                 .entry(alias.clone())
@@ -299,7 +316,7 @@ pub fn module_summary<'db>(
             .into();
         return Arc::new(ModuleSummary {
             exports,
-            nominals: Vec::new(),
+            nominals,
             regex_exports: Vec::new(),
         });
     }

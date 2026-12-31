@@ -309,6 +309,26 @@ impl<'src> Lowerer<'src> {
                 }
                 Stmt::ImportDecl { source, specifiers }
             }
+            Statement::TSImportEqualsDeclaration(import_eq) => {
+                if let oxc_ast::ast::TSModuleReference::ExternalModuleReference(ext) =
+                    &import_eq.module_reference
+                {
+                    let source = string_literal_value(&ext.expression);
+                    let mut specifiers = Vec::new();
+                    if let Some(&local) = self
+                        .predeclared
+                        .get(&(import_eq.id.span.start, import_eq.id.span.end))
+                    {
+                        specifiers.push(ImportSpec {
+                            imported: "default".into(),
+                            local,
+                        });
+                    }
+                    Stmt::ImportDecl { source, specifiers }
+                } else {
+                    Stmt::Empty
+                }
+            }
             Statement::ExportDeclaration(export) => {
                 let decl = self.visit_export_declaration(&export.declaration, export.span.start);
                 Stmt::ExportNamed {

@@ -317,7 +317,7 @@ impl<'a> InferCtx<'a> {
                     expr_id,
                     format!(
                         "Property `{prop}` does not exist on type `{}`",
-                        self.store.display(ty)
+                        self.store.display_concise(ty)
                     ),
                     help,
                 );

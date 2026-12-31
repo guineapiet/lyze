@@ -39,7 +39,10 @@ pub use crate::ty::{
     PropVisibility, Ty, TypeId, TypeStore, export_ty, export_ty_with_arena, import_nominal_arena,
     import_ty,
 };
-pub use crate::type_expr::{infer_dts_exports, infer_dts_exports_with_imports};
+pub use crate::type_expr::{
+    DtsExportsOutput, infer_dts_exports, infer_dts_exports_with_imports,
+    infer_dts_exports_with_imports_and_nominals,
+};
 
 #[cfg(test)]
 mod tests;

@@ -552,6 +552,19 @@ impl<'a> InferCtx<'a> {
         if is_expected_throw {
             self.in_expected_throw = true;
         }
+        let hydrated_params = sig
+            .params
+            .iter()
+            .map(|p| crate::ty::ParamTy {
+                name: p.name.clone(),
+                ty: self.store.hydrate_nominal_object(p.ty),
+                optional: p.optional,
+            })
+            .collect();
+        let sig = &FnSig {
+            params: hydrated_params,
+            ..sig.clone()
+        };
         let is_generic = self.store.sig_has_type_param(sig);
         let mut subst: Vec<Option<TypeId>> = Vec::new();
         let arg_tys: Vec<TypeId> = if is_generic {

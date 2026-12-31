@@ -6,6 +6,29 @@ impl TypeStore {
         self.display_inner(id, 0, &mut active)
     }
 
+    pub fn display_concise(&self, id: TypeId) -> String {
+        if let Ty::Object(obj) = self.get(id)
+            && obj.nominal.is_none()
+            && self.type_alias(id).is_none()
+            && obj.properties.len() > 8
+        {
+            let mut active = vec![id];
+            let mut fields = Vec::with_capacity(9);
+            for p in &obj.properties[..6] {
+                let opt = if p.optional { "?" } else { "" };
+                let ro = if p.readonly { "readonly " } else { "" };
+                fields.push(format!(
+                    "{ro}{}{opt}: {}",
+                    p.name,
+                    self.display_inner(p.ty, 1, &mut active)
+                ));
+            }
+            fields.push(format!("... +{} more", obj.properties.len() - 6));
+            return format!("{{ {} }}", fields.join("; "));
+        }
+        self.display(id)
+    }
+
     fn has_nested_structure(&self, id: TypeId) -> bool {
         match self.get(id) {
             Ty::Union(members) => members

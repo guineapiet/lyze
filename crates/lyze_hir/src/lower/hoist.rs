@@ -96,6 +96,17 @@ impl<'src> Lowerer<'src> {
                         }
                     }
                 }
+                Statement::TSImportEqualsDeclaration(import_eq) => {
+                    if matches!(
+                        import_eq.module_reference,
+                        oxc_ast::ast::TSModuleReference::ExternalModuleReference(_)
+                    ) {
+                        let local = &import_eq.id;
+                        let id = self.declare_binding(scope, local, BindingKind::Import, 0);
+                        self.predeclared
+                            .insert((local.span.start, local.span.end), id);
+                    }
+                }
                 Statement::ExportDeclaration(export) => {
                     self.hoist_declaration(
                         &export.declaration,

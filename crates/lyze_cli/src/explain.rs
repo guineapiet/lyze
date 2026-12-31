@@ -108,6 +108,9 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
         render_explain_human(&report)
     };
     if let Err(err) = res {
+        if err.kind() == std::io::ErrorKind::BrokenPipe {
+            return EXIT_CLEAN;
+        }
         eprintln!("error: failed to write output: {err}");
         return EXIT_FATAL;
     }

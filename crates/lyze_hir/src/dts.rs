@@ -1,15 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lyze_syntax::{DtsExport, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp};
 use oxc_ast::ast::{
     BindingPattern, Class, ClassElement, Declaration, FormalParameters, Function,
-    MethodDefinitionKind, Program, PropertyKey, Statement, TSInterfaceDeclaration, TSLiteral,
-    TSSignature, TSType, TSTypeName, TSTypeOperatorOperator, UnaryOperator, VariableDeclaration,
+    ImportDeclarationSpecifier, MethodDefinitionKind, Program, PropertyKey, Statement,
+    TSInterfaceDeclaration, TSLiteral, TSModuleReference, TSSignature, TSType, TSTypeName,
+    TSTypeOperatorOperator, UnaryOperator, VariableDeclaration,
 };
 
 pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec<DtsExport>) {
     let mut typedefs: BTreeMap<Box<str>, TypeExpr> = BTreeMap::new();
     let mut local_values: BTreeMap<Box<str>, TypeExpr> = BTreeMap::new();
+    let mut imported_bindings: BTreeSet<Box<str>> = BTreeSet::new();
     let mut exports: BTreeMap<Box<str>, (TypeExpr, bool)> = BTreeMap::new();
     let mut export_assignment_name: Option<Box<str>> = None;
     let mut export_named_specs: Vec<(Box<str>, Box<str>)> = Vec::new();
@@ -17,6 +19,34 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
 
     for stmt in &program.body {
         match stmt {
+            Statement::ImportDeclaration(import) => {
+                if let Some(specs) = &import.specifiers {
+                    for spec in specs {
+                        let local = match spec {
+                            ImportDeclarationSpecifier::ImportSpecifier(s) => &s.local,
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => &s.local,
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => &s.local,
+                        };
+                        imported_bindings.insert(local.name.as_str().into());
+                    }
+                }
+            }
+            Statement::TSImportEqualsDeclaration(import_eq) => {
+                let name: Box<str> = import_eq.id.name.as_str().into();
+                match &import_eq.module_reference {
+                    TSModuleReference::ExternalModuleReference(_) => {
+                        imported_bindings.insert(name);
+                    }
+                    TSModuleReference::QualifiedName(q) => {
+                        let ty = TypeExpr::IndexedAccess(
+                            Box::new(lower_qualified_value_ref(&q.left)),
+                            Box::new(TypeExpr::StringLit(q.right.name.as_str().into())),
+                        );
+                        local_values.insert(name, ty);
+                    }
+                    _ => {}
+                }
+            }
             Statement::TSInterfaceDeclaration(iface) => {
                 let ty = lower_interface(iface);
                 merge_typedef(&mut typedefs, iface.id.name.as_str().into(), ty);
@@ -36,6 +66,33 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
                 }
             }
             Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::TSImportEqualsDeclaration(import_eq) => {
+                    let name: Box<str> = import_eq.id.name.as_str().into();
+                    match &import_eq.module_reference {
+                        TSModuleReference::ExternalModuleReference(_) => {
+                            imported_bindings.insert(name.clone());
+                            exports.insert(
+                                name.clone(),
+                                (
+                                    TypeExpr::Named {
+                                        name,
+                                        args: Vec::new(),
+                                    },
+                                    false,
+                                ),
+                            );
+                        }
+                        TSModuleReference::QualifiedName(q) => {
+                            let ty = TypeExpr::IndexedAccess(
+                                Box::new(lower_qualified_value_ref(&q.left)),
+                                Box::new(TypeExpr::StringLit(q.right.name.as_str().into())),
+                            );
+                            local_values.insert(name.clone(), ty.clone());
+                            exports.insert(name, (ty, false));
+                        }
+                        _ => {}
+                    }
+                }
                 Declaration::TSInterfaceDeclaration(iface) => {
                     let name: Box<str> = iface.id.name.as_str().into();
                     let ty = lower_interface(iface);
@@ -126,6 +183,16 @@ pub(crate) fn lower_dts_program(program: &Program<'_>) -> (Vec<TypeDefDecl>, Vec
             exports
                 .entry(exported)
                 .or_insert_with(|| (ty.clone(), true));
+        } else if imported_bindings.contains(&local) {
+            exports.entry(exported).or_insert_with(|| {
+                (
+                    TypeExpr::Named {
+                        name: local,
+                        args: Vec::new(),
+                    },
+                    false,
+                )
+            });
         }
     }
     if let Some(name) = export_default_ident
@@ -420,9 +487,16 @@ fn lower_class_types(class: &Class<'_>) -> (TypeExpr, TypeExpr) {
         index_sig: None,
         ctor_sig: None,
     };
+    let ret = match &class.id {
+        Some(ident) => TypeExpr::Named {
+            name: ident.name.as_str().into(),
+            args: Vec::new(),
+        },
+        None => inst.clone(),
+    };
     let ctor_sig = TypeExprFnSig {
         params: ctor_params,
-        ret: Box::new(inst.clone()),
+        ret: Box::new(ret),
         this_ty: None,
     };
     if static_props.is_empty() {
@@ -517,6 +591,23 @@ fn property_key_name(key: &PropertyKey<'_>) -> Option<Box<str>> {
                 .unwrap_or_else(|| n.value.to_string().into()),
         ),
         _ => None,
+    }
+}
+
+fn lower_qualified_value_ref(name: &TSTypeName<'_>) -> TypeExpr {
+    match name {
+        TSTypeName::IdentifierReference(id) => TypeExpr::Named {
+            name: id.name.as_str().into(),
+            args: Vec::new(),
+        },
+        TSTypeName::QualifiedName(q) => TypeExpr::IndexedAccess(
+            Box::new(lower_qualified_value_ref(&q.left)),
+            Box::new(TypeExpr::StringLit(q.right.name.as_str().into())),
+        ),
+        TSTypeName::ThisExpression(_) => TypeExpr::Named {
+            name: "this".into(),
+            args: Vec::new(),
+        },
     }
 }
 

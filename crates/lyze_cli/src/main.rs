@@ -102,6 +102,7 @@ fn run_check(args: &CheckArgs) -> u8 {
 
     let (error_count, warning_count) = match check_and_render(&db, &loaded, args) {
         Ok(counts) => counts,
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => return EXIT_CLEAN,
         Err(err) => {
             eprintln!("error: failed to write output: {err}");
             return EXIT_FATAL;

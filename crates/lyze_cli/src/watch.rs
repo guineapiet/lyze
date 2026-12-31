@@ -134,6 +134,9 @@ pub(crate) fn run_watch(
         }
         sync_loaded_from_paths(db, loaded, &changed_paths);
         if let Err(err) = check_and_render(db, loaded, args) {
+            if err.kind() == std::io::ErrorKind::BrokenPipe {
+                return EXIT_CLEAN;
+            }
             eprintln!("error: failed to write output: {err}");
             return EXIT_FATAL;
         }

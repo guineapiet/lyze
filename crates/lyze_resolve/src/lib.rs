@@ -306,6 +306,51 @@ fn try_self_package_fallback(
     None
 }
 
+fn is_dts_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.ends_with(".d.ts") || s.ends_with(".d.mts") || s.ends_with(".d.cts")
+}
+
+fn has_sibling_dts(db: &dyn Db, path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let dts_ext = match ext.to_ascii_lowercase().as_str() {
+        "js" | "jsx" => "d.ts",
+        "mjs" => "d.mts",
+        "cjs" => "d.cts",
+        _ => return false,
+    };
+    let candidate = path.with_extension(dts_ext);
+    db.file_for_path(&candidate).is_some() || candidate.is_file()
+}
+
+fn to_definitely_typed_specifier(specifier: &str) -> Option<String> {
+    if specifier.is_empty()
+        || specifier.starts_with('.')
+        || specifier.starts_with('/')
+        || specifier.starts_with('#')
+        || specifier.starts_with("node:")
+        || specifier.starts_with("@types/")
+        || is_url_like(specifier)
+    {
+        return None;
+    }
+    if let Some(rest) = specifier.strip_prefix('@') {
+        let mut parts = rest.splitn(3, '/');
+        let scope = parts.next()?;
+        let pkg = parts.next()?;
+        if scope.is_empty() || pkg.is_empty() {
+            return None;
+        }
+        return match parts.next() {
+            Some(sub) => Some(format!("@types/{scope}__{pkg}/{sub}")),
+            None => Some(format!("@types/{scope}__{pkg}")),
+        };
+    }
+    Some(format!("@types/{specifier}"))
+}
+
 fn is_node_builtin(specifier: &str) -> bool {
     matches!(
         specifier,
@@ -328,6 +373,7 @@ fn is_node_builtin(specifier: &str) -> bool {
             | "worker_threads"
             | "assert"
             | "process"
+            | "vm"
             | "fs/promises"
             | "timers/promises"
             | "stream/promises"
@@ -402,22 +448,43 @@ pub fn resolve_specifier(
         }
     }
 
-    let resolved = if let Some(version) = db.file_set_version() {
-        let bundle = db
-            .cached_resolver()
-            .filter(|(v, _)| *v == version)
-            .and_then(|(_, any)| any.downcast::<ResolverBundle>().ok())
-            .unwrap_or_else(|| {
-                let built = Arc::new(ResolverBundle::build(OverlayFs::from_db(db)));
-                db.store_cached_resolver(version, Arc::clone(&built) as Arc<dyn Any + Send + Sync>);
-                built
-            });
-        bundle.get(mode).resolve_file(from_file.path(db), cleaned)
-    } else {
-        let resolver =
-            ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), resolve_options(mode));
-        resolver.resolve_file(from_file.path(db), cleaned)
+    let resolve_with_mode = |spec: &str, m: ResolveMode| {
+        if let Some(version) = db.file_set_version() {
+            let bundle = db
+                .cached_resolver()
+                .filter(|(v, _)| *v == version)
+                .and_then(|(_, any)| any.downcast::<ResolverBundle>().ok())
+                .unwrap_or_else(|| {
+                    let built = Arc::new(ResolverBundle::build(OverlayFs::from_db(db)));
+                    db.store_cached_resolver(
+                        version,
+                        Arc::clone(&built) as Arc<dyn Any + Send + Sync>,
+                    );
+                    built
+                });
+            bundle.get(m).resolve_file(from_file.path(db), spec)
+        } else {
+            let resolver =
+                ResolverGeneric::new_with_file_system(OverlayFs::from_db(db), resolve_options(m));
+            resolver.resolve_file(from_file.path(db), spec)
+        }
     };
+    let resolved = resolve_with_mode(cleaned, mode);
+    if mode == ResolveMode::Types {
+        let needs_dt_fallback = match &resolved {
+            Ok(resolution) => {
+                !is_dts_path(resolution.path()) && !has_sibling_dts(db, resolution.path())
+            }
+            Err(_) => true,
+        };
+        if needs_dt_fallback
+            && let Some(dt_spec) = to_definitely_typed_specifier(cleaned)
+            && let Ok(dt_res) = resolve_with_mode(&dt_spec, ResolveMode::Types)
+            && (is_dts_path(dt_res.path()) || has_sibling_dts(db, dt_res.path()))
+        {
+            return ResolutionResult::LocalFile(canonicalize_or_normalize(dt_res.path()));
+        }
+    }
     match resolved {
         Ok(resolution) => ResolutionResult::LocalFile(canonicalize_or_normalize(resolution.path())),
         Err(_) if is_node_builtin(cleaned) => ResolutionResult::ExternalUrl(specifier.into()),

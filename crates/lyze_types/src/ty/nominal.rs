@@ -62,6 +62,10 @@ impl TypeStore {
         self.nominal_by_key.get(&key).copied()
     }
 
+    pub fn next_module_nominal_idx(&self) -> u32 {
+        self.nominal_keys.len() as u32
+    }
+
     pub fn module_nominal_id_by_name(&self, name: &str) -> Option<NominalId> {
         self.nominal_keys
             .iter()
@@ -191,6 +195,17 @@ impl TypeStore {
 
     pub fn is_nominal_strict_closed(&self, id: NominalId) -> bool {
         self.strict_closed_nominals.contains(&id)
+    }
+
+    pub fn hydrate_nominal_object(&mut self, ty: crate::ty::TypeId) -> crate::ty::TypeId {
+        if let Ty::Object(o) = self.get(ty)
+            && o.properties.is_empty()
+            && let Some(nom) = o.nominal
+            && let Some(inst) = self.hydrate_nominal(nom)
+        {
+            return inst;
+        }
+        ty
     }
 
     pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {

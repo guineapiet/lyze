@@ -584,7 +584,15 @@ impl TypeStore {
             {
                 return true;
             }
-            return false;
+            if so.nominal.is_none()
+                && !self.is_stdlib_nominal(dn)
+                && !self.is_nominal_strict_closed(dn)
+                && !do_.properties.is_empty()
+                && !do_.properties.iter().any(|p| p.name.starts_with('#'))
+            {
+            } else {
+                return false;
+            }
         }
         for dprop in &do_.properties {
             if let Some(sprop) = so.properties.iter().find(|p| p.name == dprop.name) {

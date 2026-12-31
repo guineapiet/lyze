@@ -214,15 +214,74 @@ pub(super) fn build_core_module_entries(
             ]))
         }
         "child_process" => {
-            let spawn_fn = fn_ty(
+            let obj_any = store.open_object(Vec::new(), None, None);
+            let event_name = store.union([str_, TypeStore::SYMBOL]);
+            let listener_fn = fn_rest(store, vec![], any, void);
+            let cp_on = fn_ty(
                 store,
-                vec![
-                    param("command", str_),
-                    opt_param("args", str_arr),
-                    opt_param("options", unknown),
-                ],
+                vec![param("event", event_name), param("listener", listener_fn)],
                 any,
             );
+            let cp_emit = fn_rest(store, vec![param("event", event_name)], unknown, bool_);
+            let str_or_num = store.union([str_, num]);
+            let cp_kill = fn_ty(store, vec![opt_param("signal", str_or_num)], bool_);
+            let num_or_undef = store.union([num, TypeStore::UNDEFINED]);
+            let num_or_null = store.union([num, TypeStore::NULL]);
+            let str_or_null = store.union([str_, TypeStore::NULL]);
+            let child_proc = store.object(vec![
+                prop("pid", num_or_undef),
+                prop("stdin", any),
+                prop("stdout", any),
+                prop("stderr", any),
+                prop("killed", bool_),
+                prop("exitCode", num_or_null),
+                prop("kill", cp_kill),
+                prop("on", cp_on),
+                prop("once", cp_on),
+                prop("off", cp_on),
+                prop("emit", cp_emit),
+            ]);
+            let spawn_fn = store.overloaded(vec![
+                FnSig::simple(
+                    vec![
+                        param("command", str_),
+                        param("args", str_arr),
+                        opt_param("options", obj_any),
+                    ],
+                    None,
+                    child_proc,
+                ),
+                FnSig::simple(
+                    vec![param("command", str_), opt_param("options", obj_any)],
+                    None,
+                    child_proc,
+                ),
+            ]);
+            let spawn_sync_ret = store.object(vec![
+                prop("pid", num),
+                prop("output", any),
+                prop("stdout", any),
+                prop("stderr", any),
+                prop("status", num_or_null),
+                prop("signal", str_or_null),
+                prop("error", any),
+            ]);
+            let spawn_sync_fn = store.overloaded(vec![
+                FnSig::simple(
+                    vec![
+                        param("command", str_),
+                        param("args", str_arr),
+                        opt_param("options", obj_any),
+                    ],
+                    None,
+                    spawn_sync_ret,
+                ),
+                FnSig::simple(
+                    vec![param("command", str_), opt_param("options", obj_any)],
+                    None,
+                    spawn_sync_ret,
+                ),
+            ]);
             let exec_fn = fn_ty(
                 store,
                 vec![
@@ -230,7 +289,7 @@ pub(super) fn build_core_module_entries(
                     opt_param("options", unknown),
                     opt_param("callback", unknown),
                 ],
-                any,
+                child_proc,
             );
             let exec_sync = fn_ty(
                 store,
@@ -242,7 +301,7 @@ pub(super) fn build_core_module_entries(
                 prop("exec", exec_fn),
                 prop("execFile", spawn_fn),
                 prop("execSync", exec_sync),
-                prop("spawnSync", spawn_fn),
+                prop("spawnSync", spawn_sync_fn),
                 prop("fork", spawn_fn),
             ]);
             Some(export_entries(vec![
@@ -250,25 +309,28 @@ pub(super) fn build_core_module_entries(
                 ("exec", exec_fn),
                 ("execFile", spawn_fn),
                 ("execSync", exec_sync),
-                ("spawnSync", spawn_fn),
+                ("spawnSync", spawn_sync_fn),
                 ("fork", spawn_fn),
                 ("default", default_obj),
             ]))
         }
         "events" => {
+            let event_name = store.union([str_, TypeStore::SYMBOL]);
+            let listener_fn = fn_rest(store, vec![], any, void);
             let ee_on = fn_ty(
                 store,
-                vec![param("event", unknown), param("listener", unknown)],
+                vec![param("event", event_name), param("listener", listener_fn)],
                 any,
             );
-            let ee_emit = fn_rest(store, vec![param("event", unknown)], unknown, bool_);
-            let ee_clear = fn_ty(store, vec![opt_param("event", unknown)], any);
-            let ee_count = fn_ty(store, vec![param("event", unknown)], num);
+            let ee_emit = fn_rest(store, vec![param("event", event_name)], unknown, bool_);
+            let ee_clear = fn_ty(store, vec![opt_param("event", event_name)], any);
+            let ee_count = fn_ty(store, vec![param("event", event_name)], num);
             let ee_inst = store.object(vec![
                 prop("on", ee_on),
                 prop("once", ee_on),
                 prop("off", ee_on),
                 prop("emit", ee_emit),
+                prop("addListener", ee_on),
                 prop("removeListener", ee_on),
                 prop("removeAllListeners", ee_clear),
                 prop("listenerCount", ee_count),
@@ -357,7 +419,10 @@ pub(super) fn build_core_module_entries(
             ]))
         }
         "util" => {
-            let promisify = fn_ty(store, vec![param("fn", unknown)], any);
+            let any_fn = fn_rest(store, vec![], any, any);
+            let p_any = store.promise(any);
+            let promisified = fn_rest(store, vec![], any, p_any);
+            let promisify = fn_ty(store, vec![param("fn", any_fn)], promisified);
             let inspect = fn_ty(
                 store,
                 vec![param("object", unknown), opt_param("options", unknown)],

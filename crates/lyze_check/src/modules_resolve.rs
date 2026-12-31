@@ -335,6 +335,14 @@ pub(crate) fn resolve_unit_imports<'db>(
                                     {
                                         imported_regexes.push((spec.local, p.clone(), f.clone()));
                                     }
+                                } else if spec.imported.as_ref() == "default"
+                                    && target.kind(db) == FileKind::Dts
+                                    && !target_summary.exports.is_empty()
+                                {
+                                    imported_types.push((
+                                        spec.local,
+                                        build_namespace_export(&target_summary.exports),
+                                    ));
                                 } else {
                                     if check_exports && let Some(diags) = diagnostics.as_deref_mut()
                                     {

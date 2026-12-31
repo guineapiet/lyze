@@ -1,4 +1,5 @@
 mod core;
+mod extra;
 mod fs;
 
 use crate::ty::{ExportedNamespace, Ty, TypeId, TypeStore, export_ty};
@@ -156,6 +157,11 @@ pub fn is_node_builtin_specifier(spec: &str) -> bool {
             | "crypto"
             | "buffer"
             | "process"
+            | "stream"
+            | "stream/promises"
+            | "timers"
+            | "timers/promises"
+            | "vm"
             | "test"
     )
 }
@@ -181,6 +187,9 @@ fn build_node_module_entries(store: &mut TypeStore, name: &str) -> Option<Vec<(B
     match name {
         "fs/promises" => Some(fs::build_fs_promises_entries(store)),
         "fs" => Some(fs::build_fs_entries(store)),
+        "stream" | "stream/promises" | "timers" | "timers/promises" | "vm" => {
+            extra::build_extra_module_entries(store, name)
+        }
         _ => core::build_core_module_entries(store, name),
     }
 }

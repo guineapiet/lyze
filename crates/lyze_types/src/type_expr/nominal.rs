@@ -5,7 +5,8 @@ use lyze_hir::{TypeExpr, TypeExprFnSig, TypeExprProp};
 use crate::builtins::Builtins;
 use crate::ty::{FnSig, ParamTy, PropTy, Ty, TypeId, TypeStore};
 
-use super::{JsDocImportTable, TypeDefMap, eval_type_expr_full};
+use super::dts_eval::TypeEvalCache;
+use super::{JsDocImportTable, TypeDefMap, eval_type_expr_cached};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_named_type(
@@ -19,6 +20,7 @@ pub(super) fn resolve_named_type(
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
+    cache: &mut TypeEvalCache,
 ) -> TypeId {
     if name == "Function" {
         return crate::stdlib_bridge::ensure_stdlib_nominal(store, "Function");
@@ -42,7 +44,7 @@ pub(super) fn resolve_named_type(
                 let subst: Vec<Option<TypeId>> = args
                     .iter()
                     .map(|a| {
-                        Some(eval_type_expr_full(
+                        Some(eval_type_expr_cached(
                             store,
                             a,
                             typedefs,
@@ -52,6 +54,7 @@ pub(super) fn resolve_named_type(
                             prefer_open_dom_collision,
                             depth + 1,
                             unsupported_count,
+                            cache,
                         ))
                     })
                     .collect();
@@ -61,8 +64,24 @@ pub(super) fn resolve_named_type(
         return local_ty;
     }
     if let Some(def) = typedefs.get(name) {
-        let id = if def.templates.is_empty() {
-            eval_type_expr_full(
+        if def.templates.is_empty() && args.is_empty() {
+            if let Some(&cached) = cache.memo.get(name) {
+                return cached;
+            }
+            if let Some(&nom) = cache.in_progress.get(name) {
+                if matches!(def.ty, TypeExpr::Object { .. }) {
+                    cache.referenced_cycles.insert(nom);
+                    return store.object_full(Vec::new(), None, Some(nom));
+                }
+                return TypeStore::DYNAMIC_DTS;
+            }
+            let nom = store.module_nominal_id_by_name(name).unwrap_or_else(|| {
+                let idx = store.next_module_nominal_idx();
+                store.new_module_nominal(cache.file_hash, idx, name, None)
+            });
+            let key: Box<str> = name.into();
+            cache.in_progress.insert(key.clone(), nom);
+            let mut id = eval_type_expr_cached(
                 store,
                 &def.ty,
                 typedefs,
@@ -72,12 +91,52 @@ pub(super) fn resolve_named_type(
                 prefer_open_dom_collision,
                 depth + 1,
                 unsupported_count,
+                cache,
+            );
+            cache.in_progress.remove(name);
+            let had_cycle = cache.referenced_cycles.contains(&nom);
+            if let Ty::Object(obj) = store.get(id).clone() {
+                if obj.nominal.is_none()
+                    && (had_cycle || (cache.is_dts && !obj.properties.is_empty()))
+                {
+                    let attached = store.object_with_init(
+                        obj.properties,
+                        obj.string_index,
+                        obj.number_index,
+                        Some(nom),
+                        obj.init_fields,
+                        obj.open,
+                    );
+                    store.set_nominal_instance_ty(nom, attached);
+                    id = attached;
+                } else if had_cycle {
+                    store.set_nominal_instance_ty(nom, id);
+                }
+            } else if had_cycle {
+                store.set_nominal_instance_ty(nom, id);
+            }
+            store.set_type_alias(id, key.clone());
+            cache.memo.insert(key, id);
+            return id;
+        }
+        let id = if def.templates.is_empty() {
+            eval_type_expr_cached(
+                store,
+                &def.ty,
+                typedefs,
+                builtins,
+                local_types,
+                jsdoc_imports,
+                prefer_open_dom_collision,
+                depth + 1,
+                unsupported_count,
+                cache,
             )
         } else {
             let mut scoped = local_types.cloned().unwrap_or_default();
             for (i, tname) in def.templates.iter().enumerate() {
                 let arg_ty = if let Some(arg_expr) = args.get(i) {
-                    eval_type_expr_full(
+                    eval_type_expr_cached(
                         store,
                         arg_expr,
                         typedefs,
@@ -87,13 +146,14 @@ pub(super) fn resolve_named_type(
                         prefer_open_dom_collision,
                         depth + 1,
                         unsupported_count,
+                        cache,
                     )
                 } else {
                     TypeStore::DYNAMIC_UNRESOLVED
                 };
                 scoped.insert(tname.clone(), arg_ty);
             }
-            eval_type_expr_full(
+            eval_type_expr_cached(
                 store,
                 &def.ty,
                 typedefs,
@@ -103,6 +163,7 @@ pub(super) fn resolve_named_type(
                 prefer_open_dom_collision,
                 depth + 1,
                 unsupported_count,
+                cache,
             )
         };
         if args.is_empty() {
@@ -119,7 +180,7 @@ pub(super) fn resolve_named_type(
             let subst: Vec<Option<TypeId>> = args
                 .iter()
                 .map(|a| {
-                    Some(eval_type_expr_full(
+                    Some(eval_type_expr_cached(
                         store,
                         a,
                         typedefs,
@@ -129,6 +190,7 @@ pub(super) fn resolve_named_type(
                         prefer_open_dom_collision,
                         depth + 1,
                         unsupported_count,
+                        cache,
                     ))
                 })
                 .collect();
@@ -159,8 +221,9 @@ pub(super) fn eval_prop(
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
+    cache: &mut TypeEvalCache,
 ) -> PropTy {
-    let raw_ty = eval_type_expr_full(
+    let raw_ty = eval_type_expr_cached(
         store,
         &prop.ty,
         typedefs,
@@ -170,6 +233,7 @@ pub(super) fn eval_prop(
         prefer_open_dom_collision,
         depth,
         unsupported_count,
+        cache,
     );
     let ty = if prop.optional {
         store.union([raw_ty, TypeStore::UNDEFINED])
@@ -196,11 +260,12 @@ pub(super) fn eval_fn_sig(
     prefer_open_dom_collision: bool,
     depth: u8,
     unsupported_count: &mut u32,
+    cache: &mut TypeEvalCache,
 ) -> FnSig {
     let mut params = Vec::new();
     let mut rest_param = None;
     for p in &sig.params {
-        let ty = eval_type_expr_full(
+        let ty = eval_type_expr_cached(
             store,
             &p.ty,
             typedefs,
@@ -210,6 +275,7 @@ pub(super) fn eval_fn_sig(
             prefer_open_dom_collision,
             depth,
             unsupported_count,
+            cache,
         );
         if p.is_rest {
             let elem = match store.get(ty) {
@@ -225,7 +291,7 @@ pub(super) fn eval_fn_sig(
             });
         }
     }
-    let ret = eval_type_expr_full(
+    let ret = eval_type_expr_cached(
         store,
         &sig.ret,
         typedefs,
@@ -235,9 +301,10 @@ pub(super) fn eval_fn_sig(
         prefer_open_dom_collision,
         depth,
         unsupported_count,
+        cache,
     );
     let this_ty = sig.this_ty.as_deref().map(|t| {
-        eval_type_expr_full(
+        eval_type_expr_cached(
             store,
             t,
             typedefs,
@@ -247,6 +314,7 @@ pub(super) fn eval_fn_sig(
             prefer_open_dom_collision,
             depth,
             unsupported_count,
+            cache,
         )
     });
     let mut fn_sig = FnSig::simple(params, rest_param, ret);

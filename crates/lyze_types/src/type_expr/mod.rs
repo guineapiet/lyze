@@ -1,12 +1,18 @@
 use rustc_hash::FxHashMap;
 
-use lyze_hir::{HirUnit, TypeExpr};
+use lyze_hir::TypeExpr;
 
-use crate::builtins::{Builtins, EnvKind, populate_builtins};
-use crate::ty::{ExportedTy, PropTy, Ty, TypeId, TypeStore, export_ty, import_ty};
+use crate::builtins::Builtins;
+use crate::ty::{ExportedTy, PropTy, Ty, TypeId, TypeStore, import_ty};
 
+mod dts_eval;
 mod nominal;
 
+use dts_eval::TypeEvalCache;
+pub use dts_eval::{
+    DtsExportsOutput, infer_dts_exports, infer_dts_exports_with_imports,
+    infer_dts_exports_with_imports_and_nominals,
+};
 use nominal::{
     collect_string_keys, eval_fn_sig, eval_indexed_access, eval_keyof, eval_prop,
     resolve_named_type, transform_object_props,
@@ -22,53 +28,7 @@ pub(crate) struct TypeDefEntry {
 
 pub(crate) type TypeDefMap = FxHashMap<Box<str>, TypeDefEntry>;
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_type_expr(
-    store: &mut TypeStore,
-    expr: &TypeExpr,
-    typedefs: &TypeDefMap,
-    builtins: &Builtins,
-    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
-    depth: u8,
-    unsupported_count: &mut u32,
-) -> TypeId {
-    eval_type_expr_with_mode(
-        store,
-        expr,
-        typedefs,
-        builtins,
-        local_types,
-        false,
-        depth,
-        unsupported_count,
-    )
-}
-
 pub(crate) type JsDocImportTable = Vec<(Box<str>, Option<Box<str>>, ExportedTy)>;
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn eval_type_expr_with_mode(
-    store: &mut TypeStore,
-    expr: &TypeExpr,
-    typedefs: &TypeDefMap,
-    builtins: &Builtins,
-    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
-    prefer_open_dom_collision: bool,
-    depth: u8,
-    unsupported_count: &mut u32,
-) -> TypeId {
-    eval_type_expr_full(
-        store,
-        expr,
-        typedefs,
-        builtins,
-        local_types,
-        None,
-        prefer_open_dom_collision,
-        depth,
-        unsupported_count,
-    )
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_type_expr_full(
@@ -82,12 +42,57 @@ pub(crate) fn eval_type_expr_full(
     depth: u8,
     unsupported_count: &mut u32,
 ) -> TypeId {
+    let mut cache = TypeEvalCache::default();
+    eval_type_expr_cached(
+        store,
+        expr,
+        typedefs,
+        builtins,
+        local_types,
+        jsdoc_imports,
+        prefer_open_dom_collision,
+        depth,
+        unsupported_count,
+        &mut cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_type_expr_cached(
+    store: &mut TypeStore,
+    expr: &TypeExpr,
+    typedefs: &TypeDefMap,
+    builtins: &Builtins,
+    local_types: Option<&FxHashMap<Box<str>, TypeId>>,
+    jsdoc_imports: Option<&JsDocImportTable>,
+    prefer_open_dom_collision: bool,
+    depth: u8,
+    unsupported_count: &mut u32,
+    cache: &mut TypeEvalCache,
+) -> TypeId {
     if depth >= MAX_TYPE_EVAL_DEPTH {
         *unsupported_count = unsupported_count.saturating_add(1);
         return TypeStore::DYNAMIC_DTS;
     }
 
     let mode = prefer_open_dom_collision;
+    let rec = |store: &mut TypeStore,
+               sub: &TypeExpr,
+               unsupported_count: &mut u32,
+               cache: &mut TypeEvalCache| {
+        eval_type_expr_cached(
+            store,
+            sub,
+            typedefs,
+            builtins,
+            local_types,
+            jsdoc_imports,
+            mode,
+            depth + 1,
+            unsupported_count,
+            cache,
+        )
+    };
     match expr {
         TypeExpr::Number => TypeStore::NUMBER,
         TypeExpr::String => TypeStore::STRING,
@@ -105,170 +110,57 @@ pub(crate) fn eval_type_expr_full(
         TypeExpr::NumberLit(bits) => store.number_lit(*bits),
         TypeExpr::BoolLit(b) => store.bool_lit(*b),
         TypeExpr::Array(elem) => {
-            let e = eval_type_expr_full(
-                store,
-                elem,
-                typedefs,
-                builtins,
-                local_types,
-                jsdoc_imports,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let e = rec(store, elem, unsupported_count, cache);
             store.array(e)
         }
         TypeExpr::Tuple(items) => {
             let ids = items
                 .iter()
-                .map(|i| {
-                    eval_type_expr_full(
-                        store,
-                        i,
-                        typedefs,
-                        builtins,
-                        local_types,
-                        jsdoc_imports,
-                        mode,
-                        depth + 1,
-                        unsupported_count,
-                    )
-                })
+                .map(|i| rec(store, i, unsupported_count, cache))
                 .collect();
             store.intern(Ty::Tuple(ids))
         }
         TypeExpr::Promise(inner) => {
-            let i = eval_type_expr_full(
-                store,
-                inner,
-                typedefs,
-                builtins,
-                local_types,
-                jsdoc_imports,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let i = rec(store, inner, unsupported_count, cache);
             store.promise(i)
         }
         TypeExpr::Map(k, v) => {
-            let ki = eval_type_expr_with_mode(
-                store,
-                k,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
-            let vi = eval_type_expr_with_mode(
-                store,
-                v,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let ki = rec(store, k, unsupported_count, cache);
+            let vi = rec(store, v, unsupported_count, cache);
             store.intern(Ty::Map(ki, vi))
         }
         TypeExpr::Set(v) => {
-            let vi = eval_type_expr_with_mode(
-                store,
-                v,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let vi = rec(store, v, unsupported_count, cache);
             store.intern(Ty::Set(vi))
         }
         TypeExpr::Record(_, v) => {
-            let vi = eval_type_expr_with_mode(
-                store,
-                v,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let vi = rec(store, v, unsupported_count, cache);
             store.object_full(Vec::new(), Some(vi), None)
         }
         TypeExpr::Partial(inner) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                inner,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, inner, unsupported_count, cache);
             transform_object_props(store, t, |p| PropTy {
                 optional: true,
                 ..p
             })
         }
         TypeExpr::Required(inner) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                inner,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, inner, unsupported_count, cache);
             transform_object_props(store, t, |p| PropTy {
                 optional: false,
                 ..p
             })
         }
         TypeExpr::Readonly(inner) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                inner,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, inner, unsupported_count, cache);
             transform_object_props(store, t, |p| PropTy {
                 readonly: true,
                 ..p
             })
         }
         TypeExpr::Pick(target, keys) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                target,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
-            let k = eval_type_expr_with_mode(
-                store,
-                keys,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, target, unsupported_count, cache);
+            let k = rec(store, keys, unsupported_count, cache);
             let names = collect_string_keys(store, k);
             if let Some(names) = names
                 && let Ty::Object(obj) = store.get(t).clone()
@@ -285,26 +177,8 @@ pub(crate) fn eval_type_expr_full(
             }
         }
         TypeExpr::Omit(target, keys) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                target,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
-            let k = eval_type_expr_with_mode(
-                store,
-                keys,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, target, unsupported_count, cache);
+            let k = rec(store, keys, unsupported_count, cache);
             let names = collect_string_keys(store, k);
             if let Some(names) = names
                 && let Ty::Object(obj) = store.get(t).clone()
@@ -323,19 +197,7 @@ pub(crate) fn eval_type_expr_full(
         TypeExpr::Union(items) => {
             let ids: Vec<TypeId> = items
                 .iter()
-                .map(|i| {
-                    eval_type_expr_full(
-                        store,
-                        i,
-                        typedefs,
-                        builtins,
-                        local_types,
-                        jsdoc_imports,
-                        mode,
-                        depth + 1,
-                        unsupported_count,
-                    )
-                })
+                .map(|i| rec(store, i, unsupported_count, cache))
                 .collect();
             store.union(ids)
         }
@@ -352,17 +214,7 @@ pub(crate) fn eval_type_expr_full(
             let mut primitive: Option<TypeId> = None;
             let mut last = TypeStore::ANY;
             for item in items {
-                let id = eval_type_expr_full(
-                    store,
-                    item,
-                    typedefs,
-                    builtins,
-                    local_types,
-                    jsdoc_imports,
-                    mode,
-                    depth + 1,
-                    unsupported_count,
-                );
+                let id = rec(store, item, unsupported_count, cache);
                 last = id;
                 match store.get(id).clone() {
                     Ty::Object(obj) => {
@@ -462,22 +314,13 @@ pub(crate) fn eval_type_expr_full(
                         mode,
                         depth + 1,
                         unsupported_count,
+                        cache,
                     )
                 })
                 .collect();
-            let idx = index_sig.as_deref().map(|i| {
-                eval_type_expr_full(
-                    store,
-                    i,
-                    typedefs,
-                    builtins,
-                    local_types,
-                    jsdoc_imports,
-                    mode,
-                    depth + 1,
-                    unsupported_count,
-                )
-            });
+            let idx = index_sig
+                .as_deref()
+                .map(|i| rec(store, i, unsupported_count, cache));
             if let Some(s) = ctor_sig.as_deref() {
                 let ctor = eval_fn_sig(
                     store,
@@ -489,6 +332,7 @@ pub(crate) fn eval_type_expr_full(
                     mode,
                     depth + 1,
                     unsupported_count,
+                    cache,
                 );
                 let proto = idx.map(|i| store.object_full(Vec::new(), Some(i), None));
                 store.callable(crate::ty::CallableTy {
@@ -515,6 +359,7 @@ pub(crate) fn eval_type_expr_full(
                 mode,
                 depth + 1,
                 unsupported_count,
+                cache,
             );
             store.function(fn_sig)
         }
@@ -532,143 +377,50 @@ pub(crate) fn eval_type_expr_full(
                         mode,
                         depth + 1,
                         unsupported_count,
+                        cache,
                     )
                 })
                 .collect();
             store.overloaded(fn_sigs)
         }
         TypeExpr::KeyOf(inner) => {
-            let t = eval_type_expr_with_mode(
-                store,
-                inner,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let t = rec(store, inner, unsupported_count, cache);
             eval_keyof(store, t)
         }
         TypeExpr::IndexedAccess(obj_expr, key_expr) => {
-            let obj_ty = eval_type_expr_with_mode(
-                store,
-                obj_expr,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
-            let key_ty = eval_type_expr_with_mode(
-                store,
-                key_expr,
-                typedefs,
-                builtins,
-                local_types,
-                mode,
-                depth + 1,
-                unsupported_count,
-            );
+            let obj_ty = rec(store, obj_expr, unsupported_count, cache);
+            let key_ty = rec(store, key_expr, unsupported_count, cache);
             eval_indexed_access(store, obj_ty, key_ty, unsupported_count)
         }
         TypeExpr::Named { name, args } => {
+            let elem_or_unknown = |store: &mut TypeStore,
+                                   args: &[TypeExpr],
+                                   unsupported_count: &mut u32,
+                                   cache: &mut TypeEvalCache| {
+                args.first().map_or(TypeStore::UNKNOWN, |a| {
+                    rec(store, a, unsupported_count, cache)
+                })
+            };
             match name.as_ref() {
-                "NoInfer" => {
-                    if let Some(first) = args.first() {
-                        return eval_type_expr_full(
-                            store,
-                            first,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        );
-                    }
-                    return TypeStore::UNKNOWN;
-                }
+                "NoInfer" => return elem_or_unknown(store, args, unsupported_count, cache),
                 "Iterable" => {
-                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
-                        eval_type_expr_full(
-                            store,
-                            a,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        )
-                    });
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_iterable(elem);
                 }
                 "Iterator" => {
-                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
-                        eval_type_expr_full(
-                            store,
-                            a,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        )
-                    });
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_iterator(elem);
                 }
                 "IterableIterator" | "Generator" => {
-                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
-                        eval_type_expr_full(
-                            store,
-                            a,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        )
-                    });
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_iterable_iterator(elem);
                 }
                 "AsyncIterable" => {
-                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
-                        eval_type_expr_full(
-                            store,
-                            a,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        )
-                    });
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_async_iterable(elem);
                 }
                 "AsyncIterableIterator" | "AsyncGenerator" => {
-                    let elem = args.first().map_or(TypeStore::UNKNOWN, |a| {
-                        eval_type_expr_full(
-                            store,
-                            a,
-                            typedefs,
-                            builtins,
-                            local_types,
-                            jsdoc_imports,
-                            mode,
-                            depth + 1,
-                            unsupported_count,
-                        )
-                    });
+                    let elem = elem_or_unknown(store, args, unsupported_count, cache);
                     return store.make_async_iterable_iterator(elem);
                 }
                 _ => {}
@@ -684,6 +436,7 @@ pub(crate) fn eval_type_expr_full(
                 mode,
                 depth,
                 unsupported_count,
+                cache,
             )
         }
         TypeExpr::TypePredicate { asserts, .. } => {
@@ -713,51 +466,4 @@ pub(crate) fn eval_type_expr_full(
             TypeStore::DYNAMIC_DTS
         }
     }
-}
-
-pub fn infer_dts_exports(hir: &HirUnit) -> Vec<(Box<str>, ExportedTy)> {
-    infer_dts_exports_with_imports(hir, &[])
-}
-
-pub fn infer_dts_exports_with_imports(
-    hir: &HirUnit,
-    imports: &[(Box<str>, ExportedTy)],
-) -> Vec<(Box<str>, ExportedTy)> {
-    let mut store = TypeStore::new();
-    let builtins = populate_builtins(&mut store, EnvKind::Universal);
-    let typedefs: TypeDefMap = hir
-        .typedefs
-        .iter()
-        .map(|td| {
-            (
-                td.name.clone(),
-                TypeDefEntry {
-                    ty: td.ty.clone(),
-                    templates: td.templates.clone(),
-                },
-            )
-        })
-        .collect();
-    let local_types: FxHashMap<Box<str>, TypeId> = imports
-        .iter()
-        .map(|(name, exp)| (name.clone(), import_ty(&mut store, exp)))
-        .collect();
-    let local_ref = (!local_types.is_empty()).then_some(&local_types);
-    let mut unsupported_count = 0u32;
-
-    hir.dts_exports
-        .iter()
-        .map(|exp| {
-            let id = eval_type_expr(
-                &mut store,
-                &exp.ty,
-                &typedefs,
-                &builtins,
-                local_ref,
-                0,
-                &mut unsupported_count,
-            );
-            (exp.name.clone(), export_ty(&store, id))
-        })
-        .collect()
 }
