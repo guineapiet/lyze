@@ -1,6 +1,6 @@
 # lyze
 
-A fast type checker and language server written in Rust for plain JavaScript and HTML.
+A fast type checker and language server for plain JavaScript and HTML.
 
 Check `.js`, `.mjs`, `.cjs`, `.jsx`, and `.html` files as they are—no TypeScript conversion, no build step, and no config file required.
 
@@ -11,7 +11,7 @@ Check `.js`, `.mjs`, `.cjs`, `.jsx`, and `.html` files as they are—no TypeScri
 
 - **Works on plain JS and HTML:** Understands `<script>`, `<script type="module">`, and `<script type="importmap">` in `.html` files. Reads JSDoc annotations and `node_modules` `.d.ts` files automatically when present.
 - **Follows values, ranges, and exceptions:** Tracks `typeof` checks, null checks, numeric ranges (such as `Math.random()` and `b !== 0`), and thrown errors across functions and files.
-- **Fast single binary:** Built in Rust with browser DOM types and all 67 Node.js built-in modules included. Checks a typical 3,000-line project in ~75ms (~44,000 lines/sec across large codebases).
+- **Fast single binary:** Ships with browser DOM types and all 67 Node.js built-in modules included. Checks a typical 3,000-line project in ~75ms (~44,000 lines/sec across large codebases).
 
 ## Install
 
