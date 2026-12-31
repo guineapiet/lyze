@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>lyze — Type checker and language server for plain JavaScript and HTML</title>
+    <meta
+      name="description"
+      content="A fast type checker and language server written in Rust for plain JavaScript and HTML files."
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#">lyze</a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="#why">Why lyze?</a>
+          <a href="#install">Install</a>
+          <a href="#examples">Examples</a>
+          <a href="#editors">Editors</a>
+          <a href="#cli">CLI</a>
+          <a href="https://github.com/guineapiet/lyze">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <h1>lyze</h1>
+            <p class="hero-tagline">
+              A fast type checker and language server for plain JavaScript and HTML.
+            </p>
+            <p class="hero-summary">
+              Check <code>.js</code> and <code>.html</code> files as they are—no
+              TypeScript conversion, no build step, and no config file required.
+              Add JSDoc where you want explicit contracts; leave the rest plain.
+            </p>
+            <div class="hero-actions">
+              <a class="btn btn-primary" href="#install">Get Started</a>
+              <a class="btn btn-secondary" href="https://github.com/guineapiet/lyze">
+                View on GitHub
+              </a>
+            </div>
+          </div>
+
+          <div class="code-block">
+            <div class="code-bar">
+              <span>math.js &mdash; lyze check math.js</span>
+            </div>
+            <pre><code>export function divide(a, b) {
+  if (typeof a !== "number" || typeof b !== "number") {
+    throw new TypeError("expected numbers");
+  }
+  if (b === 0) throw new RangeError("b cannot be zero");
+  return a / b;
+}
+
+console.log(divide(10, 2));                  <span class="term-ok">// ok</span>
+console.log(divide(10, Math.random() - 0.5));
+console.log(divide(10, 0));
+
+<span class="term-dim">──────────────────────────────────────────────────────</span>
+<span class="term-warn">may-throw</span>
+  <span class="term-warn">⚠ Call may throw `RangeError`</span>
+    ╭─[math.js:10:13]
+ 10 │ console.log(divide(10, Math.random() - 0.5));
+
+<span class="term-err">always-throws</span>
+  <span class="term-err">× Call always throws RangeError ("b cannot be zero")</span>
+    ╭─[math.js:11:13]
+ 11 │ console.log(divide(10, 0));
+
+Found 1 error(s) and 1 warning(s) in 1 file(s).</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="why" class="band band-stone">
+        <div class="container">
+          <h2 class="band-title">Why lyze?</h2>
+          <p class="band-lead">
+            Most JavaScript codebases already exist as plain scripts, ES modules,
+            and HTML pages. <code>lyze</code> meets them where they are.
+          </p>
+          <div class="pillars">
+            <article class="pillar">
+              <h3>Checks the code you already write</h3>
+              <p>
+                Works out of the box on <code>.js</code>, <code>.mjs</code>,
+                <code>.cjs</code>, <code>.jsx</code>, and <code>.html</code>
+                (<code>&lt;script&gt;</code>, <code>type="module"</code>, and
+                <code>type="importmap"</code>). Zero config files. Reads JSDoc
+                and <code>node_modules</code> <code>.d.ts</code> definitions
+                automatically when present.
+              </p>
+            </article>
+            <article class="pillar">
+              <h3>Follows values, ranges, and exceptions</h3>
+              <p>
+                Tracks <code>typeof</code> checks, null checks, numeric ranges
+                (like <code>Math.random()</code> or <code>b !== 0</code>), and
+                thrown errors across functions and files so safe calls stay
+                quiet and unhandled throws stand out.
+              </p>
+            </article>
+            <article class="pillar">
+              <h3>Built in Rust for instant feedback</h3>
+              <p>
+                Checks a typical 3,000-line project in ~75ms (~44,000 lines/sec
+                across large codebases) with browser DOM types and all 67
+                Node.js built-in modules packed into one standalone binary.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="band band-white">
+        <div class="container">
+          <h2 class="band-title">Install &amp; Quick Start</h2>
+          <p class="band-lead">
+            Build <code>lyze</code> from source with Cargo, then point it at any
+            JavaScript or HTML project.
+          </p>
+
+          <div class="steps-grid">
+            <div class="step-card">
+              <h3>1. Install with Cargo</h3>
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>sh</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>git clone https://github.com/guineapiet/lyze.git
+cd lyze
+cargo install --path crates/lyze_cli</code></pre>
+              </div>
+            </div>
+
+            <div class="step-card">
+              <h3>2. Run <code>lyze check</code> in any project</h3>
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>sh</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>lyze check                  # Check current directory
+lyze check index.html       # Check a specific HTML or JS file
+lyze check --watch          # Re-check automatically on changes</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <p class="note-box">
+            <code>lyze</code> respects <code>.gitignore</code>, skips
+            <code>node_modules</code> and <code>dist</code> automatically (while
+            still reading <code>.d.ts</code> types for packages you import), and
+            exits with <code>0</code> when clean or <code>1</code> when errors
+            are found.
+          </p>
+        </div>
+      </section>
+
+      <section id="examples" class="band band-stone">
+        <div class="container">
+          <h2 class="band-title">Examples</h2>
+          <p class="band-lead">
+            Every diagnostic below is copied verbatim from running
+            <code>lyze</code> on the snippet beside it.
+          </p>
+
+          <article class="example-card">
+            <h3>1. Value &amp; exception flow in plain JS (no annotations)</h3>
+            <p>
+              <code>safeCaller</code> guards against <code>y === 0</code> before
+              calling <code>divide(x, y)</code>, so that call produces zero
+              warnings without a <code>try/catch</code>. <code>divide(10, 2)</code>
+              is clean, a random divisor warns, and literal <code>0</code> is an
+              error.
+            </p>
+            <div class="example-split">
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>math.js</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>export function divide(a, b) {
+  if (typeof a !== "number" || typeof b !== "number") {
+    throw new TypeError("expected numbers");
+  }
+  if (b === 0) {
+    throw new RangeError("b cannot be zero");
+  }
+  return a / b;
+}
+
+export function safeCaller(x, y) {
+  if (y === 0) return 0;
+  return divide(x, y);
+}
+
+console.log(divide(10, 2));
+console.log(divide(10, Math.random() - 0.5));
+console.log(divide(10, 0));</code></pre>
+              </div>
+              <div class="code-block">
+                <div class="code-bar"><span>lyze check math.js</span></div>
+                <pre><code><span class="term-warn">may-throw</span>
+
+  <span class="term-warn">⚠ Call may throw `RangeError`</span>
+    ╭─[math.js:17:13]
+ 16 │ console.log(divide(10, 2));
+ 17 │ console.log(divide(10, Math.random() - 0.5));
+    ·             ───────────────────────────────
+ 18 │ console.log(divide(10, 0));
+    ╰────
+  help: Guard the arguments before calling or wrap in `try { ... } catch`
+<span class="term-err">always-throws</span>
+
+  <span class="term-err">× Call always throws RangeError ("b cannot be zero")</span>
+    ╭─[math.js:18:13]
+ 17 │ console.log(divide(10, Math.random() - 0.5));
+ 18 │ console.log(divide(10, 0));
+    ·             ─────────────
+    ╰────
+Found 1 error(s) and 1 warning(s) in 1 file(s).</code></pre>
+              </div>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <h3>2. First-class HTML, DOM elements &amp; import maps</h3>
+            <p>
+              <code>lyze</code> reads the HTML markup alongside your scripts, so
+              <code>document.getElementById("stage")</code> resolves to
+              <code>HTMLCanvasElement</code>, bare imports resolve through
+              <code>&lt;script type="importmap"&gt;</code>, and browser APIs
+              like <code>fetch</code> report the errors they can reject with.
+            </p>
+            <div class="example-split">
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>index.html</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+  &lt;body&gt;
+    &lt;canvas id="stage" width="640" height="480"&gt;&lt;/canvas&gt;
+    &lt;script type="importmap"&gt;
+      { "imports": { "math": "./math.js" } }
+    &lt;/script&gt;
+    &lt;script type="module"&gt;
+      import { divide } from "math";
+
+      const canvas = document.getElementById("stage");
+      const ctx = canvas?.getContext("2d");
+      if (ctx) {
+        ctx.fillText(String(divide(10, 2)), 10, 20);
+      }
+
+      const res = await fetch("/api/data", {
+        signal: AbortSignal.timeout(5000),
+      });
+      console.log(res.status);
+    &lt;/script&gt;
+  &lt;/body&gt;
+&lt;/html&gt;</code></pre>
+              </div>
+              <div class="code-block">
+                <div class="code-bar"><span>lyze check index.html</span></div>
+                <pre><code><span class="term-warn">may-throw</span>
+
+  <span class="term-warn">⚠ Await may throw `NotAllowedError | TimeoutError | TypeError`</span>
+    ╭─[index.html:17:19]
+ 16 │
+ 17 │ ╭─▶       const res = await fetch("/api/data", {
+ 18 │ │           signal: AbortSignal.timeout(5000),
+ 19 │ ╰─▶       });
+ 20 │           console.log(res.status);
+    ╰────
+  help: Wrap in `try { ... } catch` or attach `.catch(...)`
+Found 0 error(s) and 1 warning(s) in 1 file(s).</code></pre>
+              </div>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <h3>3. JSDoc &amp; Node.js built-ins (optional, not mandatory)</h3>
+            <p>
+              Add JSDoc annotations such as <code>@template</code>,
+              <code>@param</code>, and <code>@returns</code> where you want
+              stronger contracts. Built-in modules like
+              <code>node:fs/promises</code> are typed out of the box with no
+              <code>@types/node</code> install required.
+            </p>
+            <div class="example-split">
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>users.js</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>import { readFile } from "node:fs/promises";
+
+/**
+ * @template T
+ * @param {T[]} items
+ * @param {number} index
+ * @returns {T | undefined}
+ */
+export function at(items, index) {
+  return items[index];
+}
+
+/**
+ * @param {string} path
+ * @returns {Promise&lt;string&gt;}
+ */
+export async function loadConfig(path) {
+  const text = await readFile(path, "utf8");
+  return text.trim();
+}
+
+const name = at(["alice", "bob"], 0);
+console.log(name?.toUpperCase());
+console.log(loadConfig(42));</code></pre>
+              </div>
+              <div class="code-block">
+                <div class="code-bar"><span>lyze check users.js</span></div>
+                <pre><code><span class="term-err">type-mismatch</span>
+
+  <span class="term-err">× Argument of type `42` is not assignable to parameter of type `string`</span>
+    ╭─[users.js:24:24]
+ 23 │ console.log(name?.toUpperCase());
+ 24 │ console.log(loadConfig(42));
+    ·                        ──
+    ╰────
+Found 1 error(s) and 0 warning(s) in 1 file(s).</code></pre>
+              </div>
+            </div>
+          </article>
+
+          <article class="example-card">
+            <h3>4. Inspect how types flow with <code>lyze explain</code></h3>
+            <p>
+              Whenever you want to know <em>why</em> <code>lyze</code> inferred
+              a type at a given line and column, run <code>lyze explain</code>.
+              It prints the narrowed type, each branch in the flow timeline, and
+              how much of the file is concretely typed.
+            </p>
+            <div class="code-block">
+              <div class="code-bar">
+                <span>lyze explain math.js:8:14</span>
+                <button class="copy-btn" type="button" data-copy>Copy</button>
+              </div>
+              <pre><code>Explain math.js:8:14
+  node: Ident `b` (8:14-8:15)
+  flow_type: number (!= 0)
+  binding_kind: param
+  init_type: any /* unannotated */
+  lifecycle_type: any /* unannotated */
+  anatomy: id=318 kind=RefinedNumber number (!= 0)
+  flow_timeline:
+    2:7 Narrow(else (!cond)) -&gt; number `typeof a !== "number" || typeof b !== "number"`
+    5:7 Narrow(if (cond)) -&gt; 0 `b === 0`
+    5:7 Narrow(else (!cond)) -&gt; number (!= 0) `b === 0`
+  epistemic: exprs=54 concrete=87.0% dynamic=9.3% (UnannotatedParam=5) unknown=0.0% error=0.0% never=3.7%</code></pre>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section id="editors" class="band band-white">
+        <div class="container">
+          <h2 class="band-title">Editor Setup (<code>lyze lsp</code>)</h2>
+          <p class="band-lead">
+            <code>lyze lsp</code> runs over <code>stdio</code> and provides live
+            push and pull diagnostics, hover types with MDN and Node.js
+            documentation, autocompletion, signature help, go-to-definition,
+            find references, workspace-wide cross-file rename, inlay hints, and
+            quick-fix code actions.
+          </p>
+
+          <div class="editor-grid">
+            <div class="editor-card">
+              <h3>Neovim 0.11+</h3>
+              <p>
+                Matches
+                <a href="https://github.com/guineapiet/lyze/blob/main/editors/nvim/lyze.lua">
+                  <code>editors/nvim/lyze.lua</code>
+                </a>
+                in the repository.
+              </p>
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>lua</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>vim.lsp.config("lyze", {
+  cmd = { "lyze", "lsp" },
+  filetypes = { "javascript", "javascriptreact", "html" },
+  root_markers = { "jsconfig.json", "tsconfig.json", "package.json", ".git" },
+})
+vim.lsp.enable("lyze")</code></pre>
+              </div>
+            </div>
+
+            <div class="editor-card">
+              <h3>Helix</h3>
+              <p>
+                Add this to <code>~/.config/helix/languages.toml</code>.
+              </p>
+              <div class="code-block">
+                <div class="code-bar">
+                  <span>toml</span>
+                  <button class="copy-btn" type="button" data-copy>Copy</button>
+                </div>
+                <pre><code>[language-server.lyze]
+command = "lyze"
+args = ["lsp"]
+
+[[language]]
+name = "javascript"
+language-servers = ["lyze"]
+
+[[language]]
+name = "html"
+language-servers = ["lyze"]</code></pre>
+              </div>
+            </div>
+          </div>
+
+          <p class="note-box">
+            <strong>Other editors (VS Code, Zed, Emacs, Sublime LSP):</strong>
+            configure a custom language server that runs <code>lyze lsp</code>
+            over <code>stdio</code> for <code>javascript</code>,
+            <code>javascriptreact</code>, and <code>html</code> files.
+          </p>
+        </div>
+      </section>
+
+      <section id="cli" class="band band-stone">
+        <div class="container">
+          <h2 class="band-title">Strictness Modes &amp; CLI Reference</h2>
+          <p class="band-lead">
+            Start with zero-config defaults, then tighten individual checks as a
+            codebase matures.
+          </p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Command</th>
+                  <th>What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>lyze check</code></td>
+                  <td>
+                    Default mode for plain JS and HTML. Catches definite bugs
+                    and always-throwing calls; warns on <code>may-throw</code>
+                    and unused bindings.
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>lyze check --strict-null</code></td>
+                  <td>
+                    Enforces <code>null</code> and <code>undefined</code> checks
+                    before property access or calls.
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>lyze check --strict</code></td>
+                  <td>
+                    Full strict mode: flags unannotated parameters and unknown
+                    property accesses.
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>lyze check --verify-proofs</code></td>
+                  <td>
+                    Checks every inferred type and narrowing step with
+                    <code>lyze</code>'s independent small-TCB proof verifier.
+                  </td>
+                </tr>
+                <tr>
+                  <td><code>lyze check --certified</code></td>
+                  <td>
+                    Strictest mode: combines <code>--strict</code>,
+                    <code>--strict-null</code>, <code>--strict-throws</code>,
+                    proof-certificate verification, and rejects unannotated
+                    dynamic escape hatches.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <ul class="flags-list">
+            <li>
+              <code>--watch</code> &mdash; re-check files incrementally as they
+              change.
+            </li>
+            <li>
+              <code>--deny-warnings</code> &mdash; exit with code <code>1</code>
+              if any warnings are reported.
+            </li>
+            <li>
+              <code>--stats</code> &mdash; print epistemic type-coverage
+              statistics.
+            </li>
+            <li>
+              <code>--format json</code> &mdash; emit machine-readable JSON
+              diagnostics (pair with <code>--dump-types</code> for inferred
+              types).
+            </li>
+            <li>
+              <code>--format sarif</code> &mdash; emit SARIF for GitHub Code
+              Scanning and CI pipelines.
+            </li>
+            <li>
+              <code>lyze explain &lt;file[:line:col]&gt;</code> &mdash; inspect
+              the inferred type, flow timeline, and epistemic coverage at any
+              position.
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>lyze &mdash; Fast type checker and LSP for plain JavaScript and HTML.</span>
+        <div class="footer-links">
+          <a href="https://github.com/guineapiet/lyze">GitHub</a>
+          <a href="https://github.com/guineapiet/lyze/blob/main/TYPE_FLOW_THEORY.md">TYPE_FLOW_THEORY.md</a>
+          <a href="https://github.com/guineapiet/lyze/blob/main/RESEARCH.md">RESEARCH.md</a>
+          <a href="https://github.com/guineapiet/lyze/blob/main/editors/nvim/lyze.lua">editors/nvim/lyze.lua</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module">
+      const buttons = document.querySelectorAll("[data-copy]");
+      for (const btn of buttons) {
+        btn.addEventListener("click", async () => {
+          const block = btn.closest(".code-block");
+          const code = block ? block.querySelector("pre code") : null;
+          if (!code || !navigator.clipboard) return;
+          const text = code.textContent ?? "";
+          try {
+            await navigator.clipboard.writeText(text);
+            const prev = btn.textContent;
+            btn.textContent = "Copied";
+            window.setTimeout(() => {
+              btn.textContent = prev ?? "Copy";
+            }, 1500);
+          } catch {
+            btn.textContent = "Copy failed";
+          }
+        });
+      }
+    </script>
+  </body>
+</html>
