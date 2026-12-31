@@ -26,6 +26,7 @@ fn check_js(src: &str, strict: bool) -> Vec<lyze_check::Diagnostic> {
         CheckOptions {
             strict,
             verify_invariants: false,
+            ..Default::default()
         },
     )
 }

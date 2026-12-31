@@ -40,6 +40,11 @@ fn collect_properties(
     let cloned = store.get(ty).clone();
     match cloned {
         Ty::Null | Ty::Undefined | Ty::Void | Ty::Never => {}
+        Ty::TypeParam(idx) => {
+            if let Some(bound) = store.type_param_bound(idx) {
+                collect_properties(store, bound, out, depth + 1);
+            }
+        }
         Ty::Union(members) => {
             for member in members {
                 collect_properties(store, member, out, depth + 1);

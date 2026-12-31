@@ -443,11 +443,8 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if !matches!(self.store.get(eval_res.ret), Ty::Unknown)
-            && (!matches!(self.store.get(eval_res.ret), Ty::Void)
-                || matches!(self.store.get(method_sig.ret), Ty::Void | Ty::Unknown))
-        {
-            return Some(eval_res.ret);
+        if let Some(clamped) = self.clamp_summary_return(summary, method_sig.ret, eval_res.ret) {
+            return Some(clamped);
         }
         Some(method_sig.ret)
     }

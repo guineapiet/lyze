@@ -205,6 +205,40 @@ impl<'a> SummaryCompiler<'a> {
 
         let _ = NanState::Absent;
 
+        let mut guard_syms = HashSet::new();
+        for &(g, _, _) in &returns {
+            new_bdd.collect_syms(g, &mut |s| {
+                guard_syms.insert(s);
+            });
+        }
+        let guarded_this_fields: HashSet<Box<str>> = guard_syms
+            .iter()
+            .filter_map(|s| match new_nodes.get(s.0 as usize) {
+                Some(SymNode::Prop { base, key })
+                    if matches!(new_nodes.get(base.0 as usize), Some(SymNode::This)) =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let ret_uses_guarded_or_mutated_this = returns.iter().any(|&(_, s, _)| {
+            sym_uses_this_field(
+                s,
+                &new_nodes,
+                &self.mutated_this_fields,
+                &guarded_this_fields,
+                0,
+            )
+        });
+        let has_opaque_return = self.has_opaque_return
+            || was_truncated
+            || self.capped
+            || ret_uses_guarded_or_mutated_this;
+        if ret_uses_guarded_or_mutated_this {
+            returns.clear();
+        }
+
         CompiledSummary {
             summary: super::super::ir::ExportedFnSummary {
                 nodes: new_nodes,
@@ -219,7 +253,7 @@ impl<'a> SummaryCompiler<'a> {
                 param_field_deltas: self.param_field_deltas,
                 this_field_deltas: self.this_field_deltas,
                 is_async: self.is_async,
-                has_opaque_return: self.has_opaque_return || was_truncated || self.capped,
+                has_opaque_return,
             },
             throw_messages: self.throw_messages,
             declared_throws,
@@ -325,4 +359,33 @@ fn compute_inferred_params(
         }
     }
     out
+}
+
+fn sym_uses_this_field(
+    sym: SymId,
+    nodes: &[SymNode],
+    mutated: &HashSet<Box<str>>,
+    guarded: &HashSet<Box<str>>,
+    depth: usize,
+) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match nodes.get(sym.0 as usize) {
+        Some(SymNode::Prop { base, key }) => {
+            if matches!(nodes.get(base.0 as usize), Some(SymNode::This))
+                && (mutated.contains(key) || guarded.contains(key))
+            {
+                return true;
+            }
+            sym_uses_this_field(*base, nodes, mutated, guarded, depth + 1)
+        }
+        Some(SymNode::Phi(arms)) => arms
+            .iter()
+            .any(|&(_, s)| sym_uses_this_field(s, nodes, mutated, guarded, depth + 1)),
+        Some(SymNode::Unary { arg, .. }) => {
+            sym_uses_this_field(*arg, nodes, mutated, guarded, depth + 1)
+        }
+        _ => false,
+    }
 }

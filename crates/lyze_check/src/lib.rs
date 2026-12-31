@@ -41,6 +41,8 @@ pub use lyze_types::EpistemicStats;
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CheckOptions {
     pub strict: bool,
+    pub strict_null: bool,
+    pub strict_throws: bool,
     pub verify_invariants: bool,
 }
 
@@ -187,6 +189,8 @@ fn check_file_impl(
                     resolve_unit_jsdoc_imports(db, file, &hir, host_ctx, &mut imported_nominals);
                 let infer_opts = InferOptions {
                     strict: options.strict,
+                    strict_null: options.strict_null,
+                    strict_throws: options.strict_throws,
                     env: env_kind,
                     file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),
@@ -307,6 +311,8 @@ fn infer_file_units_impl(
                 &hir,
                 &InferOptions {
                     strict: options.strict,
+                    strict_null: options.strict_null,
+                    strict_throws: options.strict_throws,
                     env: env_kind,
                     file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),

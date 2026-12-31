@@ -41,6 +41,11 @@ impl<'a> InferCtx<'a> {
             };
             arg_tys[idx] = self.infer_expr(a, env, ctx);
         }
+        let is_expected_throw = self.is_expected_throw_call(expr_id);
+        let prev_exp = self.in_expected_throw;
+        if is_expected_throw {
+            self.in_expected_throw = true;
+        }
         for idx in fn_indices {
             let a = arg_ids[idx];
             if let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone() {
@@ -59,6 +64,7 @@ impl<'a> InferCtx<'a> {
                 arg_tys[idx] = self.record_expr(a, ty);
             }
         }
+        self.in_expected_throw = prev_exp;
         if let Some(matched) = sigs.iter().find(|sig| self.sig_matches_args(sig, &arg_tys)) {
             return self.call_matched_overload_sig(
                 expr_id, callee, matched, args, &arg_tys, env, contextual,

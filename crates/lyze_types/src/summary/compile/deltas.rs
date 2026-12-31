@@ -49,6 +49,7 @@ impl<'a> SummaryCompiler<'a> {
                     }
                 }
                 if matches!(self.hir.exprs[object.0 as usize], Expr::This) {
+                    self.mutated_this_fields.insert(prop.clone());
                     self.this_field_syms.insert(prop.clone(), val);
                     let delta_opt = match self.nodes.get(val.0 as usize).cloned() {
                         Some(SymNode::Const(exp_ty))

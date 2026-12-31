@@ -12,6 +12,7 @@ impl<'a> InferCtx<'a> {
     pub(super) fn check_misused_promise(&mut self, test: ExprId, test_ty: crate::ty::TypeId) {
         if matches!(self.store.get(test_ty), Ty::Promise(_))
             && !matches!(self.hir.exprs[test.0 as usize], Expr::Await(_))
+            && !self.is_oob_undef_expr(test)
         {
             self.emit(
                 TypeDiagCode::MisusedPromise,

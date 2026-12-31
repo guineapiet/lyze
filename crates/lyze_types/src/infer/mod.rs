@@ -113,6 +113,8 @@ pub struct HtmlDomContext {
 #[derive(Clone, Debug)]
 pub struct InferOptions {
     pub strict: bool,
+    pub strict_null: bool,
+    pub strict_throws: bool,
     pub env: EnvKind,
     pub file_hash: u64,
     pub external_globals: Vec<(Box<str>, ExportedTy)>,
@@ -129,10 +131,18 @@ pub struct InferOptions {
     pub export_module: bool,
 }
 
+impl InferOptions {
+    pub fn strict_null(&self) -> bool {
+        self.strict || self.strict_null
+    }
+}
+
 impl Default for InferOptions {
     fn default() -> Self {
         Self {
             strict: false,
+            strict_null: false,
+            strict_throws: false,
             env: EnvKind::Browser,
             file_hash: 0,
             external_globals: Vec::new(),
@@ -175,6 +185,8 @@ pub struct UnitInferenceResult {
 const MAX_LIFECYCLE_LITERALS: usize = 4;
 
 type MethodThisWritesMap = FxHashMap<Box<str>, Option<FxHashSet<Box<str>>>>;
+
+pub(super) type ClassMethodJsDocs = (Vec<Box<str>>, Vec<(Box<str>, lyze_hir::JsDocInfo)>);
 
 pub(super) struct InferCtx<'a> {
     pub(super) hir: &'a HirUnit,
@@ -233,6 +245,8 @@ pub(super) struct InferCtx<'a> {
     pub(super) throws_stack: Vec<(Vec<TypeId>, bool)>,
     pub(super) declared_throws_stack: Vec<Vec<TypeId>>,
     pub(super) local_type_stack: Vec<FxHashMap<Box<str>, TypeId>>,
+    pub(super) template_bounds_stack: Vec<Vec<(u8, Option<TypeId>)>>,
+    pub(super) class_method_jsdocs: FxHashMap<crate::ty::NominalId, ClassMethodJsDocs>,
     pub(super) in_expected_throw: bool,
     pub(super) in_try_catch_depth: u32,
     pub(super) in_entrypoint_callback: bool,
@@ -261,7 +275,7 @@ pub(super) struct InferCtx<'a> {
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
     let mut store = TypeStore::new();
-    store.set_strict_mode(options.strict);
+    store.set_strict_mode(options.strict_null());
     let builtins = populate_builtins(&mut store, options.env);
     let mut globals = builtins.globals.clone();
     if !options.strict
@@ -388,6 +402,8 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         throws_stack: Vec::new(),
         declared_throws_stack: Vec::new(),
         local_type_stack: Vec::new(),
+        template_bounds_stack: Vec::new(),
+        class_method_jsdocs: FxHashMap::default(),
         in_expected_throw: false,
         in_try_catch_depth: 0,
         in_entrypoint_callback: false,
@@ -685,6 +701,10 @@ impl<'a> InferCtx<'a> {
         templates: &[Box<str>],
         defs: &[lyze_hir::JsDocTemplateDecl],
     ) {
+        let saved: Vec<(u8, Option<TypeId>)> = (0..templates.len())
+            .map(|idx| (idx as u8, self.store.type_param_bound(idx as u8)))
+            .collect();
+        self.template_bounds_stack.push(saved);
         self.push_template_scope(templates);
         for (idx, def) in defs.iter().enumerate() {
             if let Some(constraint) = &def.constraint {
@@ -700,10 +720,20 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn pop_template_scope(&mut self, templates: &[Box<str>]) {
-        if !templates.is_empty() {
+        if let Some(saved) = self.template_bounds_stack.pop() {
+            for (idx, prev) in saved {
+                if let Some(bound) = prev {
+                    self.store.set_type_param_bound(idx, bound);
+                } else {
+                    self.store.remove_type_param_bound(idx);
+                }
+            }
+        } else {
             for idx in 0..templates.len() {
                 self.store.remove_type_param_bound(idx as u8);
             }
+        }
+        if !templates.is_empty() {
             self.local_type_stack.pop();
         }
     }

@@ -69,6 +69,8 @@ fn process_embedded_script(
         &hir,
         &InferOptions {
             strict: options.strict,
+            strict_null: options.strict_null,
+            strict_throws: options.strict_throws,
             env: EnvKind::Browser,
             file_hash: crate::path_file_hash(db, file),
             external_globals,

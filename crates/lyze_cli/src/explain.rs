@@ -22,6 +22,12 @@ pub(crate) struct ExplainArgs {
     #[arg(long, help = "Enable strict checking mode")]
     pub(crate) strict: bool,
 
+    #[arg(long, help = "Enable strict null and undefined checking")]
+    pub(crate) strict_null: bool,
+
+    #[arg(long, help = "Enable strict ambient throw warnings")]
+    pub(crate) strict_throws: bool,
+
     #[arg(
         long,
         value_enum,
@@ -97,6 +103,8 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
 
     let options = CheckOptions {
         strict: args.strict,
+        strict_null: args.strict_null,
+        strict_throws: args.strict_throws,
         verify_invariants: false,
     };
     let report = explain_file(&db.snapshot(), file, loc, options);

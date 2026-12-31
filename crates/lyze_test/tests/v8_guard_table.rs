@@ -40,6 +40,7 @@ fn v8_guard_truth_table_soundness() {
     let opts = CheckOptions {
         strict: true,
         verify_invariants: true,
+        ..Default::default()
     };
     let _diags = check_file_with_options(&db, sf, opts);
 

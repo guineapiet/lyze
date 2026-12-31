@@ -744,6 +744,7 @@ fn mdn_cookbook_hover_gd_and_diagnostics_gate() {
             CheckOptions {
                 strict: false,
                 verify_invariants: true,
+                ..Default::default()
             },
         );
         for d in diags.iter().filter(|d| d.severity == Severity::Error) {

@@ -18,6 +18,7 @@ fn check_js(src: &str, strict: bool) -> Vec<&'static str> {
         CheckOptions {
             strict,
             verify_invariants: false,
+            ..Default::default()
         },
     )
     .into_iter()

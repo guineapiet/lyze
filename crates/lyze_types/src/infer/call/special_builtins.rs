@@ -25,29 +25,41 @@ impl<'a> InferCtx<'a> {
             prop,
         } = target;
 
-        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
-            && &*self.hir.references[ref_id.0 as usize].name == "document"
-            && self.hir.references[ref_id.0 as usize].resolved.is_none()
-            && prop == "createElementNS"
+        if prop == "createElementNS"
             && args.len() >= 2
-            && let Expr::Str(ns) = self.hir.exprs[args[0].0 as usize].clone()
-            && let Expr::Str(tag) = self.hir.exprs[args[1].0 as usize].clone()
-            && &*ns == "http://www.w3.org/2000/svg"
+            && (self.is_document_type(recv_ty)
+                || matches!(
+                    &self.hir.exprs[receiver.0 as usize],
+                    Expr::Ident { ref_id }
+                        if &*self.hir.references[ref_id.0 as usize].name == "document"
+                            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+                ))
         {
+            let mut arg_tys = Vec::with_capacity(args.len());
             for &arg in args {
-                let _ = self.infer_expr(arg, env, None);
+                arg_tys.push(self.infer_expr(arg, env, None));
             }
             if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
                 self.record_expr(callee, mty);
             }
-            if let Some(elem_ty) =
-                crate::stdlib_bridge::svg_tag_name_element_type(&mut self.store, &tag)
+            if let (Ty::StringLiteral(ns), Ty::StringLiteral(tag)) = (
+                self.store.get(arg_tys[0]).clone(),
+                self.store.get(arg_tys[1]).clone(),
+            ) && &*ns == "http://www.w3.org/2000/svg"
             {
-                return Some(elem_ty);
+                if let Some(elem_ty) =
+                    crate::stdlib_bridge::svg_tag_name_element_type(&mut self.store, &tag)
+                {
+                    return Some(elem_ty);
+                }
+                return Some(crate::stdlib_bridge::ensure_stdlib_nominal(
+                    &mut self.store,
+                    "SVGElement",
+                ));
             }
             return Some(crate::stdlib_bridge::ensure_stdlib_nominal(
                 &mut self.store,
-                "SVGElement",
+                "Element",
             ));
         }
 
@@ -182,7 +194,11 @@ impl<'a> InferCtx<'a> {
                     Ok(_) => {
                         self.call_throws
                             .insert(expr_id, crate::summary::CallThrowInfo::Never);
-                        return Some(TypeStore::UNKNOWN);
+                        return Some(if self.options.strict_null() {
+                            TypeStore::UNKNOWN
+                        } else {
+                            TypeStore::ANY
+                        });
                     }
                 }
             }
@@ -192,6 +208,9 @@ impl<'a> InferCtx<'a> {
             {
                 if !sig.throws.is_empty() {
                     self.record_declared_sync_throws(expr_id, &sig.throws);
+                }
+                if matches!(self.store.get(sig.ret), Ty::Unknown) && !self.options.strict_null() {
+                    return Some(TypeStore::ANY);
                 }
                 return Some(sig.ret);
             }

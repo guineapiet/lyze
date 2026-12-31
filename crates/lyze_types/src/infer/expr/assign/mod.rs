@@ -269,7 +269,14 @@ impl<'a> InferCtx<'a> {
                                     p.name == prop
                                         && matches!(self.store.get(p.ty), Ty::Null | Ty::Undefined)
                                 });
-                            let merged = if is_non_nominal_placeholder_upgrade {
+                            let already_covered = obj
+                                .properties
+                                .iter()
+                                .find(|p| p.name == prop)
+                                .is_some_and(|p| self.store.is_assignable(val_ty, p.ty));
+                            let merged = if already_covered {
+                                obj_ty
+                            } else if is_non_nominal_placeholder_upgrade {
                                 let mut upgraded = obj.clone();
                                 if let Some(p) =
                                     upgraded.properties.iter_mut().find(|p| p.name == prop)
@@ -559,7 +566,17 @@ impl<'a> InferCtx<'a> {
                             Ty::StringLiteral(key) => {
                                 self.store.merge_object_prop(obj_ty, &key, widened)
                             }
-                            _ => self.store.set_object_index_sig(obj_ty, widened),
+                            _ => {
+                                let idx_covered = matches!(
+                                    self.store.get(obj_ty),
+                                    Ty::Object(o) if o.string_index.is_some_and(|si| self.store.is_assignable(val_ty, si))
+                                );
+                                if idx_covered {
+                                    obj_ty
+                                } else {
+                                    self.store.set_object_index_sig(obj_ty, widened)
+                                }
+                            }
                         };
                         self.assign_binding_both(env, b, updated);
                     }

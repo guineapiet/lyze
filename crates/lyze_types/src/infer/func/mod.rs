@@ -320,6 +320,38 @@ impl<'a> InferCtx<'a> {
             let seed_fn_ty = self.store.function(seed_sig);
             self.define_binding_both(&mut fn_env, fn_b, seed_fn_ty);
         }
+        if let Some(exp_ret) = body_expected_ret
+            && matches!(self.store.get(exp_ret), Ty::Array(_))
+            && !func.body.is_empty()
+        {
+            for &sid in &func.body {
+                if let lyze_hir::Stmt::Return(Some(ret_e)) = self.hir.stmts[sid.0 as usize]
+                    && let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[ret_e.0 as usize]
+                    && let Some(rb) = self.hir.references[ref_id.0 as usize].resolved
+                    && !self
+                        .jsdoc_map
+                        .get(&rb)
+                        .is_some_and(|j| j.type_ann.is_some())
+                {
+                    let is_empty_arr = func.body.iter().any(|&dsid| {
+                        let lyze_hir::Stmt::VarDecl { declarators, .. } =
+                            &self.hir.stmts[dsid.0 as usize]
+                        else {
+                            return false;
+                        };
+                        declarators.iter().any(|d| {
+                            matches!(d.pattern, lyze_hir::Pattern::Ident(db) if db == rb)
+                                && d.init.is_some_and(|ie| {
+                                    matches!(&self.hir.exprs[ie.0 as usize], lyze_hir::Expr::Array(items) if items.is_empty())
+                                })
+                        })
+                    });
+                    if is_empty_arr {
+                        self.annotated_var_types.insert(rb, exp_ret);
+                    }
+                }
+            }
+        }
         if let Some(expr_body) = func.expr_body {
             let raw_ty = if body_expected_ret.is_none() {
                 self.infer_return_expr_with_tuple(expr_body, &mut fn_env, None)

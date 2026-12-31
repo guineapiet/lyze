@@ -107,6 +107,15 @@ pub(super) fn property_key_static_name(key: &PropertyKey<'_>) -> Option<Box<str>
                     .map(|r| r.as_str().into())
                     .unwrap_or_else(|| n.value.to_string().into()),
             ),
+            Expression::StaticMemberExpression(mem) => {
+                if let Expression::Identifier(obj) = &mem.object
+                    && obj.name.as_str() == "Symbol"
+                {
+                    Some(format!("[Symbol.{}]", mem.property.name.as_str()).into())
+                } else {
+                    None
+                }
+            }
             _ => None,
         },
     }

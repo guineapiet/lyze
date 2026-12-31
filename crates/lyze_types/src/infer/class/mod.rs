@@ -1,5 +1,6 @@
 mod ctor;
 mod harvest;
+mod inherit;
 mod methods;
 mod skeleton;
 mod statics;
@@ -178,6 +179,7 @@ impl<'a> InferCtx<'a> {
                     }
                 }
             }
+            self.specialize_inherited_utility_methods(nom, parent_nom, &mut instance_props);
         }
 
         let mut literal_init_fields: BTreeMap<Box<str>, TypeId> = BTreeMap::new();
@@ -373,6 +375,7 @@ impl<'a> InferCtx<'a> {
                     f_entry.ty = bound_ty;
                 }
             }
+            self.specialize_inherited_utility_methods(nom, parent_nom, &mut instance_props);
         }
 
         self.finalize_placeholder_null_fields(
@@ -429,6 +432,16 @@ impl<'a> InferCtx<'a> {
         ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
         let ctor_ty = self.build_ctor_ty(&static_props, ctor_sig);
 
+        if !class_templates.is_empty() {
+            let method_jsdocs: Vec<(Box<str>, lyze_hir::JsDocInfo)> = class
+                .methods
+                .iter()
+                .filter(|m| !m.is_static)
+                .filter_map(|m| m.jsdoc.as_ref().map(|j| (m.name.clone(), j.clone())))
+                .collect();
+            self.class_method_jsdocs
+                .insert(nom, (class_templates.clone(), method_jsdocs));
+        }
         self.pop_template_scope(&class_templates);
         if let Some(b) = class.name {
             self.class_instances.insert(b, final_inst);

@@ -57,6 +57,7 @@ fn cjs_exports_and_require_propagate_nullable_param_readonly_and_throws() {
         CheckOptions {
             strict: false,
             verify_invariants: false,
+            ..Default::default()
         },
     );
     let codes: Vec<&str> = diags.iter().map(|d| d.code).collect();
@@ -79,6 +80,7 @@ fn cjs_exports_and_require_propagate_nullable_param_readonly_and_throws() {
         CheckOptions {
             strict: true,
             verify_invariants: false,
+            ..Default::default()
         },
     );
     let strict_codes: Vec<&str> = strict_diags.iter().map(|d| d.code).collect();

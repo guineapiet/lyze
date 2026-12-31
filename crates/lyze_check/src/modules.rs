@@ -352,6 +352,8 @@ pub fn module_summary<'db>(
         &hir,
         &InferOptions {
             strict: false,
+            strict_null: false,
+            strict_throws: false,
             env,
             file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),
@@ -530,6 +532,8 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
         &hir,
         &InferOptions {
             strict: false,
+            strict_null: false,
+            strict_throws: false,
             env: EnvKind::Browser,
             file_hash: path_file_hash(db, file),
             external_globals: Vec::new(),

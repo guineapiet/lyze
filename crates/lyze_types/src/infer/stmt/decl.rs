@@ -17,7 +17,11 @@ impl<'a> InferCtx<'a> {
             };
             let annotated_ty = jsdoc
                 .and_then(|j| j.type_ann.as_ref())
-                .map(|expr| self.eval_type(expr));
+                .map(|expr| self.eval_type(expr))
+                .or_else(|| match &decl.pattern {
+                    Pattern::Ident(b) => self.annotated_var_types.get(b).copied(),
+                    _ => None,
+                });
 
             let init_ty = if let Some(init_expr) = decl.init {
                 if let Expr::Function(func) = self.hir.exprs[init_expr.0 as usize].clone() {
@@ -90,6 +94,7 @@ impl<'a> InferCtx<'a> {
                 }
                 if let Some(init_expr) = decl.init
                     && !self.store.is_assignable(init_ty, expected_ty)
+                    && (self.options.strict || !matches!(self.store.get(init_ty), Ty::Unknown))
                 {
                     self.emit(
                         TypeDiagCode::TypeMismatch,

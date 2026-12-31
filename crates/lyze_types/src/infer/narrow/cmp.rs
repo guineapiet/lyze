@@ -449,6 +449,9 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn filter_array_type(&mut self, cur: TypeId) -> TypeId {
+        if matches!(self.store.get(cur), Ty::Dynamic(_)) {
+            return self.store.array(cur);
+        }
         let arr_top = self.store.array(TypeStore::UNKNOWN);
         let met = self.store.meet(cur, arr_top);
         if met == TypeStore::NEVER && !matches!(self.store.get(cur), Ty::Union(_) | Ty::Never) {

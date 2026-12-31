@@ -380,7 +380,7 @@ pub(super) fn build_dom_overlay(
             opt_param("space", num_or_str),
         ],
         str_,
-        vec![type_err],
+        vec![],
     );
     let json_ty = overlay_nominal_props(
         store,

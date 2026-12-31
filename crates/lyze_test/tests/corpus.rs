@@ -199,6 +199,7 @@ console.log(color);
     let check_opts = CheckOptions {
         strict: false,
         verify_invariants: true,
+        ..Default::default()
     };
 
     for (path, sf) in &registered {

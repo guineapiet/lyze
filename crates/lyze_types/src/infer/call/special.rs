@@ -433,7 +433,8 @@ impl<'a> InferCtx<'a> {
                 if self.check_frozen_mutation(expr_id, receiver, prop, env) {
                     return Some(TypeStore::NEVER);
                 }
-                let has_type_ann = self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some());
+                let has_type_ann = self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some())
+                    || self.annotated_var_types.contains_key(&b);
                 let elem_ctx = (has_type_ann
                     && !matches!(
                         self.store.get(elem_ty),

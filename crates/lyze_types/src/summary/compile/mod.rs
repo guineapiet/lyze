@@ -3,7 +3,7 @@ mod finish;
 mod havoc;
 mod slice;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -42,6 +42,7 @@ pub(super) struct SummaryCompiler<'a> {
     param_bindings: FxHashMap<BindingId, u16>,
     local_syms: FxHashMap<BindingId, SymId>,
     this_field_syms: BTreeMap<Box<str>, SymId>,
+    mutated_this_fields: HashSet<Box<str>>,
     this_field_deltas: HeapDelta,
     param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
     branch_field_deltas: Vec<(GuardId, HeapDelta)>,
@@ -94,6 +95,7 @@ impl<'a> SummaryCompiler<'a> {
             param_bindings,
             local_syms,
             this_field_syms: BTreeMap::new(),
+            mutated_this_fields: HashSet::new(),
             this_field_deltas: Vec::new(),
             param_field_deltas: Vec::new(),
             branch_field_deltas: Vec::new(),

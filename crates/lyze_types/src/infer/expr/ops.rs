@@ -594,15 +594,19 @@ impl<'a> InferCtx<'a> {
             Expr::Index { object, .. } => {
                 let obj_ty = self.expr_types[object.0 as usize];
                 self.is_array_like_ty(obj_ty)
+                    || matches!(self.store.get(obj_ty), Ty::Object(o) if o.string_index.is_some())
             }
             Expr::Call { callee, .. } => {
                 let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] else {
                     return false;
                 };
+                let obj_ty = self.expr_types[object.0 as usize];
+                if prop.as_ref() == "get" && matches!(self.store.get(obj_ty), Ty::Map(_, _)) {
+                    return true;
+                }
                 if !matches!(prop.as_ref(), "pop" | "shift" | "at") {
                     return false;
                 }
-                let obj_ty = self.expr_types[object.0 as usize];
                 self.is_array_like_ty(obj_ty)
             }
             _ => false,

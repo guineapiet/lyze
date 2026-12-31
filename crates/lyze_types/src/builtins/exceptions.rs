@@ -58,7 +58,6 @@ fn resolve_err_types(store: &TypeStore, names: &[&str]) -> Vec<TypeId> {
 fn member_throws(iface_name: &str, member_name: &str) -> &'static [&'static str] {
     match (iface_name, member_name) {
         ("JSON", "parse") => &["SyntaxError"],
-        ("JSON", "stringify") => &["TypeError"],
         ("Storage", "setItem") => &["QuotaExceededError"],
         ("DOMParser", "parseFromString") => &["TypeError"],
         ("TextDecoder", "decode") => &["TypeError"],

@@ -266,7 +266,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn clamp_summary_return(
+    pub(in crate::infer) fn clamp_summary_return(
         &mut self,
         summary: &crate::summary::ExportedFnSummary,
         inst_ret: TypeId,
@@ -287,9 +287,18 @@ impl<'a> InferCtx<'a> {
         let eval_is_unknown_promise = matches!(
             (self.store.get(summary_ret), self.store.get(inst_ret)),
             (Ty::Promise(ei), Ty::Promise(si))
-                if (matches!(self.store.get(*ei), Ty::Unknown) || self.store.is_gradual(*ei))
+                if (matches!(self.store.get(*ei), Ty::Unknown)
+                    || matches!(self.store.get(*ei), Ty::Union(ms) if ms.iter().any(|&m| matches!(self.store.get(m), Ty::Unknown)))
+                    || self.store.is_gradual(*ei))
                     && !matches!(self.store.get(*si), Ty::Unknown)
         );
+        let eval_is_empty_never_array = matches!(
+            (self.store.get(summary_ret), self.store.get(inst_ret)),
+            (Ty::Array(elem), Ty::Array(_)) if matches!(self.store.get(*elem), Ty::Never)
+        );
+        if eval_is_empty_never_array {
+            return Some(inst_ret);
+        }
         if eval_is_unknown_promise
             || matches!(self.store.get(summary_ret), Ty::Unknown)
             || (eval_has_void && !sig_has_void_or_undef)
@@ -298,6 +307,16 @@ impl<'a> InferCtx<'a> {
         }
         if summary.has_opaque_return && matches!(self.store.get(inst_ret), Ty::Union(_)) {
             return Some(inst_ret);
+        }
+        if let (Ty::Promise(ei), Ty::Promise(si)) = (
+            self.store.get(summary_ret).clone(),
+            self.store.get(inst_ret).clone(),
+        ) {
+            let inner_has_unknown = matches!(self.store.get(ei), Ty::Unknown)
+                || matches!(self.store.get(ei), Ty::Union(ms) if ms.iter().any(|&m| matches!(self.store.get(m), Ty::Unknown)));
+            if inner_has_unknown && !matches!(self.store.get(si), Ty::Unknown) {
+                return Some(inst_ret);
+            }
         }
         if let (Ty::Object(mut eval_obj), Ty::Object(sig_obj)) = (
             self.store.get(summary_ret).clone(),

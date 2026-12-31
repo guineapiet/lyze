@@ -367,7 +367,7 @@ impl<'a> InferCtx<'a> {
     ) -> TypeId {
         match self.store.get(obj_ty).clone() {
             Ty::Array(elem) => {
-                if self.options.strict {
+                if self.options.strict_null() {
                     self.store.union([elem, TypeStore::UNDEFINED])
                 } else {
                     elem

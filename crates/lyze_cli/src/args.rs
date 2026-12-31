@@ -41,6 +41,12 @@ pub(crate) struct CheckArgs {
     #[arg(long, help = "Enable strict checking mode")]
     pub(crate) strict: bool,
 
+    #[arg(long, help = "Enable strict null and undefined checking")]
+    pub(crate) strict_null: bool,
+
+    #[arg(long, help = "Enable strict ambient throw warnings")]
+    pub(crate) strict_throws: bool,
+
     #[arg(short, long, help = "Suppress summary lines")]
     pub(crate) quiet: bool,
 
