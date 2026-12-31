@@ -159,7 +159,15 @@ impl<'a> InferCtx<'a> {
                 }
                 &ObjectProp::Computed { key, value } => {
                     let key_ty = self.infer_expr(key, env, None);
-                    let val_ty = self.infer_expr(value, env, None);
+                    let key_name = match self.store.get(key_ty).clone() {
+                        Ty::StringLiteral(name) => Some(name),
+                        _ => None,
+                    };
+                    let exp_val = match (contextual, key_name.as_deref()) {
+                        (Some(ctx), Some(name)) => self.expected_prop_ty(ctx, name),
+                        _ => None,
+                    };
+                    let val_ty = self.infer_expr(value, env, exp_val);
                     let has_explicit_cast = self
                         .expr_jsdoc
                         .get(&value)
@@ -169,7 +177,7 @@ impl<'a> InferCtx<'a> {
                     } else {
                         self.store.widen_union_literals(val_ty)
                     };
-                    if let Ty::StringLiteral(name) = self.store.get(key_ty).clone() {
+                    if let Some(name) = key_name {
                         map.insert(name, widened);
                     } else {
                         index_sig = Some(match index_sig {

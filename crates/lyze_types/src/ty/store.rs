@@ -388,6 +388,40 @@ impl TypeStore {
         self.intern(Ty::Array(elem))
     }
 
+    pub fn readonly_array(&mut self, elem: TypeId) -> TypeId {
+        let nom = self
+            .stdlib_nominal_by_name("ReadonlyArray")
+            .unwrap_or_else(|| self.new_stdlib_nominal("ReadonlyArray", None));
+        self.intern(Ty::Object(ObjectTy {
+            properties: vec![PropTy {
+                name: "length".into(),
+                ty: Self::NUMBER,
+                optional: false,
+                readonly: true,
+                visibility: PropVisibility::Public,
+            }],
+            string_index: None,
+            number_index: Some(elem),
+            nominal: Some(nom),
+            open: false,
+            null_proto: false,
+            frozen: true,
+            init_fields: Vec::new(),
+        }))
+    }
+
+    pub fn readonly_array_elem(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(id) {
+            Ty::Object(o)
+                if o.nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray") =>
+            {
+                o.number_index
+            }
+            _ => None,
+        }
+    }
+
     pub fn promise(&mut self, inner: TypeId) -> TypeId {
         self.intern(Ty::Promise(inner))
     }

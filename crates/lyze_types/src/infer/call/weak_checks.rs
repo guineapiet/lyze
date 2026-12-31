@@ -91,7 +91,8 @@ impl<'a> InferCtx<'a> {
         ctor_name: &str,
         args: &[ExprId],
         arg_tys: &[TypeId],
-    ) {
+    ) -> bool {
+        let mut emitted = false;
         match ctor_name {
             "WeakRef" => {
                 if let (Some(&e), Some(&t)) = (args.first(), arg_tys.first())
@@ -106,6 +107,7 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                    emitted = true;
                 }
             }
             "FinalizationRegistry" => {
@@ -121,6 +123,7 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                    emitted = true;
                 }
             }
             "Proxy" => {
@@ -136,6 +139,7 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                    emitted = true;
                 }
                 if let (Some(&e), Some(&t)) = (args.get(1), arg_tys.get(1))
                     && self.is_definitely_primitive_including_symbol(t)
@@ -149,6 +153,7 @@ impl<'a> InferCtx<'a> {
                         ),
                         None,
                     );
+                    emitted = true;
                 }
             }
             "WeakMap" => {
@@ -171,6 +176,7 @@ impl<'a> InferCtx<'a> {
                                 ),
                                 None,
                             );
+                            emitted = true;
                         }
                     }
                 }
@@ -193,6 +199,7 @@ impl<'a> InferCtx<'a> {
                                 ),
                                 None,
                             );
+                            emitted = true;
                         }
                     }
                 }
@@ -200,5 +207,6 @@ impl<'a> InferCtx<'a> {
             _ => {}
         }
         let _ = TypeStore::UNKNOWN;
+        emitted
     }
 }

@@ -269,29 +269,91 @@ impl<'a> InferCtx<'a> {
                 collect_expr_subtree(self.hir, eb, &mut body_exprs);
             }
             let mut resolved_tys = Vec::new();
+            let mut consumed_resolve_ids = rustc_hash::FxHashSet::default();
             let mut escaped = false;
-            for eid in body_exprs {
+            for &eid in &body_exprs {
                 if let Expr::Call {
                     callee: c, args: a, ..
                 } = &self.hir.exprs[eid.0 as usize]
-                    && let Expr::Ident { ref_id } = &self.hir.exprs[c.0 as usize]
-                    && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
                 {
-                    if let Some(first) = a.first() {
-                        let t = self.expr_types[first.expr_id().0 as usize];
-                        if t != TypeStore::UNKNOWN && t != TypeStore::ERROR {
-                            let unwrapped = match self.store.get(t) {
-                                Ty::Promise(inner) => *inner,
-                                _ => self.store.widen_union_literals(t),
-                            };
-                            resolved_tys.push(unwrapped);
+                    if let Expr::Ident { ref_id } = &self.hir.exprs[c.0 as usize]
+                        && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
+                    {
+                        consumed_resolve_ids.insert(*c);
+                        if let Some(first) = a.first() {
+                            let t = self.expr_types[first.expr_id().0 as usize];
+                            if t != TypeStore::UNKNOWN && t != TypeStore::ERROR {
+                                let unwrapped = match self.store.get(t) {
+                                    Ty::Promise(inner) => *inner,
+                                    _ => self.store.widen_union_literals(t),
+                                };
+                                resolved_tys.push(unwrapped);
+                            } else {
+                                escaped = true;
+                            }
                         } else {
-                            escaped = true;
+                            resolved_tys.push(TypeStore::VOID);
                         }
-                    } else {
-                        resolved_tys.push(TypeStore::VOID);
+                    } else if let Expr::Member {
+                        object: arr, prop, ..
+                    } = &self.hir.exprs[c.0 as usize]
+                        && matches!(prop.as_ref(), "push" | "unshift")
+                    {
+                        let arr_ty = self.expr_types[arr.0 as usize];
+                        if let Some(elem_ty) = self.store.iterable_elem_ty(arr_ty) {
+                            let elem_ty = self.store.hydrate_nominal_object(elem_ty);
+                            for arg in a {
+                                let ae = arg.expr_id();
+                                if let Expr::Ident { ref_id } = &self.hir.exprs[ae.0 as usize]
+                                    && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
+                                    && let Ty::Callable(cb) = self.store.get(elem_ty)
+                                    && let Some(sig) = cb.call_sigs.first()
+                                    && let Some(p0) = sig.params.first()
+                                    && p0.ty != TypeStore::UNKNOWN
+                                    && p0.ty != TypeStore::ERROR
+                                {
+                                    consumed_resolve_ids.insert(ae);
+                                    let unwrapped = match self.store.get(p0.ty) {
+                                        Ty::Promise(inner) => *inner,
+                                        _ => p0.ty,
+                                    };
+                                    resolved_tys.push(unwrapped);
+                                } else if let Expr::Object(props) = &self.hir.exprs[ae.0 as usize]
+                                    && let Ty::Object(obj) = self.store.get(elem_ty)
+                                {
+                                    for p in props {
+                                        if let lyze_hir::ObjectProp::Prop { key, value, .. } = p
+                                            && let Expr::Ident { ref_id } =
+                                                &self.hir.exprs[value.0 as usize]
+                                            && self.hir.references[ref_id.0 as usize].resolved
+                                                == Some(rb)
+                                            && let Some(op) = obj
+                                                .properties
+                                                .iter()
+                                                .find(|op| op.name.as_ref() == key.as_ref())
+                                            && let Ty::Callable(cb) = self.store.get(op.ty)
+                                            && let Some(sig) = cb.call_sigs.first()
+                                            && let Some(p0) = sig.params.first()
+                                            && p0.ty != TypeStore::UNKNOWN
+                                            && p0.ty != TypeStore::ERROR
+                                        {
+                                            consumed_resolve_ids.insert(*value);
+                                            let unwrapped = match self.store.get(p0.ty) {
+                                                Ty::Promise(inner) => *inner,
+                                                _ => p0.ty,
+                                            };
+                                            resolved_tys.push(unwrapped);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                } else if let Expr::Ident { ref_id } = &self.hir.exprs[eid.0 as usize]
+                }
+            }
+            for &eid in &body_exprs {
+                if !consumed_resolve_ids.contains(&eid)
+                    && let Expr::Ident { ref_id } = &self.hir.exprs[eid.0 as usize]
                     && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
                 {
                     escaped = true;
@@ -337,33 +399,6 @@ impl<'a> InferCtx<'a> {
     ) -> Option<TypeId> {
         let &target_expr = args.first()?;
         let target_ty = self.infer_expr(target_expr, env, None);
-        if matches!(
-            self.store.get(target_ty),
-            Ty::String
-                | Ty::StringLiteral(_)
-                | Ty::RefinedString(_)
-                | Ty::Number
-                | Ty::NumberLiteral(_)
-                | Ty::RefinedNumber(_)
-                | Ty::Boolean
-                | Ty::BoolLiteral(_)
-                | Ty::BigInt
-                | Ty::RefinedBigInt(_)
-                | Ty::Symbol
-                | Ty::RefinedSymbol(_)
-                | Ty::Null
-                | Ty::Undefined
-        ) {
-            self.emit(
-                crate::infer::TypeDiagCode::TypeMismatch,
-                target_expr,
-                format!(
-                    "Argument of type `{}` is not assignable to parameter of type `object`",
-                    self.store.display(target_ty)
-                ),
-                None,
-            );
-        }
         let handler_ctx = self.build_proxy_handler_ctx(target_ty);
         let handler_expr = args.get(1).copied();
         let (effective_handler_expr, handler_ty) = if let Some(he) = handler_expr {

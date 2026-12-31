@@ -132,6 +132,7 @@ pub(super) struct FlowEnv {
     pub(super) path_narrowings: FxHashMap<AccessPath, TypeId>,
     pub(super) path_aliases: FxHashMap<BindingId, PathAlias>,
     pub(super) path_upper_bounds: Vec<PathUpperBound>,
+    pub(super) len_equiv: Vec<(AccessPath, AccessPath)>,
     pub(super) flag_implications: Vec<FlagImplication>,
     pub(super) predicate_aliases: FxHashMap<BindingId, StoredPredicate>,
     pub(super) regex_last_index_set: FxHashSet<BindingId>,
@@ -150,6 +151,7 @@ impl FlowEnv {
             && self.regex_last_index_set == other.regex_last_index_set
             && self.map_has_facts == other.map_has_facts
             && self.path_upper_bounds == other.path_upper_bounds
+            && self.len_equiv == other.len_equiv
             && (Arc::ptr_eq(&self.heap, &other.heap) || self.heap == other.heap)
     }
 
@@ -161,6 +163,7 @@ impl FlowEnv {
             path_narrowings: FxHashMap::default(),
             path_aliases: FxHashMap::default(),
             path_upper_bounds: Vec::new(),
+            len_equiv: Vec::new(),
             flag_implications: Vec::new(),
             predicate_aliases: FxHashMap::default(),
             regex_last_index_set: FxHashSet::default(),
@@ -230,6 +233,8 @@ impl FlowEnv {
         self.path_narrowings.retain(|k, _| !k.starts_with(prefix));
         self.path_upper_bounds
             .retain(|u| !u.arr_path.starts_with(prefix));
+        self.len_equiv
+            .retain(|(a, b)| !a.starts_with(prefix) && !b.starts_with(prefix));
         self.map_has_facts
             .retain(|(recv, _)| !recv.starts_with(prefix));
     }
@@ -239,13 +244,28 @@ impl FlowEnv {
             .retain(|k, _| !k.is_strict_child_of(prefix));
         self.path_upper_bounds
             .retain(|u| !u.arr_path.starts_with(prefix));
+        self.len_equiv
+            .retain(|(a, b)| !a.starts_with(prefix) && !b.starts_with(prefix));
     }
 
     pub(super) fn invalidate_root(&mut self, root: &AccessRoot) {
         self.path_narrowings.retain(|k, _| &k.root != root);
         self.path_upper_bounds.retain(|u| &u.arr_path.root != root);
+        self.len_equiv
+            .retain(|(a, b)| &a.root != root && &b.root != root);
         self.map_has_facts
             .retain(|(recv, key)| &recv.root != root && !key.references_root(root));
+    }
+
+    pub(super) fn record_len_equiv(&mut self, a: AccessPath, b: AccessPath) {
+        if a != b
+            && !self
+                .len_equiv
+                .iter()
+                .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a))
+        {
+            self.len_equiv.push((a, b));
+        }
     }
 
     pub(super) fn record_map_has(
@@ -559,6 +579,15 @@ impl FlowEnv {
             path_narrowings,
             path_aliases,
             path_upper_bounds,
+            len_equiv: if self.len_equiv.is_empty() || other.len_equiv.is_empty() {
+                Vec::new()
+            } else {
+                self.len_equiv
+                    .iter()
+                    .filter(|p| other.len_equiv.contains(p))
+                    .cloned()
+                    .collect()
+            },
             flag_implications,
             predicate_aliases,
             regex_last_index_set,
@@ -590,8 +619,10 @@ impl<'a> InferCtx<'a> {
         for i in 0..len {
             let a = entry.bindings[i];
             let b = back.bindings[i];
-            let joined = if a == b {
+            let joined = if a == b || b == TypeStore::NEVER {
                 a
+            } else if a == TypeStore::NEVER {
+                b
             } else if let (Some(na), Some(nb)) =
                 (self.store.as_num_domain(a), self.store.as_num_domain(b))
             {
@@ -740,6 +771,16 @@ impl<'a> InferCtx<'a> {
             path_narrowings,
             path_aliases,
             path_upper_bounds,
+            len_equiv: if entry.len_equiv.is_empty() || back.len_equiv.is_empty() {
+                Vec::new()
+            } else {
+                entry
+                    .len_equiv
+                    .iter()
+                    .filter(|p| back.len_equiv.contains(p))
+                    .cloned()
+                    .collect()
+            },
             flag_implications,
             predicate_aliases,
             regex_last_index_set,

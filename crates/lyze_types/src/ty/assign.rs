@@ -388,6 +388,34 @@ impl TypeStore {
             (Ty::Array(se), Ty::Array(de)) => {
                 self.is_assignable_inner(*se, *de, visited, depth + 1)
             }
+            (Ty::Array(se), Ty::Object(do_))
+                if do_
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(de) = do_.number_index =>
+            {
+                self.is_assignable_inner(*se, de, visited, depth + 1)
+            }
+            (Ty::Tuple(se), Ty::Object(do_))
+                if do_
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(de) = do_.number_index =>
+            {
+                se.iter()
+                    .all(|&a| self.is_assignable_inner(a, de, visited, depth + 1))
+            }
+            (Ty::Object(so), Ty::Object(do_))
+                if so
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && do_
+                        .nominal
+                        .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let (Some(se), Some(de)) = (so.number_index, do_.number_index) =>
+            {
+                self.is_assignable_inner(se, de, visited, depth + 1)
+            }
             (Ty::Tuple(se), Ty::Tuple(de)) => {
                 se.len() == de.len()
                     && se

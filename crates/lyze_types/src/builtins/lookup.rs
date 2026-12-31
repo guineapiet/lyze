@@ -80,6 +80,26 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
         Ty::Set(v) => lookup_set_member(store, v, prop_name)
             .or_else(|| materialize_stdlib_member(store, "Set", prop_name)),
         Ty::Object(obj) => {
+            if let Some(nom) = obj.nominal
+                && store.nominal_name(nom) == "ReadonlyArray"
+                && let Some(elem) = obj.number_index
+            {
+                if matches!(
+                    prop_name,
+                    "push"
+                        | "pop"
+                        | "shift"
+                        | "unshift"
+                        | "splice"
+                        | "sort"
+                        | "reverse"
+                        | "fill"
+                        | "copyWithin"
+                ) {
+                    return None;
+                }
+                return lookup_array_member(store, elem, prop_name);
+            }
             if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop_name) {
                 if matches!(p.ty, TypeStore::UNKNOWN | TypeStore::DYNAMIC_UNRESOLVED)
                     && let Some(nom) = obj.nominal

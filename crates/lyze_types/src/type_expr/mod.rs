@@ -158,10 +158,14 @@ pub(crate) fn eval_type_expr_cached(
         }
         TypeExpr::Readonly(inner) => {
             let t = rec(store, inner, unsupported_count, cache);
-            transform_object_props(store, t, |p| PropTy {
-                readonly: true,
-                ..p
-            })
+            if let Ty::Array(elem) = store.get(t).clone() {
+                store.readonly_array(elem)
+            } else {
+                transform_object_props(store, t, |p| PropTy {
+                    readonly: true,
+                    ..p
+                })
+            }
         }
         TypeExpr::Pick(target, keys) => {
             let t = rec(store, target, unsupported_count, cache);
@@ -410,7 +414,7 @@ pub(crate) fn eval_type_expr_cached(
                 "NoInfer" => return elem_or_unknown(store, args, unsupported_count, cache),
                 "ReadonlyArray" => {
                     let elem = elem_or_unknown(store, args, unsupported_count, cache);
-                    return store.array(elem);
+                    return store.readonly_array(elem);
                 }
                 "ReadonlyMap" => {
                     let k = args.first().map_or(TypeStore::UNKNOWN, |a| {

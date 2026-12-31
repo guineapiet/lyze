@@ -154,9 +154,13 @@ pub(super) fn resolve_builtin_type(name: Box<str>, args: Vec<TypeExpr>) -> TypeE
         "object" | "Object" => TypeExpr::ObjectKind,
         "true" => TypeExpr::BoolLit(true),
         "false" => TypeExpr::BoolLit(false),
-        "Array" | "ReadonlyArray" => {
+        "Array" => {
             let elem = args.into_iter().next().unwrap_or(TypeExpr::Any);
             TypeExpr::Array(Box::new(elem))
+        }
+        "ReadonlyArray" => {
+            let elem = args.into_iter().next().unwrap_or(TypeExpr::Any);
+            TypeExpr::Readonly(Box::new(TypeExpr::Array(Box::new(elem))))
         }
         "Promise" => {
             let inner = args.into_iter().next().unwrap_or(TypeExpr::Any);

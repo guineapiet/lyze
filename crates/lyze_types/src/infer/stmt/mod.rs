@@ -125,6 +125,43 @@ impl<'a> InferCtx<'a> {
                         let b_expr = args[1].expr_id();
                         let a_ty = self.expr_types[a_expr.0 as usize];
                         let b_ty = self.expr_types[b_expr.0 as usize];
+                        if let (
+                            Expr::Member {
+                                object: ao,
+                                prop: ap,
+                                ..
+                            },
+                            Expr::Member {
+                                object: bo,
+                                prop: bp,
+                                ..
+                            },
+                        ) = (
+                            self.hir.exprs[a_expr.0 as usize].clone(),
+                            self.hir.exprs[b_expr.0 as usize].clone(),
+                        ) && ap.as_ref() == "length"
+                            && bp.as_ref() == "length"
+                            && let (Some(ap_path), Some(bp_path)) =
+                                (self.extract_access_path(ao), self.extract_access_path(bo))
+                        {
+                            env.record_len_equiv(ap_path, bp_path);
+                        } else if !self.options.certified
+                            && let Some((len_path, k)) = self
+                                .extract_const_len_eq(a_expr, b_expr)
+                                .or_else(|| self.extract_const_len_eq(b_expr, a_expr))
+                        {
+                            env.narrow_path(len_path, self.store.number_lit(k.to_bits()));
+                        } else if let Some(target) = self.extract_binding_or_member(a_expr)
+                            && self.is_unit_type(b_ty)
+                            && !self.store.is_nullable(b_ty)
+                        {
+                            self.apply_equality_narrowing(&target, b_ty, true, env);
+                        } else if let Some(target) = self.extract_binding_or_member(b_expr)
+                            && self.is_unit_type(a_ty)
+                            && !self.store.is_nullable(a_ty)
+                        {
+                            self.apply_equality_narrowing(&target, a_ty, true, env);
+                        }
                         if !self.store.is_nullable(b_ty)
                             && !self.store.is_gradual(b_ty)
                             && !matches!(self.store.get(b_ty), Ty::Unknown)

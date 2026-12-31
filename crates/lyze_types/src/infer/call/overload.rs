@@ -39,7 +39,7 @@ impl<'a> InferCtx<'a> {
             } else {
                 None
             };
-            arg_tys[idx] = self.infer_expr(a, env, ctx);
+            arg_tys[idx] = self.infer_call_arg_expr(callee, args, idx, a, env, ctx);
         }
         let is_expected_throw = self.is_expected_throw_call(expr_id);
         let prev_exp = self.in_expected_throw;

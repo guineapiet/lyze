@@ -202,6 +202,14 @@ impl TypeStore {
                 let unwrapped = if is_await { self.awaited(e) } else { e };
                 Some(unwrapped)
             }
+            Ty::Object(o)
+                if o.nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(e) = o.number_index =>
+            {
+                let unwrapped = if is_await { self.awaited(e) } else { e };
+                Some(unwrapped)
+            }
             Ty::Tuple(items) => {
                 let u = if items.is_empty() {
                     TypeStore::NEVER

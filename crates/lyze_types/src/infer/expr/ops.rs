@@ -308,13 +308,39 @@ impl<'a> InferCtx<'a> {
             self.hir.exprs[right.0 as usize],
             Expr::Undefined | Expr::Null
         );
+        let l_is_str_lit = matches!(self.hir.exprs[left.0 as usize], Expr::Str(_));
+        let r_is_str_lit = matches!(self.hir.exprs[right.0 as usize], Expr::Str(_));
         let l_ty = if is_probe_cmp && r_is_nullish_lit {
             self.infer_optional_chain_base(left, env)
+        } else if is_probe_cmp
+            && r_is_str_lit
+            && let Expr::Member {
+                object,
+                prop,
+                optional,
+            } = self.hir.exprs[left.0 as usize].clone()
+            && self
+                .extract_access_path(object)
+                .is_some_and(|p| self.resolve_path_type(&p, env) == TypeStore::UNKNOWN)
+        {
+            self.infer_member_probe(left, object, &prop, optional, env)
         } else {
             self.infer_expr(left, env, None)
         };
         let r_ty = if is_probe_cmp && l_is_nullish_lit {
             self.infer_optional_chain_base(right, env)
+        } else if is_probe_cmp
+            && l_is_str_lit
+            && let Expr::Member {
+                object,
+                prop,
+                optional,
+            } = self.hir.exprs[right.0 as usize].clone()
+            && self
+                .extract_access_path(object)
+                .is_some_and(|p| self.resolve_path_type(&p, env) == TypeStore::UNKNOWN)
+        {
+            self.infer_member_probe(right, object, &prop, optional, env)
         } else {
             self.infer_expr(right, env, None)
         };

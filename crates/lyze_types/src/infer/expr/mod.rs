@@ -295,18 +295,27 @@ impl<'a> InferCtx<'a> {
                     _ => None,
                 };
                 let idx_ty = self.infer_expr(*index, env, None);
+                if !*optional
+                    && let Some(path) = self.extract_access_path(expr_id)
+                    && let Some(narrowed) = env.get_path(&path)
+                {
+                    return narrowed;
+                }
                 let in_bounds =
                     self.is_array_index_proven_in_bounds(*object, *index, idx_ty, pre_update, env);
                 let unwrap_array_elem = |store: &mut TypeStore, ty: TypeId| -> Option<TypeId> {
                     match store.get(ty).clone() {
                         Ty::Array(elem) => Some(elem),
+                        _ if store.readonly_array_elem(ty).is_some() => {
+                            store.readonly_array_elem(ty)
+                        }
                         Ty::Union(ms) => {
                             let mut elems = Vec::with_capacity(ms.len());
                             for m in ms {
                                 if let Ty::Array(e) = store.get(m) {
                                     elems.push(*e);
                                 } else {
-                                    return None;
+                                    elems.push(store.readonly_array_elem(m)?);
                                 }
                             }
                             if elems.is_empty() {
@@ -422,7 +431,9 @@ impl<'a> InferCtx<'a> {
                         );
                     }
                     let cur = env.get_binding(b);
-                    let next = if let Some(nd) = self.store.as_num_domain(cur) {
+                    let next = if cur == TypeStore::NEVER {
+                        TypeStore::NEVER
+                    } else if let Some(nd) = self.store.as_num_domain(cur) {
                         self.store
                             .refined_number(nd.add(&NumDomain::singleton(delta)))
                     } else if let Some(bd) = self.store.as_bigint_domain(cur) {

@@ -30,6 +30,16 @@ impl<'a> InferCtx<'a> {
                 let base = self.extract_access_path(*object)?;
                 base.extend(prop.clone())
             }
+            Expr::Index { object, index, .. } => {
+                let base = self.extract_access_path(*object)?;
+                if let Expr::Number(bits) = self.hir.exprs[index.0 as usize] {
+                    let n = f64::from_bits(bits);
+                    if n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= 64.0 {
+                        return base.extend(format!("[{}]", n as u64).into());
+                    }
+                }
+                None
+            }
             Expr::Assign { target, .. } => match target {
                 AssignTarget::Binding {
                     binding: Some(b), ..

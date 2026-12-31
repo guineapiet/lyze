@@ -80,7 +80,19 @@ fn html_reachable_modules(db: &dyn Db, html: SourceFile) -> Arc<HashSet<SourceFi
     let mut stack = Vec::new();
 
     for script in &structure.scripts {
-        if script.in_template || script.kind != ScriptKind::Module {
+        if script.in_template {
+            continue;
+        }
+        if script.kind == ScriptKind::Classic {
+            if let Some(src) = &script.src
+                && let ResolutionResult::LocalFile(path) = resolve_html_script_src(db, html, src)
+                && let Some(classic_file) = db.file_for_path(&path)
+            {
+                visited.insert(classic_file);
+            }
+            continue;
+        }
+        if script.kind != ScriptKind::Module {
             continue;
         }
         if let Some(src) = &script.src {

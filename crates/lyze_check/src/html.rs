@@ -179,6 +179,38 @@ pub(crate) fn check_html_file_with_stats(
     (inferred, stats)
 }
 
+pub(crate) fn collect_html_host_window_globals(
+    db: &dyn Db,
+    html_file: SourceFile,
+    options: CheckOptions,
+) -> Vec<(Box<str>, lyze_types::ExportedTy)> {
+    let structure = html_structure(db, html_file);
+    let source_map = html_source_map(db, html_file);
+    let mut env = ClassicGlobalEnv::new();
+    for script in &structure.scripts {
+        if script.in_template || script.kind != ScriptKind::Classic {
+            continue;
+        }
+        if !script.is_inline || script.nomodule || script.async_ || script.defer {
+            continue;
+        }
+        let base_offset = script_base_offset(source_map.scripts.get(script.index as usize));
+        let unit = process_embedded_script(
+            db,
+            html_file,
+            script,
+            base_offset,
+            options,
+            false,
+            structure,
+            Some(&env),
+            None,
+        );
+        env.fold_script(db, html_file, script, base_offset, &unit.inference, None);
+    }
+    env.window_globals
+}
+
 pub(crate) fn infer_html_units(
     db: &dyn Db,
     file: SourceFile,

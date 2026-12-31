@@ -425,6 +425,35 @@ impl<'a> InferCtx<'a> {
                 {
                     self.narrow_optional_bases_non_nullish(right, env);
                 }
+                if eq {
+                    if let (
+                        Expr::Member {
+                            object: ao,
+                            prop: ap,
+                            ..
+                        },
+                        Expr::Member {
+                            object: bo,
+                            prop: bp,
+                            ..
+                        },
+                    ) = (
+                        self.hir.exprs[left.0 as usize].clone(),
+                        self.hir.exprs[right.0 as usize].clone(),
+                    ) && ap.as_ref() == "length"
+                        && bp.as_ref() == "length"
+                        && let (Some(ap_path), Some(bp_path)) =
+                            (self.extract_access_path(ao), self.extract_access_path(bo))
+                    {
+                        env.record_len_equiv(ap_path, bp_path);
+                    } else if !self.options.certified
+                        && let Some((len_path, k)) = self
+                            .extract_const_len_eq(left, right)
+                            .or_else(|| self.extract_const_len_eq(right, left))
+                    {
+                        env.narrow_path(len_path, self.store.number_lit(k.to_bits()));
+                    }
+                }
                 if let Some(target) = self.extract_binding_or_member(left) {
                     self.apply_equality_narrowing(&target, r_ty, eq, env);
                 } else if let Some(target) = self.extract_binding_or_member(right) {

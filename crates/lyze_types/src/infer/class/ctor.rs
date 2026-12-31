@@ -82,9 +82,7 @@ impl<'a> InferCtx<'a> {
                     }
                     (dp.name.clone(), Some(dp), None, None, false, None)
                 };
-            let doc_ty = doc_param
-                .and_then(|dp| dp.ty.as_ref())
-                .map(|expr| self.eval_type(expr));
+            let doc_ty = self.eval_jsdoc_param_type(doc_param, ctor_jsdoc);
             let base_ty = doc_ty.unwrap_or_else(|| self.unannotated_param_ty());
             let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);

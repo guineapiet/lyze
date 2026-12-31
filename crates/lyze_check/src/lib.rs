@@ -208,6 +208,12 @@ fn check_file_impl(
                     mode,
                     &mut imported_nominals,
                 );
+                let window_globals = match host_ctx.kind(db) {
+                    HostContextKind::HtmlHost(html_file) => {
+                        html::collect_html_host_window_globals(db, *html_file, options)
+                    }
+                    HostContextKind::Standalone => Vec::new(),
+                };
                 let infer_opts = InferOptions {
                     strict: options.strict || options.certified,
                     strict_null: options.strict_null || options.certified,
@@ -217,7 +223,7 @@ fn check_file_impl(
                     env: env_kind,
                     file_hash: path_file_hash(db, file),
                     external_globals: Vec::new(),
-                    window_globals: Vec::new(),
+                    window_globals,
                     imported_nominals,
                     imported_types,
                     imported_regexes,

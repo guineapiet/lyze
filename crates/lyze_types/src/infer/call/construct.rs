@@ -56,13 +56,10 @@ impl<'a> InferCtx<'a> {
             if matches!(self.hir.exprs[arg.0 as usize], Expr::Function(_)) {
                 continue;
             }
-            let ctx = ctor_sig.params.get(i).and_then(|p| {
-                if self.store.contains_type_param(p.ty) && subst.is_empty() {
-                    None
-                } else {
-                    Some(self.store.substitute_type_params(p.ty, &subst))
-                }
-            });
+            let ctx = ctor_sig
+                .params
+                .get(i)
+                .map(|p| self.store.substitute_type_params(p.ty, &subst));
             let at = self.infer_expr(arg, env, ctx);
             arg_tys[i] = at;
             if let Some(p) = ctor_sig.params.get(i) {
@@ -73,13 +70,10 @@ impl<'a> InferCtx<'a> {
             if !matches!(self.hir.exprs[arg.0 as usize], Expr::Function(_)) {
                 continue;
             }
-            let ctx = ctor_sig.params.get(i).and_then(|p| {
-                if self.store.contains_type_param(p.ty) && subst.is_empty() {
-                    None
-                } else {
-                    Some(self.store.substitute_type_params(p.ty, &subst))
-                }
-            });
+            let ctx = ctor_sig
+                .params
+                .get(i)
+                .map(|p| self.store.substitute_type_params(p.ty, &subst));
             let at = self.infer_expr(arg, env, ctx);
             arg_tys[i] = at;
             if let Some(p) = ctor_sig.params.get(i) {
@@ -302,12 +296,14 @@ impl<'a> InferCtx<'a> {
                         .collect();
                     (None, tys)
                 };
-                if matches!(
+                let emitted_weak_or_proxy = if matches!(
                     name.as_ref(),
                     "WeakMap" | "WeakSet" | "WeakRef" | "FinalizationRegistry" | "Proxy"
                 ) {
-                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys);
-                }
+                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys)
+                } else {
+                    false
+                };
                 if &*name == "Array"
                     && let Some(check) =
                         crate::builtins::exceptions::check_new_array_len(&arg_tys, &self.store)
@@ -321,25 +317,27 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 if let Some(sig) = inst_sig_opt {
-                    if !matches!(
-                        name.as_ref(),
-                        "Array"
-                            | "Map"
-                            | "Set"
-                            | "WeakMap"
-                            | "WeakSet"
-                            | "RegExp"
-                            | "Date"
-                            | "URL"
-                            | "Error"
-                            | "TypeError"
-                            | "RangeError"
-                            | "SyntaxError"
-                            | "ReferenceError"
-                            | "URIError"
-                            | "EvalError"
-                            | "AggregateError"
-                    ) {
+                    if !emitted_weak_or_proxy
+                        && !matches!(
+                            name.as_ref(),
+                            "Array"
+                                | "Map"
+                                | "Set"
+                                | "WeakMap"
+                                | "WeakSet"
+                                | "RegExp"
+                                | "Date"
+                                | "URL"
+                                | "Error"
+                                | "TypeError"
+                                | "RangeError"
+                                | "SyntaxError"
+                                | "ReferenceError"
+                                | "URIError"
+                                | "EvalError"
+                                | "AggregateError"
+                        )
+                    {
                         self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     }
                     if !sig.throws.is_empty() {
@@ -361,9 +359,6 @@ impl<'a> InferCtx<'a> {
                     self.options.env,
                 )
             {
-                for &a in args {
-                    let _ = self.infer_expr(a, env, None);
-                }
                 let ctor_sigs: Vec<FnSig> = match self.store.get(gty) {
                     Ty::Callable(c) => c.ctor_sigs.clone(),
                     _ => Vec::new(),
@@ -389,14 +384,18 @@ impl<'a> InferCtx<'a> {
                         .collect();
                     (None, tys)
                 };
-                if matches!(
+                let emitted_weak_or_proxy = if matches!(
                     name.as_ref(),
                     "WeakMap" | "WeakSet" | "WeakRef" | "FinalizationRegistry" | "Proxy"
                 ) {
-                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys);
-                }
+                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys)
+                } else {
+                    false
+                };
                 if let Some(sig) = inst_sig_opt {
-                    self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
+                    if !emitted_weak_or_proxy {
+                        self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
+                    }
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }

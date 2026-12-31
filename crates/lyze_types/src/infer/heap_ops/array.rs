@@ -82,7 +82,12 @@ impl<'a> InferCtx<'a> {
             if allow_path_bound
                 && non_neg_int
                 && let Some((idx_b, check_rev)) = idx_var_and_rev
-                && env.has_valid_path_upper_bound(idx_b, check_rev, &obj_path)
+                && (env.has_valid_path_upper_bound(idx_b, check_rev, &obj_path)
+                    || env.len_equiv.iter().any(|(a, b)| {
+                        (a == &obj_path && env.has_valid_path_upper_bound(idx_b, check_rev, b))
+                            || (b == &obj_path
+                                && env.has_valid_path_upper_bound(idx_b, check_rev, a))
+                    }))
             {
                 return true;
             }
@@ -122,6 +127,29 @@ impl<'a> InferCtx<'a> {
         if let Some(arr_path) = self.extract_access_path(*object) {
             env.record_path_upper_bound(idx_b, arr_path);
         }
+    }
+
+    pub(in crate::infer) fn extract_const_len_eq(
+        &self,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) -> Option<(crate::infer::flow::AccessPath, f64)> {
+        let Expr::Member { object, prop, .. } = &self.hir.exprs[lhs.0 as usize] else {
+            return None;
+        };
+        if prop.as_ref() != "length" {
+            return None;
+        }
+        let Expr::Number(bits) = self.hir.exprs[rhs.0 as usize] else {
+            return None;
+        };
+        let n = f64::from_bits(bits);
+        if !(n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= 64.0) {
+            return None;
+        }
+        let arr_path = self.extract_access_path(*object)?;
+        let len_path = arr_path.extend("length".into())?;
+        Some((len_path, n))
     }
 
     pub(in crate::infer) fn apply_tuple_correlation_narrowing(

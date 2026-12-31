@@ -78,6 +78,33 @@ impl TypeStore {
             (Ty::Array(pe), Ty::Array(ae)) => {
                 self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
             }
+            (Ty::Object(po), Ty::Object(ao))
+                if po
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && ao
+                        .nominal
+                        .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let (Some(pe), Some(ae)) = (po.number_index, ao.number_index) =>
+            {
+                self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
+            }
+            (Ty::Object(po), Ty::Array(ae))
+                if po
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(pe) = po.number_index =>
+            {
+                self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
+            }
+            (Ty::Array(pe), Ty::Object(ao))
+                if ao
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(ae) = ao.number_index =>
+            {
+                self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
+            }
             (Ty::Promise(pi), Ty::Promise(ai)) => {
                 self.unify_type_param_inner(pi, ai, subst, depth + 1, allow_literals);
             }

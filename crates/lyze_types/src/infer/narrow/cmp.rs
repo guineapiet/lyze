@@ -238,7 +238,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn is_unit_type(&self, id: TypeId) -> bool {
+    pub(in crate::infer) fn is_unit_type(&self, id: TypeId) -> bool {
         match self.store.get(id) {
             Ty::Null
             | Ty::Undefined
@@ -353,6 +353,41 @@ impl<'a> InferCtx<'a> {
                         env.narrow_path(parent_path, narrowed_obj);
                     }
                 }
+            } else if eq
+                && base_ty == TypeStore::UNKNOWN
+                && prop.as_ref() == "name"
+                && let Ty::StringLiteral(s) = self.store.get(rhs).clone()
+                && matches!(
+                    s.as_ref(),
+                    "Error"
+                        | "TypeError"
+                        | "RangeError"
+                        | "SyntaxError"
+                        | "ReferenceError"
+                        | "URIError"
+                        | "EvalError"
+                )
+            {
+                let err_ty = self
+                    .builtins
+                    .ctor_instances
+                    .get("Error")
+                    .copied()
+                    .or_else(|| {
+                        crate::stdlib_bridge::materialize_stdlib_global(
+                            &mut self.store,
+                            "Error",
+                            self.options.env,
+                        )
+                        .and_then(|(_, inst)| inst)
+                    });
+                if let Some(err_ty) = err_ty {
+                    if let Some(b) = parent_path.as_binding() {
+                        env.narrow_binding(b, err_ty);
+                    } else if !parent_path.props.is_empty() {
+                        env.narrow_path(parent_path, err_ty);
+                    }
+                }
             }
         }
 
@@ -424,7 +459,7 @@ impl<'a> InferCtx<'a> {
         } else {
             cur
         };
-        if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+        if next != cur {
             self.set_target_type(target, next, env);
         }
         if let NarrowTarget::Binding(flag_b) = target {
@@ -544,7 +579,21 @@ impl<'a> InferCtx<'a> {
                 cur = narrowed;
                 continue;
             }
-            cur = {
+            cur = if let Some(idx_str) = p.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                && let Ok(idx) = idx_str.parse::<usize>()
+            {
+                match self.store.get(cur).clone() {
+                    Ty::Tuple(elems) => elems.get(idx).copied().unwrap_or(TypeStore::UNDEFINED),
+                    Ty::Array(elem) => {
+                        if self.options.strict_null {
+                            self.store.union([elem, TypeStore::UNDEFINED])
+                        } else {
+                            elem
+                        }
+                    }
+                    _ => TypeStore::UNKNOWN,
+                }
+            } else {
                 let res = self.store.resolve_member(cur, p);
                 if let Some(v) = res.value_ty {
                     if res.missing_on_nullish || res.missing_on_closed {
@@ -729,7 +778,7 @@ impl<'a> InferCtx<'a> {
             }
             GuardAtom::RelCmp { .. } => cur,
         };
-        if !(next == cur && matches!(self.store.get(cur), Ty::Unknown)) {
+        if next != cur {
             self.set_target_type(target, next, env);
         }
     }

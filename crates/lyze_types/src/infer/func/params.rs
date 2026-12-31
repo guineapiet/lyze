@@ -13,6 +13,47 @@ pub(super) struct BuiltFnParams<'j> {
 }
 
 impl<'a> InferCtx<'a> {
+    pub(in crate::infer) fn eval_jsdoc_param_type(
+        &mut self,
+        doc_param: Option<&lyze_hir::JsDocParam>,
+        jsdoc: Option<&JsDocInfo>,
+    ) -> Option<TypeId> {
+        let doc_ty = doc_param
+            .and_then(|dp| dp.ty.as_ref())
+            .map(|expr| self.eval_type(expr));
+        if let (Some(dp), Some(j)) = (doc_param, jsdoc) {
+            let prefix = format!("{}.", dp.name);
+            let mut sub_props = Vec::new();
+            for sub in &j.params {
+                if let Some(prop_name) = sub.name.strip_prefix(&prefix)
+                    && !prop_name.contains('.')
+                {
+                    let pty = sub
+                        .ty
+                        .as_ref()
+                        .map(|e| self.eval_type(e))
+                        .unwrap_or_else(|| self.unannotated_param_ty());
+                    let pty = if sub.optional {
+                        self.store.union([pty, TypeStore::UNDEFINED])
+                    } else {
+                        pty
+                    };
+                    sub_props.push(crate::ty::PropTy {
+                        name: prop_name.into(),
+                        ty: pty,
+                        optional: sub.optional,
+                        readonly: false,
+                        visibility: crate::ty::PropVisibility::Public,
+                    });
+                }
+            }
+            if !sub_props.is_empty() {
+                return Some(self.store.object(sub_props));
+            }
+        }
+        doc_ty
+    }
+
     pub(super) fn build_fn_params_and_ret<'j>(
         &mut self,
         func: &FunctionData,
@@ -56,9 +97,7 @@ impl<'a> InferCtx<'a> {
                     }
                     (dp.name.clone(), Some(dp), None, None, false, None)
                 };
-            let doc_ty = doc_param
-                .and_then(|dp| dp.ty.as_ref())
-                .map(|expr| self.eval_type(expr));
+            let doc_ty = self.eval_jsdoc_param_type(doc_param, jsdoc);
 
             let ctx_ty = doc_ty
                 .or_else(|| contextual_sig.and_then(|s| s.params.get(i).map(|cp| cp.ty)))
