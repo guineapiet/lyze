@@ -39,10 +39,29 @@ impl<'a> InferCtx<'a> {
             } else {
                 self.record_expr(object, TypeStore::DYNAMIC_UNRESOLVED)
             }
+        } else if optional {
+            self.infer_optional_chain_base(object, env)
         } else {
             self.infer_expr(object, env, None)
         };
         self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
+    }
+
+    pub(in crate::infer) fn infer_optional_chain_base(
+        &mut self,
+        expr_id: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        if let Expr::Member {
+            object,
+            prop,
+            optional,
+        } = self.hir.exprs[expr_id.0 as usize].clone()
+        {
+            self.infer_member_probe_mode(expr_id, object, &prop, optional, env, true)
+        } else {
+            self.infer_expr(expr_id, env, None)
+        }
     }
 
     pub(in crate::infer) fn infer_member_probe(
@@ -53,6 +72,20 @@ impl<'a> InferCtx<'a> {
         optional: bool,
         env: &mut FlowEnv,
     ) -> TypeId {
+        self.infer_member_probe_mode(expr_id, object, prop, optional, env, false)
+    }
+
+    fn infer_member_probe_mode(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+        probe_union_only: bool,
+    ) -> TypeId {
+        let suppress_missing = !probe_union_only;
+        let probe_union = probe_union_only;
         if let Some(obj_path) = self.extract_access_path(object)
             && let Some(full_path) = obj_path.extend(prop.into())
             && let Some(narrowed) = env.get_path(&full_path)
@@ -72,7 +105,14 @@ impl<'a> InferCtx<'a> {
             if matches!(self.store.get(non_null), Ty::Never) {
                 return self.record_expr(expr_id, TypeStore::UNDEFINED);
             }
-            let inner = self.lookup_member_union(expr_id, non_null, prop, true);
+            let inner = self.lookup_member_union_mode(
+                expr_id,
+                non_null,
+                prop,
+                suppress_missing,
+                false,
+                probe_union,
+            );
             let ty = self.store.union([inner, TypeStore::UNDEFINED]);
             return self.record_expr(expr_id, ty);
         }
@@ -89,10 +129,24 @@ impl<'a> InferCtx<'a> {
             if matches!(self.store.get(non_null), Ty::Never) {
                 return self.record_expr(expr_id, TypeStore::ERROR);
             }
-            let ty = self.lookup_member_union(expr_id, non_null, prop, true);
+            let ty = self.lookup_member_union_mode(
+                expr_id,
+                non_null,
+                prop,
+                suppress_missing,
+                false,
+                probe_union,
+            );
             return self.record_expr(expr_id, ty);
         }
-        let ty = self.lookup_member_union(expr_id, obj_ty, prop, true);
+        let ty = self.lookup_member_union_mode(
+            expr_id,
+            obj_ty,
+            prop,
+            suppress_missing,
+            false,
+            probe_union,
+        );
         self.record_expr(expr_id, ty)
     }
 
@@ -144,11 +198,12 @@ impl<'a> InferCtx<'a> {
                 if matches!(self.store.get(non_null), Ty::Never) {
                     return self.record_expr(expr_id, TypeStore::UNDEFINED);
                 }
-                let inner = self.lookup_member_union_mode(expr_id, non_null, prop, true, false);
+                let inner =
+                    self.lookup_member_union_mode(expr_id, non_null, prop, true, false, false);
                 let ty = self.store.union([inner, TypeStore::UNDEFINED]);
                 return self.record_expr(expr_id, ty);
             }
-            let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, true, false);
+            let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, true, false, false);
             return self.record_expr(expr_id, ty);
         }
 
@@ -165,7 +220,14 @@ impl<'a> InferCtx<'a> {
             if matches!(self.store.get(non_null), Ty::Never) {
                 return self.record_expr(expr_id, TypeStore::ERROR);
             }
-            let ty = self.lookup_member_union_mode(expr_id, non_null, prop, false, is_call_callee);
+            let ty = self.lookup_member_union_mode(
+                expr_id,
+                non_null,
+                prop,
+                false,
+                is_call_callee,
+                false,
+            );
             return self.record_expr(expr_id, ty);
         }
 
@@ -174,7 +236,7 @@ impl<'a> InferCtx<'a> {
             return self.record_expr(expr_id, doc_ty);
         }
         self.check_member_visibility(expr_id, obj_ty, prop);
-        let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, false, is_call_callee);
+        let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, false, is_call_callee, false);
         self.record_expr(expr_id, ty)
     }
 
@@ -281,16 +343,6 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn lookup_member_union(
-        &mut self,
-        expr_id: ExprId,
-        ty: TypeId,
-        prop: &str,
-        suppress_missing: bool,
-    ) -> TypeId {
-        self.lookup_member_union_mode(expr_id, ty, prop, suppress_missing, false)
-    }
-
     fn lookup_member_union_mode(
         &mut self,
         expr_id: ExprId,
@@ -298,6 +350,7 @@ impl<'a> InferCtx<'a> {
         prop: &str,
         suppress_missing: bool,
         is_call_callee: bool,
+        probe_union: bool,
     ) -> TypeId {
         let ty = self.store.unwrap_recursive_alias(ty);
         if let Ty::Union(members) = self.store.get(ty).clone() {
@@ -317,16 +370,19 @@ impl<'a> InferCtx<'a> {
                 }
             }
             if !results.is_empty() {
-                if any_missing_closed && !suppress_missing && self.options.strict {
+                if any_missing_closed && !suppress_missing && !probe_union && self.options.strict {
                     self.emit(
                         TypeDiagCode::PropertyNotFound,
                         expr_id,
                         format!(
                             "Property `{prop}` does not exist on all members of `{}`",
-                            self.store.display(ty)
+                            self.store.display_concise(ty)
                         ),
                         None,
                     );
+                }
+                if any_missing_closed && (suppress_missing || probe_union) {
+                    results.push(TypeStore::UNDEFINED);
                 }
                 if any_missing_open {
                     results.push(TypeStore::DYNAMIC_OPEN_PROP);

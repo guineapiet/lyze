@@ -25,6 +25,7 @@ impl<'a> InferCtx<'a> {
             Ty::Object(o) => o
                 .nominal
                 .is_some_and(|nom| matches!(self.store.nominal_name(nom), "Map" | "ReadonlyMap")),
+            Ty::Union(members) => members.iter().any(|&m| self.is_map_like_ty(m)),
             _ => false,
         }
     }

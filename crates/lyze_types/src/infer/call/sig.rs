@@ -6,6 +6,53 @@ use crate::ty::{ArityMode, FnSig, Ty, TypeId, TypeStore};
 use crate::infer::{InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn infer_call_arg_expr(
+        &mut self,
+        callee: ExprId,
+        args: &[CallArg],
+        arg_idx: usize,
+        arg_expr: ExprId,
+        env: &mut crate::infer::FlowEnv,
+        ctx: Option<TypeId>,
+    ) -> TypeId {
+        if self.is_assert_eq_nullish_probe(callee, args, arg_idx) {
+            self.infer_optional_chain_base(arg_expr, env)
+        } else {
+            self.infer_expr(arg_expr, env, ctx)
+        }
+    }
+
+    pub(super) fn is_assert_eq_nullish_probe(
+        &self,
+        callee: ExprId,
+        args: &[CallArg],
+        arg_idx: usize,
+    ) -> bool {
+        if args.len() < 2 || arg_idx > 1 {
+            return false;
+        }
+        let other = args[1 - arg_idx].expr_id();
+        if !matches!(
+            self.hir.exprs[other.0 as usize],
+            Expr::Undefined | Expr::Null
+        ) {
+            return false;
+        }
+        matches!(
+            &self.hir.exprs[callee.0 as usize],
+            Expr::Member { prop, .. }
+                if matches!(
+                    prop.as_ref(),
+                    "equal"
+                        | "strictEqual"
+                        | "deepEqual"
+                        | "deepStrictEqual"
+                        | "notEqual"
+                        | "notStrictEqual"
+                )
+        )
+    }
+
     pub(super) fn instantiate_sig_ret(&mut self, sig: &FnSig, arg_tys: &[TypeId]) -> TypeId {
         if !self.store.contains_type_param(sig.ret) {
             return sig.ret;
@@ -180,8 +227,8 @@ impl<'a> InferCtx<'a> {
                         arg_expr,
                         format!(
                             "Argument of type `{}` is not assignable to parameter of type `{}`",
-                            self.store.display(at),
-                            self.store.display(display_exp)
+                            self.store.display_concise(at),
+                            self.store.display_concise(display_exp)
                         ),
                         None,
                     );
@@ -216,8 +263,8 @@ impl<'a> InferCtx<'a> {
                         spread_expr,
                         format!(
                             "Argument of type `{}` is not assignable to parameter of type `{}`",
-                            self.store.display(elem_ty),
-                            self.store.display(display_exp)
+                            self.store.display_concise(elem_ty),
+                            self.store.display_concise(display_exp)
                         ),
                         None,
                     );
@@ -460,8 +507,8 @@ impl<'a> InferCtx<'a> {
                         arg_ids[idx],
                         format!(
                             "Argument of type `{}` is not assignable to parameter of type `{}`",
-                            self.store.display(arg_ty),
-                            self.store.display(expected)
+                            self.store.display_concise(arg_ty),
+                            self.store.display_concise(expected)
                         ),
                         None,
                     );

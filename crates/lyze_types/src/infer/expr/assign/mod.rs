@@ -113,7 +113,12 @@ impl<'a> InferCtx<'a> {
                         }
                         AssignOp::AddAssign => {
                             let cur = env.get_binding(b);
-                            self.infer_add_type(cur, widened)
+                            let rhs = if self.store.as_num_domain(val_ty).is_some() {
+                                val_ty
+                            } else {
+                                widened
+                            };
+                            self.infer_add_type(cur, rhs)
                         }
                         AssignOp::OtherAssign => {
                             let cur = env.get_binding(b);

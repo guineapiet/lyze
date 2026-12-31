@@ -69,7 +69,17 @@ impl<'a> InferCtx<'a> {
                     return true;
                 }
             }
-            if obj_alloc.is_none()
+            let allow_path_bound = match obj_alloc.and_then(|a| env.heap.get(a)) {
+                None => true,
+                Some(HeapFact::Array(af)) => {
+                    !self.options.certified
+                        && !af.dense
+                        && af.min_len().unwrap_or(0.0) == 0.0
+                        && af.max_len().is_none()
+                }
+                Some(_) => !self.options.certified,
+            };
+            if allow_path_bound
                 && non_neg_int
                 && let Some((idx_b, check_rev)) = idx_var_and_rev
                 && env.has_valid_path_upper_bound(idx_b, check_rev, &obj_path)

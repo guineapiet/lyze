@@ -296,8 +296,28 @@ impl<'a> InferCtx<'a> {
         right: ExprId,
         env: &mut FlowEnv,
     ) -> TypeId {
-        let l_ty = self.infer_expr(left, env, None);
-        let r_ty = self.infer_expr(right, env, None);
+        let is_probe_cmp = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Neq | BinaryOp::StrictEq | BinaryOp::StrictNeq
+        );
+        let l_is_nullish_lit = matches!(
+            self.hir.exprs[left.0 as usize],
+            Expr::Undefined | Expr::Null
+        );
+        let r_is_nullish_lit = matches!(
+            self.hir.exprs[right.0 as usize],
+            Expr::Undefined | Expr::Null
+        );
+        let l_ty = if is_probe_cmp && r_is_nullish_lit {
+            self.infer_optional_chain_base(left, env)
+        } else {
+            self.infer_expr(left, env, None)
+        };
+        let r_ty = if is_probe_cmp && l_is_nullish_lit {
+            self.infer_optional_chain_base(right, env)
+        } else {
+            self.infer_expr(right, env, None)
+        };
         if self.options.certified
             && matches!(
                 op,
@@ -662,14 +682,21 @@ impl<'a> InferCtx<'a> {
     }
 
     fn numeric_or_bigint_fallback(&mut self, l_ty: TypeId, r_ty: TypeId) -> TypeId {
+        let is_proven_number = |s: &mut TypeStore, ty: TypeId| {
+            ty != TypeStore::NEVER && !s.is_gradual(ty) && s.is_assignable(ty, TypeStore::NUMBER)
+        };
+        let is_proven_bigint = |s: &mut TypeStore, ty: TypeId| {
+            ty != TypeStore::NEVER && !s.is_gradual(ty) && s.is_assignable(ty, TypeStore::BIGINT)
+        };
+        if is_proven_number(&mut self.store, l_ty) || is_proven_number(&mut self.store, r_ty) {
+            return TypeStore::NUMBER;
+        }
+        if is_proven_bigint(&mut self.store, l_ty) || is_proven_bigint(&mut self.store, r_ty) {
+            return TypeStore::BIGINT;
+        }
         let l_obj = matches!(self.store.get(l_ty), Ty::Object(_));
         let r_obj = matches!(self.store.get(r_ty), Ty::Object(_));
-        if self.options.strict
-            && (self.is_bigint_like(l_ty) || self.is_bigint_like(r_ty))
-            && (l_obj || r_obj)
-        {
-            TypeStore::BIGINT
-        } else if matches!(self.store.get(l_ty), Ty::Unknown)
+        if matches!(self.store.get(l_ty), Ty::Unknown)
             || matches!(self.store.get(r_ty), Ty::Unknown)
             || (self.options.strict && (l_obj || r_obj))
         {

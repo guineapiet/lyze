@@ -133,9 +133,29 @@ impl<'a> InferCtx<'a> {
         for i in 0..len {
             let cur = loop_env.bindings[i];
             if prev.bindings[i] != cur {
+                let is_non_neg_int = |store: &crate::ty::TypeStore, ty: crate::ty::TypeId| {
+                    store.as_num_domain(ty).is_some_and(|nd| {
+                        nd.is_int
+                            && nd.nan == crate::domain::NanState::Absent
+                            && nd.min_bound().is_some_and(|b| match b.val {
+                                crate::domain::BoundVal::Finite(bits) => {
+                                    f64::from_bits(bits) >= 0.0
+                                }
+                                _ => false,
+                            })
+                    })
+                };
                 let widened = match self.store.get(cur) {
                     crate::ty::Ty::NumberLiteral(_) | crate::ty::Ty::RefinedNumber(_) => {
-                        crate::ty::TypeStore::NUMBER
+                        if !self.options.certified
+                            && is_non_neg_int(&self.store, prev.bindings[i])
+                            && is_non_neg_int(&self.store, cur)
+                        {
+                            self.store
+                                .refined_number(crate::domain::NumDomain::non_negative_int())
+                        } else {
+                            crate::ty::TypeStore::NUMBER
+                        }
                     }
                     crate::ty::Ty::StringLiteral(_) | crate::ty::Ty::RefinedString(_) => {
                         crate::ty::TypeStore::STRING
@@ -145,7 +165,14 @@ impl<'a> InferCtx<'a> {
                     _ => cur,
                 };
                 if let Some(&upper) = self.base_binding_types.get(i) {
-                    loop_env.bindings[i] = self.store.union([widened, upper]);
+                    if !self.options.certified
+                        && upper == crate::ty::TypeStore::NUMBER
+                        && is_non_neg_int(&self.store, widened)
+                    {
+                        loop_env.bindings[i] = widened;
+                    } else {
+                        loop_env.bindings[i] = self.store.union([widened, upper]);
+                    }
                 } else {
                     loop_env.bindings[i] = widened;
                 }

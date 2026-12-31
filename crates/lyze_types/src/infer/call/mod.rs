@@ -50,7 +50,11 @@ impl<'a> InferCtx<'a> {
             optional: mem_opt,
         } = self.hir.exprs[callee.0 as usize].clone()
         {
-            let recv_ty = self.infer_expr(receiver, env, None);
+            let recv_ty = if mem_opt {
+                self.infer_optional_chain_base(receiver, env)
+            } else {
+                self.infer_expr(receiver, env, None)
+            };
             if let Some(fp_ret) =
                 self.try_infer_fn_proto_call(expr_id, callee, recv_ty, &prop, args, env)
             {
@@ -506,7 +510,7 @@ impl<'a> InferCtx<'a> {
                                 Some(self.store.union(ctx_parts))
                             }
                         };
-                        self.infer_expr(a, env, ctx)
+                        self.infer_call_arg_expr(callee, args, i, a, env, ctx)
                     })
                     .collect();
                 let mut return_types = Vec::with_capacity(active.len());
@@ -646,7 +650,7 @@ impl<'a> InferCtx<'a> {
                         Some(self.store.substitute_type_params(p, &subst))
                     }
                 });
-                let at = self.infer_expr(a, env, ctx);
+                let at = self.infer_call_arg_expr(callee, args, i, a, env, ctx);
                 if let Some(p_ty) = pat {
                     self.store.unify_type_param_widen(p_ty, at, &mut subst);
                 }

@@ -15,10 +15,10 @@ impl TypeStore {
         if let Ty::Object(obj) = self.get(id)
             && obj.nominal.is_none()
             && self.type_alias(id).is_none()
-            && obj.properties.len() > 8
+            && obj.properties.len() > 6
         {
             let mut active = vec![id];
-            let mut fields = Vec::with_capacity(9);
+            let mut fields = Vec::with_capacity(7);
             for p in &obj.properties[..6] {
                 let opt = if p.optional { "?" } else { "" };
                 let ro = if p.readonly { "readonly " } else { "" };
@@ -30,6 +30,21 @@ impl TypeStore {
             }
             fields.push(format!("... +{} more", obj.properties.len() - 6));
             return format!("{{ {} }}", fields.join("; "));
+        }
+        if let Ty::Union(members) = self.get(id)
+            && self.type_alias(id).is_none()
+            && members.len() > 5
+            && members
+                .iter()
+                .any(|&m| matches!(self.get(m), Ty::Object(_)))
+        {
+            let mut active = vec![id];
+            let mut parts = Vec::with_capacity(6);
+            for &m in &members[..5] {
+                parts.push(self.display_inner(m, 2, &mut active, false));
+            }
+            parts.push(format!("... (+{} more)", members.len() - 5));
+            return parts.join(" | ");
         }
         self.display(id)
     }

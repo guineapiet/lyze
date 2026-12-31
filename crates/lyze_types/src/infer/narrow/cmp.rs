@@ -599,8 +599,18 @@ impl<'a> InferCtx<'a> {
     ) {
         match target {
             NarrowTarget::Binding(b) => {
+                let prev = env.get_binding(*b);
+                let ty = if ty == TypeStore::UNKNOWN
+                    && !matches!(
+                        self.store.get(prev),
+                        Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error
+                    ) {
+                    prev
+                } else {
+                    ty
+                };
                 env.narrow_binding(*b, ty);
-                if self.options.trace_flow {
+                if self.options.trace_flow && ty != prev {
                     let (expr, condition) = self
                         .current_narrow_cond
                         .clone()

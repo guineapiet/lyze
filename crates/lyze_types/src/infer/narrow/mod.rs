@@ -320,8 +320,74 @@ impl<'a> InferCtx<'a> {
                         next = TypeStore::DYNAMIC_OPEN_PROP;
                     }
                     self.set_target_type(&target, next, env);
+                    if let NarrowTarget::Path(ref path) = target
+                        && !path.props.is_empty()
+                    {
+                        self.narrow_parent_union_by_truthiness(path, truthy, env);
+                    }
                 }
             }
+        }
+    }
+
+    fn narrow_parent_union_by_truthiness(
+        &mut self,
+        path: &AccessPath,
+        truthy: bool,
+        env: &mut FlowEnv,
+    ) {
+        let Some((prop, parent_props)) = path.props.split_last() else {
+            return;
+        };
+        let parent_target = if parent_props.is_empty() {
+            match path.root {
+                AccessRoot::Binding(b) => NarrowTarget::Binding(b),
+                _ => return,
+            }
+        } else {
+            NarrowTarget::Path(AccessPath {
+                root: path.root.clone(),
+                props: parent_props.to_vec(),
+            })
+        };
+        let parent_ty = self.get_target_type(&parent_target, env);
+        let parent_ty = self.store.unwrap_recursive_alias(parent_ty);
+        let Ty::Union(members) = self.store.get(parent_ty).clone() else {
+            return;
+        };
+        let orig_len = members.len();
+        let kept: Vec<TypeId> = members
+            .into_iter()
+            .filter(|&m| {
+                let m_unwrapped = self.store.unwrap_recursive_alias(m);
+                if let Some(p_ty) = lookup_member_on_type(&mut self.store, m_unwrapped, prop) {
+                    let is_opt = matches!(
+                        self.store.get(m_unwrapped),
+                        Ty::Object(o)
+                            if o.properties.iter().any(|p| p.name == *prop && p.optional)
+                    );
+                    let eff = if is_opt {
+                        self.store.union([p_ty, TypeStore::UNDEFINED])
+                    } else {
+                        p_ty
+                    };
+                    if truthy {
+                        self.store.keep_truthy(eff) != TypeStore::NEVER
+                    } else {
+                        self.store.keep_falsy(eff) != TypeStore::NEVER
+                    }
+                } else if self.store.is_gradual(m_unwrapped)
+                    || matches!(self.store.get(m_unwrapped), Ty::Object(o) if o.open)
+                {
+                    true
+                } else {
+                    !truthy
+                }
+            })
+            .collect();
+        if !kept.is_empty() && kept.len() < orig_len {
+            let next = self.store.union(kept);
+            self.set_target_type(&parent_target, next, env);
         }
     }
 
