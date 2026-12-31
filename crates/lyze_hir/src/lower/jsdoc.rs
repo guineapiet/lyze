@@ -20,6 +20,7 @@ impl<'src> Lowerer<'src> {
                 || info.readonly
                 || info.is_private
                 || info.is_abstract
+                || info.is_override
                 || info.enum_ty.is_some()
             {
                 self.hir.binding_jsdoc.push((binding, info));

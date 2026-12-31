@@ -249,6 +249,13 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                         next_cur = Some(rem);
                     }
                 }
+                "override" => {
+                    info.is_override = true;
+                    let rem = after_tag.trim_start();
+                    if rem.starts_with('@') {
+                        next_cur = Some(rem);
+                    }
+                }
                 "enum" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
                         info.enum_ty = Some(parse_type_expr(type_str));
@@ -288,6 +295,7 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
         && !info.readonly
         && !info.is_private
         && !info.is_abstract
+        && !info.is_override
         && info.enum_ty.is_none()
         && typedefs.is_empty()
     {

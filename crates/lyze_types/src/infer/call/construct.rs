@@ -151,6 +151,16 @@ impl<'a> InferCtx<'a> {
                         let call_args: Vec<CallArg> =
                             args.iter().map(|&a| CallArg::Expr(a)).collect();
                         self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                        if inst_sig.summary.is_some() {
+                            let _ = self.eval_fn_summary_call(
+                                expr_id,
+                                &inst_sig,
+                                inst_sig.ret,
+                                args,
+                                &arg_tys,
+                                env,
+                            );
+                        }
                         let init_fields =
                             self.class_init_fields.get(&b).cloned().unwrap_or_default();
                         self.pending_expr_fact = Some((
@@ -179,9 +189,19 @@ impl<'a> InferCtx<'a> {
                     self.check_ctor_call_kind(expr_id, callee_ty);
                     let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
                     self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                    if inst_sig.summary.is_some() {
+                        let _ = self.eval_fn_summary_call(
+                            expr_id,
+                            &inst_sig,
+                            inst_sig.ret,
+                            args,
+                            &arg_tys,
+                            env,
+                        );
+                    }
                     let mut ret =
                         if matches!(self.store.get(inst_sig.ret), Ty::Void | Ty::Undefined) {
-                            self.construct_from_ty(expr_id, callee_ty, &arg_tys)
+                            self.construct_from_ty(expr_id, callee_ty, args, &arg_tys, env)
                         } else {
                             inst_sig.ret
                         };
@@ -423,7 +443,7 @@ impl<'a> InferCtx<'a> {
             .iter()
             .map(|&a| self.expr_types[a.0 as usize])
             .collect();
-        let mut ret = self.construct_from_ty(expr_id, callee_ty, &arg_tys);
+        let mut ret = self.construct_from_ty(expr_id, callee_ty, args, &arg_tys, env);
         if let Ty::Object(obj) = self.store.get(ret)
             && let Some(nom) = obj.nominal
         {
@@ -544,13 +564,15 @@ impl<'a> InferCtx<'a> {
         &mut self,
         expr_id: ExprId,
         callee_ty: TypeId,
+        args: &[ExprId],
         arg_tys: &[TypeId],
+        env: &mut FlowEnv,
     ) -> TypeId {
         match self.store.get(callee_ty).clone() {
             Ty::Union(members) => {
                 let results: Vec<TypeId> = members
                     .into_iter()
-                    .map(|m| self.construct_from_ty(expr_id, m, arg_tys))
+                    .map(|m| self.construct_from_ty(expr_id, m, args, arg_tys, env))
                     .collect();
                 self.store.union(results)
             }
@@ -561,6 +583,9 @@ impl<'a> InferCtx<'a> {
                         .prototype_ty
                         .unwrap_or_else(|| self.store.open_object(Vec::new(), None, None));
                 };
+                if sig.summary.is_some() {
+                    let _ = self.eval_fn_summary_call(expr_id, sig, sig.ret, args, arg_tys, env);
+                }
                 let ret = self.instantiate_sig_ret(sig, arg_tys);
                 if self.is_non_object_ctor_ret(ret) {
                     c.prototype_ty

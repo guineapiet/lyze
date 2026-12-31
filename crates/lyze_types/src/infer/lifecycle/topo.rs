@@ -133,6 +133,22 @@ impl<'a> InferCtx<'a> {
             (saved_checked_fns, frame.fn_writes.clone())
         };
 
+        if let Some(env_ref) = env.as_deref_mut() {
+            for &b in &all_checked_fns {
+                if let Some(Some(sum)) = self.fn_summaries.get(&b).cloned() {
+                    let cur = env_ref.get_binding(b);
+                    if let crate::ty::Ty::Callable(mut c) = self.store.get(cur).clone()
+                        && let Some(sig) = c.call_sigs.first_mut()
+                        && sig.summary.is_none()
+                    {
+                        sig.summary = Some(sum);
+                        let updated = self.store.callable(c);
+                        env_ref.set_binding(b, updated);
+                    }
+                }
+            }
+        }
+
         if frame.deferred.is_empty() && deferred_fn_decls.is_empty() {
             return;
         }

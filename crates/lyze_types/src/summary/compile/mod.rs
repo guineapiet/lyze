@@ -1,3 +1,4 @@
+mod const_sets;
 mod deltas;
 mod finish;
 mod havoc;
@@ -58,6 +59,7 @@ pub(super) struct SummaryCompiler<'a> {
     capped_sym: Option<SymId>,
     pub(super) break_frames: Vec<BreakFrame>,
     pub(super) in_typeof_branch: bool,
+    pub(super) string_sets: FxHashMap<BindingId, Vec<Box<str>>>,
 }
 
 impl<'a> SummaryCompiler<'a> {
@@ -111,6 +113,7 @@ impl<'a> SummaryCompiler<'a> {
             capped_sym: None,
             break_frames: Vec::new(),
             in_typeof_branch: false,
+            string_sets: const_sets::collect_const_string_sets(hir),
         }
     }
 
@@ -354,6 +357,12 @@ impl<'a> SummaryCompiler<'a> {
                                 NumDomain::unit_open_hi(),
                             ));
                         }
+                        if name == "Math"
+                            && hir.references[ref_id.0 as usize].resolved.is_none()
+                            && let Some(sym) = self.try_compile_math_minmax(prop, args, path_guard)
+                        {
+                            return sym;
+                        }
                         if name == "Date"
                             && hir.references[ref_id.0 as usize].resolved.is_none()
                             && prop.as_ref() == "now"
@@ -558,6 +567,11 @@ impl<'a> SummaryCompiler<'a> {
                             }
                             _ => {}
                         }
+                    }
+                    if prop.as_ref() == "has"
+                        && let Some(g) = self.try_compile_string_set_has_guard(*object, arg0)
+                    {
+                        return g;
                     }
                     if matches!(prop.as_ref(), "startsWith" | "endsWith" | "includes")
                         && let Expr::Str(lit) = &hir.exprs[arg0.0 as usize]

@@ -7,6 +7,14 @@ use crate::ty::{ArityMode, NominalId, ParamTy, Ty, TypeId, TypeStore};
 use super::super::{FlowEnv, InferCtx, TypeDiagCode};
 use super::{PropEntry, build_object_from_entries, prop_visibility};
 
+pub(super) type CtorInferResult = (
+    Vec<ParamTy>,
+    Option<TypeId>,
+    ArityMode,
+    Vec<TypeId>,
+    Option<std::sync::Arc<crate::summary::ExportedFnSummary>>,
+);
+
 impl<'a> InferCtx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_class_constructor(
@@ -24,11 +32,11 @@ impl<'a> InferCtx<'a> {
         uninit_declared_fields: &mut HashSet<Box<str>>,
         bound_own_methods: &mut HashSet<Box<str>>,
         bound_method_aliases: &mut Vec<(Box<str>, Box<str>)>,
-    ) -> (Vec<ParamTy>, Option<TypeId>, ArityMode, Vec<TypeId>) {
+    ) -> CtorInferResult {
         let mut ctor_params = Vec::new();
         let mut ctor_rest = None;
         let Some(ctor) = &class.constructor else {
-            return (ctor_params, ctor_rest, ArityMode::PlainJs, Vec::new());
+            return (ctor_params, ctor_rest, ArityMode::PlainJs, Vec::new(), None);
         };
         let ctor_jsdoc = class.constructor_jsdoc.as_deref();
         let empty_templates: &[Box<str>] = &[];
@@ -498,6 +506,24 @@ impl<'a> InferCtx<'a> {
         } else {
             let _ = self.lifecycle_frames.pop();
         }
+        let ctor_summary = if let Some(b) = class.name {
+            let class_name = self.hir.bindings[b.0 as usize].name.clone();
+            let compiled = crate::summary::compile_fn_summary(
+                self.hir,
+                &self.store,
+                &self.expr_types,
+                &self.fn_summaries,
+                &class_name,
+                ctor,
+                &[],
+            );
+            for (k, v) in compiled.throw_messages {
+                self.throw_messages.insert(k, v);
+            }
+            Some(std::sync::Arc::new(compiled.summary))
+        } else {
+            None
+        };
         if pushed_declared_throws {
             self.declared_throws_stack.pop();
         }
@@ -509,7 +535,13 @@ impl<'a> InferCtx<'a> {
         self.current_class_nominal.pop();
         self.this_stack.pop();
 
-        (ctor_params, ctor_rest, ctor_arity, ctor_throws)
+        (
+            ctor_params,
+            ctor_rest,
+            ctor_arity,
+            ctor_throws,
+            ctor_summary,
+        )
     }
 
     fn stmt_definitely_assigns_this_prop(&self, sid: lyze_hir::StmtId, prop: &str) -> bool {

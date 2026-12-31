@@ -100,6 +100,10 @@ pub enum GuardAtom {
         sym: SymId,
         domain: StrDomain,
     },
+    InStringSet {
+        sym: SymId,
+        allowed: Vec<Box<str>>,
+    },
     InBigIntDomain {
         sym: SymId,
         domain: BigIntDomain,
@@ -125,6 +129,7 @@ impl GuardAtom {
             Self::InstanceOf { .. } => 2,
             Self::InNumDomain { .. } => 3,
             Self::InStrDomain { .. } => 4,
+            Self::InStringSet { .. } => 4,
             Self::InBigIntDomain { .. } => 5,
             Self::RelCmp { .. } => 6,
             Self::Truthy(_) => 7,
@@ -136,6 +141,7 @@ impl GuardAtom {
             Self::TypeOf { sym, .. }
             | Self::InNumDomain { sym, .. }
             | Self::InStrDomain { sym, .. }
+            | Self::InStringSet { sym, .. }
             | Self::InBigIntDomain { sym, .. }
             | Self::InstanceOf { sym, .. }
             | Self::Truthy(sym)
@@ -149,6 +155,7 @@ impl GuardAtom {
             Self::TypeOf { sym, .. }
             | Self::InNumDomain { sym, .. }
             | Self::InStrDomain { sym, .. }
+            | Self::InStringSet { sym, .. }
             | Self::InBigIntDomain { sym, .. }
             | Self::InstanceOf { sym, .. }
             | Self::Truthy(sym)
@@ -174,6 +181,10 @@ impl GuardAtom {
                 sym: f(*sym),
                 domain: domain.clone(),
             },
+            Self::InStringSet { sym, allowed } => Self::InStringSet {
+                sym: f(*sym),
+                allowed: allowed.clone(),
+            },
             Self::InBigIntDomain { sym, domain } => Self::InBigIntDomain {
                 sym: f(*sym),
                 domain: domain.clone(),
@@ -197,6 +208,7 @@ impl GuardAtom {
             Self::TypeOf { tag, .. } => format!("t:{tag}"),
             Self::InNumDomain { domain, .. } => format!("n:{}", domain.display(false)),
             Self::InStrDomain { domain, .. } => format!("s:{}", domain.display()),
+            Self::InStringSet { allowed, .. } => format!("ss:{}", allowed.join(",")),
             Self::InBigIntDomain { domain, .. } => format!("b:{}", domain.display()),
             Self::InstanceOf { nominal_name, .. } => format!("i:{nominal_name}"),
             Self::RelCmp { mask, rhs, .. } => format!("r:{}:{}", mask.0, rhs.0),

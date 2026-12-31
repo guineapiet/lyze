@@ -1,5 +1,11 @@
 use crate::ty::{NominalId, NominalKey, NominalOrigin, Ty, TypeStore};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct NominalContractMeta {
+    pub abstract_methods: Vec<Box<str>>,
+    pub explicit_void_methods: Vec<Box<str>>,
+}
+
 impl TypeStore {
     pub fn new_nominal_with_key(
         &mut self,
@@ -446,5 +452,33 @@ impl TypeStore {
         let inst_ty = self.object_with_init(properties, None, None, Some(id), Vec::new(), false);
         self.set_nominal_instance_ty(id, inst_ty);
         Some(inst_ty)
+    }
+
+    pub fn set_nominal_contracts(&mut self, id: NominalId, meta: NominalContractMeta) {
+        if meta.abstract_methods.is_empty() && meta.explicit_void_methods.is_empty() {
+            self.nominal_contracts.remove(&id);
+        } else {
+            self.nominal_contracts.insert(id, meta);
+        }
+    }
+
+    pub fn nominal_contracts(&self, id: NominalId) -> Option<&NominalContractMeta> {
+        self.nominal_contracts.get(&id)
+    }
+
+    pub fn nominal_is_instance_of_name(&self, start: NominalId, target_name: &str) -> bool {
+        let mut cur = Some(start);
+        let mut steps = 0usize;
+        while let Some(id) = cur {
+            if self.nominal_name(id) == target_name {
+                return true;
+            }
+            cur = self.nominal_parent(id);
+            steps += 1;
+            if steps > 32 {
+                break;
+            }
+        }
+        false
     }
 }

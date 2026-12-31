@@ -6,6 +6,76 @@ use crate::ty::{Ty, TypeId, TypeStore};
 use super::super::ir::{ExportedFnSummary, GuardAtom, GuardId, SymId, SymNode};
 use super::Truth3;
 
+pub(super) fn eval_guard_with_union_split(
+    store: &TypeStore,
+    summary: &ExportedFnSummary,
+    g: GuardId,
+    vals: &[TypeId],
+    memo: &mut HashMap<GuardId, Truth3>,
+) -> Truth3 {
+    if g.0 < 3 {
+        return eval_guard_memo(store, summary, g, vals, memo);
+    }
+    let mut split_idx: Option<usize> = None;
+    for (idx, node) in summary.nodes.iter().enumerate() {
+        if matches!(node, SymNode::Param(_))
+            && let Some(&ty) = vals.get(idx)
+            && let Ty::Union(members) = store.get(ty)
+            && (2..=8).contains(&members.len())
+            && guard_mentions_sym(summary, g, SymId(idx as u16))
+        {
+            split_idx = Some(idx);
+            break;
+        }
+    }
+    let Some(idx) = split_idx else {
+        return eval_guard_memo(store, summary, g, vals, memo);
+    };
+    let Ty::Union(members) = store.get(vals[idx]) else {
+        return eval_guard_memo(store, summary, g, vals, memo);
+    };
+    let mut branch_vals = vals.to_vec();
+    let mut acc = Truth3::False;
+    for &m in members {
+        branch_vals[idx] = m;
+        let mut branch_memo = HashMap::new();
+        let res = eval_guard_memo(store, summary, g, &branch_vals, &mut branch_memo);
+        acc = acc.or(res);
+        if acc == Truth3::True {
+            return Truth3::True;
+        }
+    }
+    acc
+}
+
+fn guard_mentions_sym(summary: &ExportedFnSummary, g: GuardId, target: SymId) -> bool {
+    let mut stack = vec![g];
+    let mut seen = Vec::new();
+    while let Some(cur) = stack.pop() {
+        if cur.0 < 3 || seen.contains(&cur) {
+            continue;
+        }
+        seen.push(cur);
+        let Some(node) = summary.bdd.node(cur) else {
+            continue;
+        };
+        if let Some(atom) = summary.bdd.atoms.get(node.atom_idx as usize) {
+            let mut found = false;
+            atom.for_each_sym(&mut |s| {
+                if s == target {
+                    found = true;
+                }
+            });
+            if found {
+                return true;
+            }
+        }
+        stack.push(node.low);
+        stack.push(node.high);
+    }
+    false
+}
+
 pub(super) fn eval_guard_memo(
     store: &TypeStore,
     summary: &ExportedFnSummary,
@@ -125,33 +195,7 @@ fn eval_atom(store: &TypeStore, atom: &GuardAtom, vals: &[TypeId]) -> Truth3 {
                 .get(sym.0 as usize)
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN);
-            if matches!(store.get(ty), Ty::Unknown | Ty::Any | Ty::Dynamic(_)) {
-                return Truth3::Maybe;
-            }
-            if let Some(target_nom) = store.stdlib_nominal_by_name(nominal_name)
-                && let Ty::Object(obj) = store.get(ty)
-                && let Some(actual_nom) = obj.nominal
-            {
-                if store.is_nominal_subtype(actual_nom, target_nom) {
-                    return Truth3::True;
-                }
-                return Truth3::False;
-            }
-            if nominal_name.as_ref() == "Array" {
-                return match store.get(ty) {
-                    Ty::Array(_) | Ty::Tuple(_) => Truth3::True,
-                    Ty::Union(_) => Truth3::Maybe,
-                    _ => Truth3::False,
-                };
-            }
-            if nominal_name.as_ref() == "Function" {
-                return match store.get(ty) {
-                    Ty::Callable(_) => Truth3::True,
-                    Ty::Union(_) => Truth3::Maybe,
-                    _ => Truth3::False,
-                };
-            }
-            Truth3::Maybe
+            eval_instanceof(store, ty, nominal_name)
         }
         GuardAtom::InNumDomain { sym, domain } => {
             let ty = vals
@@ -185,6 +229,13 @@ fn eval_atom(store: &TypeStore, atom: &GuardAtom, vals: &[TypeId]) -> Truth3 {
                 Truth3::Maybe
             }
         }
+        GuardAtom::InStringSet { sym, allowed } => {
+            let ty = vals
+                .get(sym.0 as usize)
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN);
+            eval_in_string_set(store, ty, allowed)
+        }
         GuardAtom::InBigIntDomain { sym, domain } => {
             let ty = vals
                 .get(sym.0 as usize)
@@ -212,6 +263,110 @@ fn eval_atom(store: &TypeStore, atom: &GuardAtom, vals: &[TypeId]) -> Truth3 {
                 .unwrap_or(TypeStore::UNKNOWN);
             eval_rel_cmp(store, *mask, l, r)
         }
+    }
+}
+
+fn eval_instanceof(store: &TypeStore, ty: TypeId, nominal_name: &str) -> Truth3 {
+    match store.get(ty) {
+        Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Never | Ty::Error | Ty::TypeParam(_) => {
+            Truth3::Maybe
+        }
+        Ty::Union(members) => {
+            let mut has_t = false;
+            let mut has_f = false;
+            for &m in members {
+                match eval_instanceof(store, m, nominal_name) {
+                    Truth3::True => has_t = true,
+                    Truth3::False => has_f = true,
+                    Truth3::Maybe => return Truth3::Maybe,
+                }
+            }
+            match (has_t, has_f) {
+                (true, false) => Truth3::True,
+                (false, true) => Truth3::False,
+                _ => Truth3::Maybe,
+            }
+        }
+        Ty::Number
+        | Ty::NumberLiteral(_)
+        | Ty::RefinedNumber(_)
+        | Ty::String
+        | Ty::StringLiteral(_)
+        | Ty::RefinedString(_)
+        | Ty::Boolean
+        | Ty::BoolLiteral(_)
+        | Ty::BigInt
+        | Ty::RefinedBigInt(_)
+        | Ty::Symbol
+        | Ty::RefinedSymbol(_)
+        | Ty::Null
+        | Ty::Undefined
+        | Ty::Void => Truth3::False,
+        Ty::Array(_) | Ty::Tuple(_) => {
+            if matches!(nominal_name, "Array" | "Object") {
+                Truth3::True
+            } else {
+                Truth3::False
+            }
+        }
+        Ty::Callable(_) => {
+            if matches!(nominal_name, "Function" | "Object") {
+                Truth3::True
+            } else {
+                Truth3::False
+            }
+        }
+        Ty::Object(obj) => {
+            if let Some(actual_nom) = obj.nominal {
+                if let Some(target_nom) = store.stdlib_nominal_by_name(nominal_name) {
+                    return if store.is_nominal_subtype(actual_nom, target_nom) {
+                        Truth3::True
+                    } else {
+                        Truth3::False
+                    };
+                }
+                if store.nominal_is_instance_of_name(actual_nom, nominal_name) {
+                    return Truth3::True;
+                }
+                if store.is_nominal_strict_closed(actual_nom) || store.is_stdlib_nominal(actual_nom)
+                {
+                    return Truth3::False;
+                }
+            }
+            Truth3::Maybe
+        }
+        _ => Truth3::Maybe,
+    }
+}
+
+fn eval_in_string_set(store: &TypeStore, ty: TypeId, allowed: &[Box<str>]) -> Truth3 {
+    if let Ty::Union(members) = store.get(ty) {
+        let mut has_t = false;
+        let mut has_f = false;
+        for &m in members {
+            match eval_in_string_set(store, m, allowed) {
+                Truth3::True => has_t = true,
+                Truth3::False => has_f = true,
+                Truth3::Maybe => return Truth3::Maybe,
+            }
+        }
+        return match (has_t, has_f) {
+            (true, false) => Truth3::True,
+            (false, true) => Truth3::False,
+            _ => Truth3::Maybe,
+        };
+    }
+    let Some(actual) = store.as_str_domain(ty) else {
+        return Truth3::Maybe;
+    };
+    if let Some(lit) = actual.singleton_str() {
+        if allowed.iter().any(|a| a.as_ref() == lit) {
+            Truth3::True
+        } else {
+            Truth3::False
+        }
+    } else {
+        Truth3::Maybe
     }
 }
 

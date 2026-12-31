@@ -1,3 +1,4 @@
+mod contracts;
 mod ctor;
 mod harvest;
 mod inherit;
@@ -320,21 +321,22 @@ impl<'a> InferCtx<'a> {
 
         let mut bound_own_methods: HashSet<Box<str>> = HashSet::new();
         let mut bound_method_aliases: Vec<(Box<str>, Box<str>)> = Vec::new();
-        let (ctor_params, ctor_rest, ctor_arity, ctor_throws) = self.infer_class_constructor(
-            class,
-            env,
-            nom,
-            parent_nom,
-            super_ctor_ty,
-            phase1_inst,
-            &mut instance_props,
-            &mut annotated_fields,
-            &mut annotated_nullable_fields,
-            &mut placeholder_null_fields,
-            &mut uninit_declared_fields,
-            &mut bound_own_methods,
-            &mut bound_method_aliases,
-        );
+        let (ctor_params, ctor_rest, ctor_arity, ctor_throws, ctor_summary) = self
+            .infer_class_constructor(
+                class,
+                env,
+                nom,
+                parent_nom,
+                super_ctor_ty,
+                phase1_inst,
+                &mut instance_props,
+                &mut annotated_fields,
+                &mut annotated_nullable_fields,
+                &mut placeholder_null_fields,
+                &mut uninit_declared_fields,
+                &mut bound_own_methods,
+                &mut bound_method_aliases,
+            );
 
         for fname in &placeholder_null_fields {
             self.store.mark_nullable_lifecycle_field(nom, fname.clone());
@@ -350,6 +352,7 @@ impl<'a> InferCtx<'a> {
             let mut prelim_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, current_inst);
             prelim_ctor_sig.arity = ctor_arity;
             prelim_ctor_sig.throws = ctor_throws.clone();
+            prelim_ctor_sig.summary = ctor_summary.clone();
             prelim_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let prelim_ctor_ty = self.build_ctor_ty(&static_props, prelim_ctor_sig);
             self.class_ctors.insert(b, prelim_ctor_ty);
@@ -419,11 +422,25 @@ impl<'a> InferCtx<'a> {
             let mut updated_ctor_sig = FnSig::simple(ctor_params.clone(), ctor_rest, final_inst);
             updated_ctor_sig.arity = ctor_arity;
             updated_ctor_sig.throws = ctor_throws.clone();
+            updated_ctor_sig.summary = ctor_summary.clone();
             updated_ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
             let updated_ctor_ty = self.build_ctor_ty(&static_props, updated_ctor_sig);
             self.class_ctors.insert(b, updated_ctor_ty);
             method_env.set_binding(b, updated_ctor_ty);
         }
+
+        let class_name_str = class
+            .name
+            .map(|b| self.hir.bindings[b.0 as usize].name.clone())
+            .unwrap_or_else(|| "AnonymousClass".into());
+        self.record_and_check_class_contracts(
+            class,
+            &class_name_str,
+            is_abstract,
+            nom,
+            parent_nom,
+            &instance_props,
+        );
 
         self.infer_class_static_methods(
             class,
@@ -437,6 +454,7 @@ impl<'a> InferCtx<'a> {
         let mut ctor_sig = FnSig::simple(ctor_params, ctor_rest, final_inst);
         ctor_sig.arity = ctor_arity;
         ctor_sig.throws = ctor_throws;
+        ctor_sig.summary = ctor_summary;
         ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
         let ctor_ty = self.build_ctor_ty(&static_props, ctor_sig);
         self.infer_class_static_blocks(class, nom, ctor_ty, &method_env);

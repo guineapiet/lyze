@@ -16,6 +16,15 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[Arc<ExportedNominalDe
             store.mark_nominal_strict_closed(id);
         }
         store.set_nominal_instance_ty(id, placeholder);
+        if !def.abstract_methods.is_empty() || !def.explicit_void_methods.is_empty() {
+            store.set_nominal_contracts(
+                id,
+                super::nominal::NominalContractMeta {
+                    abstract_methods: def.abstract_methods.clone(),
+                    explicit_void_methods: def.explicit_void_methods.clone(),
+                },
+            );
+        }
         store.pending_nominals.insert(id, Arc::clone(def));
         ids.push(id);
     }

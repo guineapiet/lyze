@@ -3,7 +3,7 @@ mod ops;
 
 use std::collections::{HashMap, HashSet};
 
-use guard::{eval_guard_memo, refine_sym_under_guard};
+use guard::{eval_guard_memo, eval_guard_with_union_split, refine_sym_under_guard};
 use ops::eval_binary;
 pub(crate) use ops::is_null_proto_no_prim;
 pub use ops::{eval_inline_add_throw, eval_inline_bigint_op_throw, eval_inline_template_throw};
@@ -113,11 +113,12 @@ pub fn eval_fn_summary_with_this(
     }
 
     let mut guard_memo = HashMap::new();
-    let can_ret_truth = eval_guard_memo(store, summary, summary.can_return, &vals, &mut guard_memo);
+    let can_ret_truth =
+        eval_guard_with_union_split(store, summary, summary.can_return, &vals, &mut guard_memo);
     let mut active_throws: Vec<ErrShape> = Vec::new();
     let mut active_domain_throws: Vec<ErrShape> = Vec::new();
     for gt in &summary.throws {
-        let t = eval_guard_memo(store, summary, gt.guard, &vals, &mut guard_memo);
+        let t = eval_guard_with_union_split(store, summary, gt.guard, &vals, &mut guard_memo);
         if t != Truth3::False {
             active_throws.push(gt.err_shape.clone());
             if matches!(gt.kind, ThrowKind::DomainFailure) {

@@ -776,6 +776,14 @@ impl<'a> InferCtx<'a> {
                     self.store.refined_bigint(domain.clone())
                 }
             }
+            GuardAtom::InStringSet { allowed, .. } => {
+                let lits: Vec<TypeId> = allowed
+                    .iter()
+                    .map(|s| self.store.string_lit(s.clone()))
+                    .collect();
+                let allowed_ty = self.store.union(lits);
+                self.store.meet(cur, allowed_ty)
+            }
             GuardAtom::RelCmp { .. } => cur,
         };
         if next != cur {

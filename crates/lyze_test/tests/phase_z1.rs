@@ -106,6 +106,8 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             param_truthy_non_null_fields: Vec::new(),
             super_type_args: Vec::new(),
             alias_ty: None,
+            abstract_methods: Vec::new(),
+            explicit_void_methods: Vec::new(),
         },
         ExportedNominalDef {
             key: key_b,
@@ -119,6 +121,8 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             param_truthy_non_null_fields: Vec::new(),
             super_type_args: Vec::new(),
             alias_ty: None,
+            abstract_methods: Vec::new(),
+            explicit_void_methods: Vec::new(),
         },
         ExportedNominalDef {
             key: key_c,
@@ -132,6 +136,8 @@ fn z1a_import_nominal_arena_preserves_open_on_forward_ref() {
             param_truthy_non_null_fields: Vec::new(),
             super_type_args: Vec::new(),
             alias_ty: None,
+            abstract_methods: Vec::new(),
+            explicit_void_methods: Vec::new(),
         },
     ];
     let src = r#"

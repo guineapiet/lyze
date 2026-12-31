@@ -115,6 +115,7 @@ pub struct JsDocInfo {
     pub readonly: bool,
     pub is_private: bool,
     pub is_abstract: bool,
+    pub is_override: bool,
     pub enum_ty: Option<TypeExpr>,
 }
 

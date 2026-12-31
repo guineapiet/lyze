@@ -19,6 +19,7 @@ pub use export::{
 };
 pub use import::{import_nominal_arena, import_ty};
 pub use member::MemberResolution;
+pub(crate) use nominal::NominalContractMeta;
 pub use store::TypeStore;
 
 use std::sync::Arc;

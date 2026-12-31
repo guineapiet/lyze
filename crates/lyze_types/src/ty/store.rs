@@ -38,6 +38,7 @@ pub struct TypeStore {
     pub(super) type_aliases: FxHashMap<TypeId, Box<str>>,
     pub(super) type_param_bounds: FxHashMap<u8, TypeId>,
     pub(super) nominal_super_type_args: FxHashMap<NominalId, Vec<Option<TypeId>>>,
+    pub(super) nominal_contracts: FxHashMap<NominalId, super::nominal::NominalContractMeta>,
 }
 
 impl Default for TypeStore {
@@ -84,6 +85,7 @@ impl TypeStore {
             type_aliases: FxHashMap::default(),
             type_param_bounds: FxHashMap::default(),
             nominal_super_type_args: FxHashMap::default(),
+            nominal_contracts: FxHashMap::default(),
         };
         let pre = [
             Ty::Number,
@@ -491,6 +493,17 @@ impl TypeStore {
             Ty::Number => Some(NumDomain::top()),
             Ty::NumberLiteral(bits) => Some(NumDomain::singleton(f64::from_bits(*bits))),
             Ty::RefinedNumber(d) => Some(d.clone()),
+            Ty::Union(members) if !members.is_empty() => {
+                let mut acc: Option<NumDomain> = None;
+                for &m in members {
+                    let md = self.as_num_domain(m)?;
+                    acc = Some(match acc {
+                        Some(cur) => cur.union(&md),
+                        None => md,
+                    });
+                }
+                acc
+            }
             _ => None,
         }
     }

@@ -56,6 +56,8 @@ pub struct ExportedNominalDef {
     pub param_truthy_non_null_fields: Vec<(u8, Box<str>)>,
     pub super_type_args: Vec<ExportedTy>,
     pub alias_ty: Option<Box<ExportedTy>>,
+    pub abstract_methods: Vec<Box<str>>,
+    pub explicit_void_methods: Vec<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -229,6 +231,8 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         param_truthy_non_null_fields: Vec::new(),
         super_type_args: Vec::new(),
         alias_ty: None,
+        abstract_methods: Vec::new(),
+        explicit_void_methods: Vec::new(),
     }));
     let parent_nom = store.nominal_parent(nom);
     let parent_key = parent_nom.map(|p| {
@@ -308,6 +312,14 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
             })
             .unwrap_or_default(),
         alias_ty,
+        abstract_methods: store
+            .nominal_contracts(nom)
+            .map(|c| c.abstract_methods.clone())
+            .unwrap_or_default(),
+        explicit_void_methods: store
+            .nominal_contracts(nom)
+            .map(|c| c.explicit_void_methods.clone())
+            .unwrap_or_default(),
     });
 }
 
