@@ -24,7 +24,7 @@ pub use importmap::{
     ImportMapData, ImportMapDiagnostic, ImportMapDiagnosticSeverity, ImportMapParseResult,
     ImportMapSourceMap, parse_importmap,
 };
-pub use js::{JsParseMode, parse_js_diagnostics, parse_js_with};
+pub use js::{JsParseMode, parse_js_diagnostics, parse_js_with, parse_js_with_parse_flag};
 pub use jsdoc::{
     DtsExport, JsDocInfo, JsDocParam, JsDocTemplateDecl, ParsedJsDoc, TypeDefDecl, TypeExpr,
     TypeExprFnSig, TypeExprParam, TypeExprProp, extract_all_typedefs, extract_leading_jsdoc,

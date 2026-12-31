@@ -34,11 +34,20 @@ pub fn parse_js_with<R>(
     mode: JsParseMode,
     f: impl FnOnce(&Program<'_>, &[SyntaxDiagnostic]) -> R,
 ) -> R {
+    parse_js_with_parse_flag(source, mode, |program, diags, _| f(program, diags))
+}
+
+pub fn parse_js_with_parse_flag<R>(
+    source: &str,
+    mode: JsParseMode,
+    f: impl FnOnce(&Program<'_>, &[SyntaxDiagnostic], bool) -> R,
+) -> R {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, mode.to_source_type()).parse();
     let mut diagnostics: Vec<SyntaxDiagnostic> =
         ret.diagnostics.iter().map(convert_oxc_diagnostic).collect();
-    if mode != JsParseMode::Dts && diagnostics.is_empty() {
+    let has_parse_errors = !diagnostics.is_empty();
+    if mode != JsParseMode::Dts && !has_parse_errors {
         let is_module = matches!(mode, JsParseMode::Module | JsParseMode::JsxModule)
             || ret.program.source_type.is_module();
         diagnostics.extend(crate::early_errors::check_early_errors(
@@ -46,7 +55,7 @@ pub fn parse_js_with<R>(
             is_module,
         ));
     }
-    f(&ret.program, &diagnostics)
+    f(&ret.program, &diagnostics, has_parse_errors)
 }
 
 pub fn parse_js_diagnostics(source: &str, mode: JsParseMode) -> Vec<SyntaxDiagnostic> {

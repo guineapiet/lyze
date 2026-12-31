@@ -676,7 +676,8 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(super) fn eval_type(&mut self, expr: &TypeExpr) -> TypeId {
-        if self.local_type_stack.is_empty() {
+        let this_nom = self.current_class_nominal.last().copied();
+        if self.local_type_stack.is_empty() && this_nom.is_none() {
             return eval_type_expr_full(
                 &mut self.store,
                 expr,
@@ -690,6 +691,12 @@ impl<'a> InferCtx<'a> {
             );
         }
         let mut merged = self.lexical_types.clone();
+        if let Some(nom) = this_nom {
+            let thin_this =
+                self.store
+                    .object_with_init(Vec::new(), None, None, Some(nom), Vec::new(), true);
+            merged.insert("this".into(), thin_this);
+        }
         for frame in &self.local_type_stack {
             for (k, &v) in frame {
                 merged.insert(k.clone(), v);

@@ -205,8 +205,18 @@ impl Builder {
         }
 
         for m in self.modules.values_mut() {
+            if let Some(def) = &mut m.default_ty {
+                dedup_type_sigs(def);
+            }
+            for p in &mut m.exports {
+                dedup_type_sigs(&mut p.ty);
+            }
             m.exports
                 .sort_by(|a, b| self.pool.get(a.name).cmp(self.pool.get(b.name)));
+        }
+
+        for g in self.globals.values_mut() {
+            dedup_type_sigs(&mut g.ty);
         }
 
         for &name_str in NODE_CJS_GLOBALS {
@@ -232,17 +242,50 @@ fn merge_props_vec(dst: &mut Vec<StdlibProp>, src: Vec<StdlibProp>) {
     }
 }
 
-fn dedup_fn_sigs(mut sigs: Vec<StdlibFnSig>) -> StdlibType {
+fn dedup_sig_vec(sigs: &mut Vec<StdlibFnSig>) {
     let mut unique = Vec::with_capacity(sigs.len());
     for sig in sigs.drain(..) {
         if !unique.contains(&sig) {
             unique.push(sig);
         }
     }
-    if unique.len() == 1 {
-        StdlibType::Fn(unique.remove(0))
+    *sigs = unique;
+}
+
+fn dedup_type_sigs(ty: &mut StdlibType) {
+    match ty {
+        StdlibType::Overloaded(sigs) => dedup_sig_vec(sigs),
+        StdlibType::Object(props) => {
+            for p in props {
+                dedup_type_sigs(&mut p.ty);
+            }
+        }
+        StdlibType::CtorObject {
+            props,
+            call_sigs,
+            ctor_sigs,
+        } => {
+            dedup_sig_vec(call_sigs);
+            dedup_sig_vec(ctor_sigs);
+            for p in props {
+                dedup_type_sigs(&mut p.ty);
+            }
+        }
+        StdlibType::Union(members) => {
+            for m in members {
+                dedup_type_sigs(m);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn dedup_fn_sigs(mut sigs: Vec<StdlibFnSig>) -> StdlibType {
+    dedup_sig_vec(&mut sigs);
+    if sigs.len() == 1 {
+        StdlibType::Fn(sigs.remove(0))
     } else {
-        StdlibType::Overloaded(unique)
+        StdlibType::Overloaded(sigs)
     }
 }
 
@@ -324,6 +367,7 @@ pub(crate) fn merge_prop(props: &mut Vec<StdlibProp>, incoming: StdlibProp) {
                 f @ (StdlibType::Fn(_) | StdlibType::Overloaded(_)),
             ) => {
                 call_sigs.extend(fn_sigs_of(f));
+                dedup_sig_vec(&mut call_sigs);
                 StdlibType::CtorObject {
                     props,
                     call_sigs,
@@ -340,6 +384,7 @@ pub(crate) fn merge_prop(props: &mut Vec<StdlibProp>, incoming: StdlibProp) {
             ) => {
                 let mut combined = fn_sigs_of(f);
                 combined.append(&mut call_sigs);
+                dedup_sig_vec(&mut combined);
                 StdlibType::CtorObject {
                     props,
                     call_sigs: combined,
@@ -360,7 +405,9 @@ pub(crate) fn merge_prop(props: &mut Vec<StdlibProp>, incoming: StdlibProp) {
             ) => {
                 merge_props_vec(&mut props, ip);
                 call_sigs.extend(ic);
+                dedup_sig_vec(&mut call_sigs);
                 ctor_sigs.extend(ict);
+                dedup_sig_vec(&mut ctor_sigs);
                 StdlibType::CtorObject {
                     props,
                     call_sigs,

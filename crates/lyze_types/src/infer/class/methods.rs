@@ -317,10 +317,12 @@ impl<'a> InferCtx<'a> {
             && method.kind == ClassMethodKind::Method
             && self.fn_reads_uninit_placeholder(&method.func)
         {
+            self.current_class_nominal.push(nom);
             let (m_fn_ty, sig) = self.build_callback_header(&method.func, None, m_jsdoc);
             let expected_ret = m_jsdoc
                 .and_then(|j| j.returns.as_ref())
                 .map(|e| self.eval_type(e));
+            self.current_class_nominal.pop();
             self.queue_deferred_class_method(
                 &method.func,
                 method_env,

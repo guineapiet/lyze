@@ -472,10 +472,16 @@ fn lower_type_literal(
         }
     }
     if !ctor_sigs.is_empty() {
+        let mut unique_ctor = Vec::with_capacity(ctor_sigs.len());
+        for sig in ctor_sigs {
+            if !unique_ctor.contains(&sig) {
+                unique_ctor.push(sig);
+            }
+        }
         return StdlibType::CtorObject {
             props,
             call_sigs: Vec::new(),
-            ctor_sigs,
+            ctor_sigs: unique_ctor,
         };
     }
     if props.is_empty()

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use lyze_db::{Db, FileKind, JsUnit, ScriptId, SourceFile};
-use lyze_syntax::{JsParseMode, ScriptKind, SyntaxDiagnostic, parse_js_with};
+use lyze_syntax::{JsParseMode, ScriptKind, SyntaxDiagnostic, parse_js_with_parse_flag};
 
 use crate::hir::{HirSourceMap, HirUnit};
 use crate::html::{html_script_body, html_structure};
@@ -70,10 +70,11 @@ fn lower_standalone_raw(db: &dyn Db, file: SourceFile) -> Arc<LoweredUnit> {
         return Arc::new(LoweredUnit::default());
     };
     let source = file.text(db);
-    let (hir, source_map, syntax_diagnostics) = parse_js_with(source, mode, |program, diags| {
-        let (hir, source_map) = lower_program(program, source, mode, !diags.is_empty());
-        (hir, source_map, Arc::from(diags))
-    });
+    let (hir, source_map, syntax_diagnostics) =
+        parse_js_with_parse_flag(source, mode, |program, diags, has_parse_errors| {
+            let (hir, source_map) = lower_program(program, source, mode, has_parse_errors);
+            (hir, source_map, Arc::from(diags))
+        });
     Arc::new(LoweredUnit {
         hir: Arc::new(hir),
         source_map: Arc::new(source_map),
@@ -89,10 +90,11 @@ fn lower_embedded_raw(db: &dyn Db, host: SourceFile, script: ScriptId) -> Arc<Lo
     let Some(body) = html_script_body(db, host, script) else {
         return Arc::new(LoweredUnit::default());
     };
-    let (hir, source_map, syntax_diagnostics) = parse_js_with(body, mode, |program, diags| {
-        let (hir, source_map) = lower_program(program, body, mode, !diags.is_empty());
-        (hir, source_map, Arc::from(diags))
-    });
+    let (hir, source_map, syntax_diagnostics) =
+        parse_js_with_parse_flag(body, mode, |program, diags, has_parse_errors| {
+            let (hir, source_map) = lower_program(program, body, mode, has_parse_errors);
+            (hir, source_map, Arc::from(diags))
+        });
     Arc::new(LoweredUnit {
         hir: Arc::new(hir),
         source_map: Arc::new(source_map),

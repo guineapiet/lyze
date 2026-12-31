@@ -8,12 +8,14 @@ mod hover;
 mod html_ide;
 mod inlay_hints;
 mod references;
+mod rename;
 mod signature_help;
 mod stdlib_ide;
 #[cfg(test)]
 mod tests;
 mod util;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use lyze_check::{CheckOptions, Diagnostic, Severity};
@@ -142,6 +144,21 @@ pub fn completions(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Completion
 
 pub fn find_references(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Location> {
     references::find_references(db, file, offset)
+}
+
+pub use rename::PrepareRenameResult;
+
+pub fn prepare_rename(db: &dyn Db, file: SourceFile, offset: u32) -> Option<PrepareRenameResult> {
+    rename::prepare_rename(db, file, offset)
+}
+
+pub fn rename(
+    db: &dyn Db,
+    file: SourceFile,
+    offset: u32,
+    new_name: &str,
+) -> Option<BTreeMap<PathBuf, Vec<TextEdit>>> {
+    rename::rename(db, file, offset, new_name)
 }
 
 pub fn document_symbols(db: &dyn Db, file: SourceFile) -> Vec<DocumentSymbol> {

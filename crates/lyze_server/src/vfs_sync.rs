@@ -110,10 +110,9 @@ pub(crate) fn handle_notification(
                 return;
             };
             state.open_files.insert(normalized);
+            let version = params.text_document.version;
             hydrate_reachable_dependencies(&mut state.db, &[file]);
-            if !state.pull_diagnostics {
-                publish_diagnostics(connection, state, file, &uri);
-            }
+            publish_diagnostics(connection, state, file, &uri, Some(version));
         }
         "textDocument/didChange" => {
             let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(notif.params)
@@ -162,10 +161,9 @@ pub(crate) fn handle_notification(
             else {
                 return;
             };
+            let version = params.text_document.version;
             hydrate_reachable_dependencies(&mut state.db, &[updated]);
-            if !state.pull_diagnostics {
-                publish_diagnostics(connection, state, updated, &uri);
-            }
+            publish_diagnostics(connection, state, updated, &uri, Some(version));
         }
         "textDocument/didClose" => {
             let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(notif.params)
@@ -184,9 +182,10 @@ pub(crate) fn handle_notification(
                     Arc::<str>::from(disk_text),
                     Durability::LOW,
                 );
-            } else if state.db.remove_file(&normalized) {
-                clear_published_diagnostics(connection, &uri);
+            } else {
+                state.db.remove_file(&normalized);
             }
+            clear_published_diagnostics(connection, &uri);
         }
         "textDocument/didSave" => {
             let Ok(params) = serde_json::from_value::<DidSaveTextDocumentParams>(notif.params)
@@ -209,9 +208,7 @@ pub(crate) fn handle_notification(
                 )
             {
                 hydrate_reachable_dependencies(&mut state.db, &[file]);
-                if !state.pull_diagnostics {
-                    publish_diagnostics(connection, state, file, &uri);
-                }
+                publish_diagnostics(connection, state, file, &uri, None);
             }
         }
         "workspace/didChangeWatchedFiles" => {
@@ -286,7 +283,13 @@ fn clear_published_diagnostics(connection: &Connection, uri: &Uri) {
     }
 }
 
-fn publish_diagnostics(connection: &Connection, state: &ServerState, file: SourceFile, uri: &Uri) {
+fn publish_diagnostics(
+    connection: &Connection,
+    state: &ServerState,
+    file: SourceFile,
+    uri: &Uri,
+    version: Option<i32>,
+) {
     let diags = lyze_ide::diagnostics(&state.db, file, CheckOptions::default());
     let text = file.text(&state.db);
     let idx = line_index(&state.db, file);
@@ -296,7 +299,7 @@ fn publish_diagnostics(connection: &Connection, state: &ServerState, file: Sourc
         .collect();
     let params = PublishDiagnosticsParams {
         uri: uri.clone(),
-        version: None,
+        version,
         diagnostics: lsp_diags,
     };
     if let Ok(value) = serde_json::to_value(params) {

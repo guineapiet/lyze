@@ -255,6 +255,7 @@ impl<'a> InferCtx<'a> {
                         self.bump_heap_rev(env, alloc);
                     }
                     let obj_ty = env.get_binding(b);
+                    self.record_expr(object, obj_ty);
                     self.check_member_visibility(expr_id, obj_ty, &prop);
                     if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
                         return val_ty;

@@ -2,9 +2,10 @@ use gen_lsp_types::{
     CodeActionParams, CompletionParams, CompletionResponse, Contents, Definition, DefinitionParams,
     DefinitionResponse, DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentSymbolParams,
     DocumentSymbolResponse, FullDocumentDiagnosticReport, Hover, HoverParams, InlayHintParams,
-    MarkupContent, MarkupKind, ReferenceParams, RelatedFullDocumentDiagnosticReport,
-    RelatedUnchangedDocumentDiagnosticReport, SignatureHelpParams,
-    UnchangedDocumentDiagnosticReport, Uri,
+    MarkupContent, MarkupKind, PrepareRenameParams, ReferenceParams,
+    RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport, RenameParams,
+    SignatureHelpParams, TextEdit as LspTextEdit, UnchangedDocumentDiagnosticReport, Uri,
+    WorkspaceEdit,
 };
 use lsp_server::{ErrorCode, Request, Response};
 use lyze_db::{PositionEncoding, RootDatabase, SourceFile, line_index};
@@ -29,6 +30,8 @@ pub(crate) fn dispatch_request(
         "textDocument/hover" => handle_hover(db, encoding, req.params),
         "textDocument/definition" => handle_definition(db, encoding, req.params),
         "textDocument/references" => handle_references(db, encoding, req.params),
+        "textDocument/prepareRename" => handle_prepare_rename(db, encoding, req.params),
+        "textDocument/rename" => handle_rename(db, encoding, req.params),
         "textDocument/inlayHint" => handle_inlay_hint(db, encoding, req.params),
         "textDocument/completion" => handle_completion(db, encoding, req.params),
         "textDocument/signatureHelp" => handle_signature_help(db, encoding, req.params),
@@ -171,6 +174,74 @@ fn handle_references(
         .filter_map(|loc| location_to_lsp(db, loc, encoding))
         .collect();
     serde_json::to_value(lsp_locs).map_err(|e| (ErrorCode::InternalError, e.to_string()))
+}
+
+fn handle_prepare_rename(
+    db: &RootDatabase,
+    encoding: PositionEncoding,
+    params: Value,
+) -> Result<Value, (ErrorCode, String)> {
+    let params: PrepareRenameParams =
+        serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))?;
+    let td_pos = params.text_document_position_params;
+    let Some(file) = file_from_uri(db, &td_pos.text_document.uri) else {
+        return Ok(Value::Null);
+    };
+    let text = file.text(db);
+    let idx = line_index(db, file);
+    let offset = pos_to_byte_offset(idx, td_pos.position, encoding, text);
+    let Some(res) = lyze_ide::prepare_rename(db, file, offset) else {
+        return Ok(Value::Null);
+    };
+    Ok(serde_json::json!({
+        "range": text_span_to_range(idx, res.range, encoding, text),
+        "placeholder": res.placeholder,
+    }))
+}
+
+fn handle_rename(
+    db: &RootDatabase,
+    encoding: PositionEncoding,
+    params: Value,
+) -> Result<Value, (ErrorCode, String)> {
+    let params: RenameParams =
+        serde_json::from_value(params).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))?;
+    let td_pos = params.text_document_position_params;
+    let Some(file) = file_from_uri(db, &td_pos.text_document.uri) else {
+        return Ok(Value::Null);
+    };
+    let text = file.text(db);
+    let idx = line_index(db, file);
+    let offset = pos_to_byte_offset(idx, td_pos.position, encoding, text);
+    let Some(edit_map) = lyze_ide::rename(db, file, offset, &params.new_name) else {
+        return Ok(Value::Null);
+    };
+    let mut changes: std::collections::HashMap<Uri, Vec<LspTextEdit>> =
+        std::collections::HashMap::new();
+    for (target_path, file_edits) in edit_map {
+        let Some(uri) = path_to_uri(&target_path) else {
+            continue;
+        };
+        let Some(target_file) = db.file_for_path(&target_path) else {
+            continue;
+        };
+        let target_text = target_file.text(db);
+        let target_idx = line_index(db, target_file);
+        let lsp_edits = file_edits
+            .iter()
+            .map(|e| LspTextEdit {
+                range: text_span_to_range(target_idx, e.span, encoding, target_text),
+                new_text: e.new_text.clone(),
+            })
+            .collect();
+        changes.insert(uri, lsp_edits);
+    }
+    let edit = WorkspaceEdit {
+        changes: Some(changes),
+        document_changes: None,
+        change_annotations: None,
+    };
+    serde_json::to_value(edit).map_err(|e| (ErrorCode::InternalError, e.to_string()))
 }
 
 fn handle_inlay_hint(

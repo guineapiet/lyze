@@ -1010,3 +1010,113 @@ console.log(obj.strt);
 
     h.shutdown();
 }
+
+#[test]
+fn lsp_push_diagnostics_alongside_pull_and_rename() {
+    let (client, server) = Connection::memory();
+    let handle = thread::spawn(move || lyze_server::run_connection(server).unwrap());
+
+    let init_req = Request::new(
+        RequestId::from(1),
+        "initialize".to_string(),
+        json!({
+            "capabilities": {
+                "textDocument": {
+                    "diagnostic": {}
+                }
+            }
+        }),
+    );
+    client.sender.send(Message::Request(init_req)).unwrap();
+    let init_resp = match client.receiver.recv().unwrap() {
+        Message::Response(r) => r,
+        other => panic!("expected initialize response, got {other:?}"),
+    };
+    let init_val = match init_resp.response_result {
+        Ok(v) => v,
+        other => panic!("expected init result, got {other:?}"),
+    };
+    let caps: Value = init_val["capabilities"].clone();
+    assert_eq!(caps["renameProvider"]["prepareProvider"], json!(true));
+    assert!(caps["diagnosticProvider"].is_object());
+
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "initialized".to_string(),
+            json!({}),
+        )))
+        .unwrap();
+
+    let uri = "file:///proj/push_test.js";
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "javascript",
+                    "version": 1,
+                    "text": "const n = 42;\nn.toUpperCase();\n"
+                }
+            }),
+        )))
+        .unwrap();
+
+    let pub1 = match client.receiver.recv().unwrap() {
+        Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => n,
+        other => panic!("expected publishDiagnostics on didOpen, got {other:?}"),
+    };
+    assert_eq!(pub1.params["version"], json!(1));
+    assert!(!pub1.params["diagnostics"].as_array().unwrap().is_empty());
+
+    let rename_req = Request::new(
+        RequestId::from(2),
+        "textDocument/rename".to_string(),
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": 0, "character": 6 },
+            "newName": "num"
+        }),
+    );
+    client.sender.send(Message::Request(rename_req)).unwrap();
+    let rename_resp = match client.receiver.recv().unwrap() {
+        Message::Response(r) => r,
+        other => panic!("expected rename response, got {other:?}"),
+    };
+    let rename_val = match rename_resp.response_result {
+        Ok(v) => v,
+        other => panic!("expected rename result, got {other:?}"),
+    };
+    let edits = rename_val["changes"][uri].as_array().unwrap().clone();
+    assert_eq!(edits.len(), 2);
+
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didClose".to_string(),
+            json!({
+                "textDocument": { "uri": uri }
+            }),
+        )))
+        .unwrap();
+
+    let pub_close = match client.receiver.recv().unwrap() {
+        Message::Notification(n) if n.method == "textDocument/publishDiagnostics" => n,
+        other => panic!("expected publishDiagnostics clear on didClose, got {other:?}"),
+    };
+    assert_eq!(pub_close.params["diagnostics"], json!([]));
+
+    let shutdown = Request::new(RequestId::from(3), "shutdown".to_string(), Value::Null);
+    client.sender.send(Message::Request(shutdown)).unwrap();
+    let _ = client.receiver.recv().unwrap();
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "exit".to_string(),
+            Value::Null,
+        )))
+        .unwrap();
+    handle.join().unwrap();
+}

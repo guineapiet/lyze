@@ -86,7 +86,11 @@ impl<'a> InferCtx<'a> {
                 self.store.unify_type_param(p.ty, at, &mut subst);
             }
         }
-        let inst_ret = self.store.substitute_type_params(ctor_sig.ret, &subst);
+        let inst_ret = if subst.is_empty() {
+            ctor_sig.ret
+        } else {
+            self.store.substitute_type_params(ctor_sig.ret, &subst)
+        };
         let inst_params = ctor_sig
             .params
             .iter()

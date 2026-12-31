@@ -11,9 +11,9 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use gen_lsp_types::{
     CodeActionKind, CodeActionOptions, CodeActionProvider, CompletionOptions, DiagnosticOptions,
-    DiagnosticProvider, InitializeParams, PositionEncodingKind, Save, SaveOptions,
-    ServerCapabilities, SignatureHelpOptions, TextDocumentSync, TextDocumentSyncKind,
-    TextDocumentSyncOptions, WorkDoneProgressOptions,
+    DiagnosticProvider, InitializeParams, PositionEncodingKind, RenameOptions, RenameProvider,
+    Save, SaveOptions, ServerCapabilities, SignatureHelpOptions, TextDocumentSync,
+    TextDocumentSyncKind, TextDocumentSyncOptions, WorkDoneProgressOptions,
 };
 use lsp_server::{Connection, ErrorCode, Message, Request, RequestId, Response};
 use lyze_db::{PositionEncoding, RootDatabase};
@@ -32,7 +32,6 @@ pub(crate) struct WorkerResult {
 pub(crate) struct ServerState {
     pub(crate) db: RootDatabase,
     pub(crate) encoding: PositionEncoding,
-    pub(crate) pull_diagnostics: bool,
     pub(crate) open_files: HashSet<PathBuf>,
     pub(crate) cancelled: Arc<Mutex<HashSet<RequestId>>>,
 }
@@ -50,7 +49,6 @@ pub fn run_connection(connection: Connection) -> Result<(), Box<dyn std::error::
         serde_json::from_value(init_params_value).unwrap_or_default();
 
     let encoding = negotiate_encoding(&init_params);
-    let pull_diagnostics = client_supports_pull_diagnostics(&init_params);
     let capabilities = server_capabilities(encoding);
 
     let init_result = serde_json::json!({
@@ -68,7 +66,6 @@ pub fn run_connection(connection: Connection) -> Result<(), Box<dyn std::error::
     let mut state = ServerState {
         db,
         encoding,
-        pull_diagnostics,
         open_files: HashSet::new(),
         cancelled: Arc::new(Mutex::new(HashSet::new())),
     };
@@ -117,15 +114,6 @@ fn negotiate_encoding(params: &InitializeParams) -> PositionEncoding {
     PositionEncoding::Utf16
 }
 
-fn client_supports_pull_diagnostics(params: &InitializeParams) -> bool {
-    params
-        .capabilities
-        .text_document
-        .as_ref()
-        .and_then(|td| td.diagnostic.as_ref())
-        .is_some()
-}
-
 fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
     let position_encoding = match encoding {
         PositionEncoding::Utf8 => PositionEncodingKind::UTF8,
@@ -146,6 +134,10 @@ fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
         hover_provider: Some(true.into()),
         definition_provider: Some(true.into()),
         references_provider: Some(true.into()),
+        rename_provider: Some(RenameProvider::RenameOptions(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: WorkDoneProgressOptions::default(),
+        })),
         inlay_hint_provider: Some(true.into()),
         completion_provider: Some(CompletionOptions {
             trigger_characters: Some(vec![
@@ -236,6 +228,8 @@ fn is_supported_request(method: &str) -> bool {
             | "textDocument/hover"
             | "textDocument/definition"
             | "textDocument/references"
+            | "textDocument/prepareRename"
+            | "textDocument/rename"
             | "textDocument/inlayHint"
             | "textDocument/completion"
             | "textDocument/signatureHelp"
