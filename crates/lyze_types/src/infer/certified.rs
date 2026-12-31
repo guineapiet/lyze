@@ -10,13 +10,7 @@ impl<'a> InferCtx<'a> {
         if !self.options.certified {
             return;
         }
-        if !self.hir.is_module
-            && self
-                .hir
-                .scopes
-                .first()
-                .is_some_and(|root| !root.is_strict)
-        {
+        if !self.hir.is_module && self.hir.scopes.first().is_some_and(|root| !root.is_strict) {
             let anchor = ExprId(0);
             self.record_escape_hatch(
                 EscapeHatchKind::SloppyNonStrict,
@@ -28,7 +22,10 @@ impl<'a> InferCtx<'a> {
                 TypeDiagCode::CertifiedDynamicEscape,
                 anchor,
                 "Certified mode requires strict mode (`\"use strict\"` or ES module)".to_string(),
-                Some("Add `\"use strict\";` at the top of the script or use ES module syntax".to_string()),
+                Some(
+                    "Add `\"use strict\";` at the top of the script or use ES module syntax"
+                        .to_string(),
+                ),
             );
         }
         let with_exprs = self.hir.with_stmt_exprs.clone();
@@ -48,7 +45,12 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn check_certified_call(&mut self, expr_id: ExprId, callee: ExprId, args: &[CallArg]) {
+    pub(super) fn check_certified_call(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        args: &[CallArg],
+    ) {
         if !self.options.certified {
             return;
         }
@@ -87,7 +89,8 @@ impl<'a> InferCtx<'a> {
                     }
                     "setTimeout" | "setInterval" => {
                         if let Some(arg0) = args.first()
-                            && let Some(arg_ty) = self.expr_types.get(arg0.expr_id().0 as usize).copied()
+                            && let Some(arg_ty) =
+                                self.expr_types.get(arg0.expr_id().0 as usize).copied()
                             && matches!(
                                 self.store.get(arg_ty),
                                 Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_)
@@ -128,7 +131,9 @@ impl<'a> InferCtx<'a> {
                         self.emit(
                             TypeDiagCode::CertifiedDynamicEscape,
                             expr_id,
-                            format!("`{obj_name}.setPrototypeOf(...)` is forbidden in certified mode"),
+                            format!(
+                                "`{obj_name}.setPrototypeOf(...)` is forbidden in certified mode"
+                            ),
                             None,
                         );
                     } else if obj_name == "Proxy" && prop.as_ref() == "revocable" {
@@ -218,7 +223,16 @@ impl<'a> InferCtx<'a> {
                 let builtin_name = self.hir.references[ref_id.0 as usize].name.as_ref();
                 if matches!(
                     builtin_name,
-                    "Object" | "Array" | "Function" | "String" | "Number" | "Boolean" | "RegExp" | "Map" | "Set" | "Promise"
+                    "Object"
+                        | "Array"
+                        | "Function"
+                        | "String"
+                        | "Number"
+                        | "Boolean"
+                        | "RegExp"
+                        | "Map"
+                        | "Set"
+                        | "Promise"
                 ) {
                     self.record_escape_hatch(
                         EscapeHatchKind::PrototypeMutation,
@@ -262,7 +276,11 @@ impl<'a> InferCtx<'a> {
                 EscapeHatchKind::GradualDowncast,
                 Some(expr_id),
                 None,
-                format!("{} -> {}", self.store.display(actual), self.store.display(expected)),
+                format!(
+                    "{} -> {}",
+                    self.store.display(actual),
+                    self.store.display(expected)
+                ),
             );
             self.emit(
                 TypeDiagCode::CertifiedGradualDowncast,
@@ -289,7 +307,10 @@ impl<'a> InferCtx<'a> {
         if !self.options.certified || is_fresh_literal {
             return false;
         }
-        match (self.store.get(actual).clone(), self.store.get(expected).clone()) {
+        match (
+            self.store.get(actual).clone(),
+            self.store.get(expected).clone(),
+        ) {
             (Ty::Array(a_elem), Ty::Array(e_elem)) if a_elem != e_elem => {
                 if !self.store.is_assignable(e_elem, a_elem) {
                     self.emit(
@@ -435,7 +456,10 @@ impl<'a> InferCtx<'a> {
                 matches!(
                     (obj_name, prop.as_ref()),
                     ("Math", _)
-                        | ("Number", "isFinite" | "isNaN" | "isInteger" | "isSafeInteger")
+                        | (
+                            "Number",
+                            "isFinite" | "isNaN" | "isInteger" | "isSafeInteger"
+                        )
                         | ("Object", "is")
                         | ("Array", "isArray")
                 )

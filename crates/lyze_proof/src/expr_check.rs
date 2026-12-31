@@ -164,9 +164,10 @@ pub(crate) fn check_expressions(
                 );
             }
             Expr::Assign {
-                target: AssignTarget::Binding {
-                    binding: Some(b), ..
-                },
+                target:
+                    AssignTarget::Binding {
+                        binding: Some(b), ..
+                    },
                 op: AssignOp::Assign,
                 value,
             } => {
@@ -202,9 +203,8 @@ pub(crate) fn check_expressions(
                             (prim_family(rhs_ty), prim_family(full_ty)),
                             (Some(a), Some(b)) if a != b
                         );
-                        let should_report = mode != ProofMode::Standard
-                            || is_annotated
-                            || is_prim_mismatch;
+                        let should_report =
+                            mode != ProofMode::Standard || is_annotated || is_prim_mismatch;
                         let std_lenient = mode == ProofMode::Standard
                             && !is_annotated
                             && (matches!(res.store.get(rhs_ty), Ty::Null | Ty::Undefined)

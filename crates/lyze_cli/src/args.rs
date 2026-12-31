@@ -65,7 +65,10 @@ pub(crate) struct CheckArgs {
     #[arg(long, help = "Verify independent small-TCB proof certificates")]
     pub(crate) verify_proofs: bool,
 
-    #[arg(long, help = "Enforce certified soundness envelope and proof verification")]
+    #[arg(
+        long,
+        help = "Enforce certified soundness envelope and proof verification"
+    )]
     pub(crate) certified: bool,
 
     #[arg(

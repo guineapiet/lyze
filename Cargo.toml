@@ -15,6 +15,7 @@ lyze_hir = { path = "crates/lyze_hir" }
 lyze_resolve = { path = "crates/lyze_resolve" }
 lyze_types = { path = "crates/lyze_types" }
 lyze_proof = { path = "crates/lyze_proof" }
+lyze_witness = { path = "crates/lyze_witness" }
 lyze_check = { path = "crates/lyze_check" }
 lyze_ide = { path = "crates/lyze_ide" }
 lyze_server = { path = "crates/lyze_server" }

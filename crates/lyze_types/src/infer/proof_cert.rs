@@ -356,7 +356,11 @@ impl<'a> InferCtx<'a> {
                 continue;
             };
             if let lyze_hir::Expr::Ident { ref_id } = expr
-                && let Some(b) = self.hir.references.get(ref_id.0 as usize).and_then(|r| r.resolved)
+                && let Some(b) = self
+                    .hir
+                    .references
+                    .get(ref_id.0 as usize)
+                    .and_then(|r| r.resolved)
                 && !param_set.contains(&b)
                 && !refs.contains(&b)
             {

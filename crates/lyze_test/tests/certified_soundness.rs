@@ -83,13 +83,25 @@ export function firstOrZero(xs) {
 fn certified_rejects_dynamic_escape_hatches() {
     let cases = [
         ("eval", r#"export const x = eval("1 + 1");"#),
-        ("new Function", r#"export const f = new Function("return 1");"#),
+        (
+            "new Function",
+            r#"export const f = new Function("return 1");"#,
+        ),
         ("Function()", r#"export const f = Function("return 1");"#),
         ("with", r#"export function f(o) { with (o) { return 1; } }"#),
         ("Proxy", r#"export const p = new Proxy({}, {});"#),
-        ("Proxy.revocable", r#"export const p = Proxy.revocable({}, {});"#),
-        ("setTimeout string", r#"export const id = setTimeout("alert(1)", 0);"#),
-        ("__proto__", r#"export function f(o) { o.__proto__ = null; }"#),
+        (
+            "Proxy.revocable",
+            r#"export const p = Proxy.revocable({}, {});"#,
+        ),
+        (
+            "setTimeout string",
+            r#"export const id = setTimeout("alert(1)", 0);"#,
+        ),
+        (
+            "__proto__",
+            r#"export function f(o) { o.__proto__ = null; }"#,
+        ),
         (
             "Object.setPrototypeOf",
             r#"export function f(o) { Object.setPrototypeOf(o, null); }"#,
@@ -102,10 +114,7 @@ fn certified_rejects_dynamic_escape_hatches() {
             "Object.prototype mutation",
             r#"export function f() { Object.prototype.evil = 1; }"#,
         ),
-        (
-            "sloppy classic script",
-            r#"const x = 1; const y = x + 2;"#,
-        ),
+        ("sloppy classic script", r#"const x = 1; const y = x + 2;"#),
     ];
 
     for (label, src) in cases {
@@ -178,7 +187,9 @@ export const widened = nums;
 "#;
     let bad_codes = check_certified("/var_bad.js", bad);
     assert!(
-        bad_codes.iter().any(|c| c == "certified-variance-violation"),
+        bad_codes
+            .iter()
+            .any(|c| c == "certified-variance-violation"),
         "expected certified-variance-violation for aliased array, got {bad_codes:?}"
     );
 
@@ -214,7 +225,10 @@ export function readTa(ta, i) {
 }
 "#;
     let codes = check_certified("/oob.js", src);
-    let mismatches = codes.iter().filter(|c| c.as_str() == "type-mismatch").count();
+    let mismatches = codes
+        .iter()
+        .filter(|c| c.as_str() == "type-mismatch")
+        .count();
     assert!(
         mismatches >= 2,
         "expected >=2 type-mismatch for unchecked array/typed-array index, got {codes:?}"

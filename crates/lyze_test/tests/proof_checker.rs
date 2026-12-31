@@ -67,7 +67,10 @@ export function sumTo(n) {
         res_cert.diagnostics
     );
     let violations = verify_unit_proof(&hir_cert, &res_cert, ProofMode::Certified);
-    assert!(violations.is_empty(), "certified violations: {violations:?}");
+    assert!(
+        violations.is_empty(),
+        "certified violations: {violations:?}"
+    );
 }
 
 #[test]
@@ -209,10 +212,8 @@ fn tamper_6_undiagnosed_escape_hatch_rejected_in_certified_mode() {
 
 #[test]
 fn tamper_7_unsound_direct_write_rejected() {
-    let (hir, mut res) = infer_with_cert(
-        "let x = 1; x = 2; export const y = x;",
-        ProofMode::Standard,
-    );
+    let (hir, mut res) =
+        infer_with_cert("let x = 1; x = 2; export const y = x;", ProofMode::Standard);
     let assign_idx = hir
         .exprs
         .iter()

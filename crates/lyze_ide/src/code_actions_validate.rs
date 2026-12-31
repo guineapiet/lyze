@@ -1,19 +1,163 @@
-use lyze_check::InferredUnit;
-use lyze_db::{Db, FileKind, SourceFile};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use lyze_check::{Diagnostic, InferredUnit, Severity};
+use lyze_db::{Db, Durability, FileKind, RootDatabase, SourceFile};
 use lyze_hir::{Stmt, TextSpan};
+use lyze_proof::{ProofMode, verify_unit_proof};
 use lyze_syntax::{JsParseMode, parse_js_diagnostics};
 
-use crate::{CodeAction, TextEdit};
+use crate::{CheckOptions, CodeAction, CodeActionKind, TextEdit};
 
-pub(crate) fn validate_code_action_syntax(
+pub(crate) fn certify_code_action(
     db: &dyn Db,
     file: SourceFile,
     unit: Option<&InferredUnit>,
+    before_diags: &[Diagnostic],
+    options: CheckOptions,
     action: &CodeAction,
 ) -> bool {
     if action.edits.is_empty() {
         return true;
     }
+    if !validate_syntax_slice(db, file, unit, action) {
+        return false;
+    }
+
+    let full_text = file.text(db);
+    let Some(after_full_text) = apply_edits_to_slice(full_text.as_ref(), 0, &action.edits) else {
+        return false;
+    };
+
+    let target_path = file.path(db).to_path_buf();
+    let kind = file.kind(db);
+
+    let mut overlay = RootDatabase::new();
+    if let Some(root) = db.workspace_root() {
+        overlay.set_workspace_root(root);
+    }
+    let all = db.all_files();
+    let copy_all = all.len() <= 4096;
+    for other in all {
+        let op = other.path(db).to_path_buf();
+        if op == target_path {
+            continue;
+        }
+        if !copy_all && op.components().any(|c| c.as_os_str() == "node_modules") {
+            continue;
+        }
+        overlay.set_file(op, other.kind(db), other.text(db).clone(), Durability::LOW);
+    }
+    let overlay_file = overlay.set_file(
+        target_path,
+        kind,
+        Arc::<str>::from(after_full_text),
+        Durability::LOW,
+    );
+
+    let check_opts = CheckOptions {
+        verify_invariants: false,
+        ..options
+    };
+    let after_diags = lyze_check::check_file_with_options(&overlay, overlay_file, check_opts);
+
+    if let Some(target_code) = action.diagnostic_code {
+        let before_target = before_diags
+            .iter()
+            .filter(|d| d.code == target_code)
+            .count();
+        let after_target = after_diags.iter().filter(|d| d.code == target_code).count();
+        if action.kind == CodeActionKind::QuickFix && after_target >= before_target {
+            return false;
+        }
+    }
+
+    if action.kind == CodeActionKind::QuickFix {
+        let mut before_errs: HashMap<&'static str, usize> = HashMap::new();
+        for d in before_diags {
+            if d.severity == Severity::Error {
+                *before_errs.entry(d.code).or_default() += 1;
+            }
+        }
+        let mut after_errs: HashMap<&'static str, usize> = HashMap::new();
+        for d in &after_diags {
+            if d.severity == Severity::Error {
+                *after_errs.entry(d.code).or_default() += 1;
+            }
+        }
+        for (code, after_cnt) in after_errs {
+            let before_cnt = before_errs.get(code).copied().unwrap_or(0);
+            if after_cnt > before_cnt {
+                return false;
+            }
+        }
+    } else if action.kind == CodeActionKind::Refactor {
+        let mut before_counts: HashMap<&'static str, usize> = HashMap::new();
+        for d in before_diags {
+            *before_counts.entry(d.code).or_default() += 1;
+        }
+        let mut after_counts: HashMap<&'static str, usize> = HashMap::new();
+        for d in &after_diags {
+            *after_counts.entry(d.code).or_default() += 1;
+        }
+        for (code, after_cnt) in after_counts {
+            let before_cnt = before_counts.get(code).copied().unwrap_or(0);
+            if after_cnt > before_cnt {
+                return false;
+            }
+        }
+        if kind != FileKind::Html {
+            let mode = options.analysis_mode();
+            let before_ctx = lyze_check::host_context_for_file(db, file);
+            let after_ctx = lyze_check::host_context_for_file(&overlay, overlay_file);
+            let before_sum = lyze_check::module_summary_with_mode(db, file, before_ctx, mode);
+            let after_sum =
+                lyze_check::module_summary_with_mode(&overlay, overlay_file, after_ctx, mode);
+            let before_names: Vec<&str> = before_sum
+                .exports
+                .iter()
+                .map(|(name, _)| name.as_ref())
+                .collect();
+            let after_names: Vec<&str> = after_sum
+                .exports
+                .iter()
+                .map(|(name, _)| name.as_ref())
+                .collect();
+            if before_names != after_names {
+                return false;
+            }
+        }
+    }
+
+    let proof_mode = if options.certified {
+        ProofMode::Certified
+    } else if options.strict {
+        ProofMode::Strict
+    } else {
+        ProofMode::Standard
+    };
+    let proof_opts = CheckOptions {
+        verify_invariants: true,
+        ..options
+    };
+    let after_units = lyze_check::infer_file_units(&overlay, overlay_file, proof_opts);
+    for u in &after_units {
+        if u.inference.proof_cert.is_some()
+            && !verify_unit_proof(&u.hir, &u.inference, proof_mode).is_empty()
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn validate_syntax_slice(
+    db: &dyn Db,
+    file: SourceFile,
+    unit: Option<&InferredUnit>,
+    action: &CodeAction,
+) -> bool {
     let full_text = file.text(db);
     let (base_offset, slice_text, mode) = match file.kind(db) {
         FileKind::Html => {
@@ -171,6 +315,34 @@ fn wrap_export_decl_stmt(text: &str, host_span: TextSpan) -> Option<TextEdit> {
 
 fn wrap_stmt_span(text: &str, host_span: TextSpan) -> Option<TextEdit> {
     let (line_start, line_end) = line_bounds_for_span(text, host_span);
+    let hs = host_span.start as usize;
+    let he = host_span.end as usize;
+    if hs > he || he > text.len() || !text.is_char_boundary(hs) || !text.is_char_boundary(he) {
+        return None;
+    }
+    let has_sibling_before = hs >= line_start && !text[line_start..hs].trim().is_empty();
+    let has_sibling_after = he <= line_end && !text[he..line_end].trim().is_empty();
+
+    if has_sibling_before && text[line_start..hs].trim() == "export" {
+        return wrap_export_decl_stmt(text, host_span);
+    }
+
+    if has_sibling_before || has_sibling_after {
+        let stmt_text = text[hs..he].trim();
+        if stmt_text.is_empty() {
+            return None;
+        }
+        let new_text = if let Some((ident, rhs)) = split_simple_decl_init(stmt_text) {
+            format!("let {ident}; try {{ {ident} = {rhs} }} catch (_err) {{}}")
+        } else {
+            format!("try {{ {stmt_text} }} catch (_err) {{}}")
+        };
+        return Some(TextEdit {
+            span: TextSpan::new(hs as u32, he as u32),
+            new_text,
+        });
+    }
+
     let raw_block = &text[line_start..line_end];
     let trimmed = raw_block.trim();
     if trimmed.is_empty() {

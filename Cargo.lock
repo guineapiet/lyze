@@ -823,6 +823,7 @@ version = "0.1.0"
 dependencies = [
  "lyze_db",
  "lyze_hir",
+ "lyze_proof",
  "lyze_resolve",
  "lyze_stdlib",
  "lyze_types",
@@ -879,9 +880,18 @@ dependencies = [
  "lyze_check",
  "lyze_db",
  "lyze_hir",
+ "lyze_proof",
  "lyze_resolve",
  "lyze_stdlib",
  "lyze_syntax",
+ "lyze_types",
+]
+
+[[package]]
+name = "lyze_proof"
+version = "0.1.0"
+dependencies = [
+ "lyze_hir",
  "lyze_types",
 ]
 
@@ -948,10 +958,12 @@ dependencies = [
  "lyze_db",
  "lyze_hir",
  "lyze_ide",
+ "lyze_proof",
  "lyze_resolve",
  "lyze_stdlib",
  "lyze_syntax",
  "lyze_types",
+ "lyze_witness",
  "serde",
  "serde_json",
 ]
@@ -964,6 +976,16 @@ dependencies = [
  "lyze_hir",
  "lyze_stdlib",
  "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lyze_witness"
+version = "0.1.0"
+dependencies = [
+ "lyze_hir",
+ "lyze_types",
  "serde",
  "serde_json",
 ]

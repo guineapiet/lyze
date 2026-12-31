@@ -27,7 +27,14 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn pure_query_crates_have_no_std_fs() {
     let root = workspace_root();
-    let pure_crates = ["lyze_syntax", "lyze_hir", "lyze_types", "lyze_ide"];
+    let pure_crates = [
+        "lyze_syntax",
+        "lyze_hir",
+        "lyze_types",
+        "lyze_ide",
+        "lyze_proof",
+        "lyze_witness",
+    ];
     let mut violations = Vec::new();
     for krate in pure_crates {
         let src_dir = root.join("crates").join(krate).join("src");

@@ -358,13 +358,13 @@ impl<'a> InferCtx<'a> {
                 let ty = self.infer_call(expr_id, *callee, args, *optional, env, contextual);
                 self.check_certified_call(expr_id, *callee, args);
                 self.invalidate_mutable_paths_after_call(*callee, env);
-                ty
+                self.propagate_arg_always_throws(expr_id, *callee, args, env, ty)
             }
             Expr::New { callee, args } => {
                 self.check_certified_new(expr_id, *callee);
                 let ty = self.infer_new(expr_id, *callee, args, env, contextual);
                 self.invalidate_mutable_paths_after_call(*callee, env);
-                ty
+                self.propagate_arg_always_throws(expr_id, *callee, args, env, ty)
             }
             Expr::Sequence(exprs) => {
                 let mut last = TypeStore::UNDEFINED;
@@ -758,5 +758,36 @@ impl<'a> InferCtx<'a> {
         } else {
             self.store.object_full(props_vec, index_sig, None)
         }
+    }
+
+    fn propagate_arg_always_throws(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        args: &[lyze_hir::CallArg],
+        env: &FlowEnv,
+        ty: TypeId,
+    ) -> TypeId {
+        let mut always_errs: Option<Vec<Box<str>>> = None;
+        for sub in std::iter::once(callee).chain(args.iter().map(|a| a.expr_id())) {
+            if let Some(crate::summary::CallThrowInfo::Always(errs)) = self.call_throws.get(&sub) {
+                always_errs = Some(errs.clone());
+                break;
+            }
+        }
+        if let Some(errs) = always_errs {
+            self.call_throws
+                .insert(expr_id, crate::summary::CallThrowInfo::Always(errs));
+            return TypeStore::NEVER;
+        }
+        if env.terminated
+            && matches!(
+                self.call_throws.get(&expr_id),
+                Some(crate::summary::CallThrowInfo::Never)
+            )
+        {
+            self.call_throws.remove(&expr_id);
+        }
+        ty
     }
 }

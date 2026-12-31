@@ -16,6 +16,7 @@ lyze_resolve.workspace = true
 lyze_stdlib.workspace = true
 lyze_syntax.workspace = true
 lyze_types.workspace = true
+lyze_witness.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

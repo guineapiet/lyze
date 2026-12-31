@@ -1,9 +1,9 @@
 use lyze_check::{Diagnostic, InferredUnit};
 use lyze_db::{Db, FileKind, SourceFile};
-use lyze_hir::{ClassData, FunctionData, Stmt, TextSpan};
+use lyze_hir::{BindingId, ClassData, FunctionData, Pattern, Stmt, TextSpan};
 use lyze_types::{FnSig, Ty, TypeId, TypeStore};
 
-use crate::code_actions_validate::{fix_wrap_try_catch_hir, validate_code_action_syntax};
+use crate::code_actions_validate::{certify_code_action, fix_wrap_try_catch_hir};
 use crate::html_ide::find_html_js_script_at;
 use crate::util::{
     fn_domain_throw_names, fn_reject_names, format_fn_sig_param_ty_jsdoc, is_ident_byte,
@@ -44,7 +44,7 @@ pub(crate) fn code_actions(
         collect_jsdoc_refactors(text, u, range, &mut actions);
     }
 
-    actions.retain(|action| validate_code_action_syntax(db, file, unit, action));
+    actions.retain(|action| certify_code_action(db, file, unit, &diags, options, action));
     actions
 }
 
@@ -96,17 +96,11 @@ fn collect_diag_actions(
             });
         }
         "unused-binding" => {
-            if let Some(slice) = slice_span(text, diag.span)
-                && !slice.is_empty()
-                && !slice.starts_with('_')
-            {
+            if let Some(edit) = fix_unused_binding(text, unit, diag.span) {
                 out.push(CodeAction {
                     title: "Prefix unused binding with `_`".to_string(),
                     kind: CodeActionKind::QuickFix,
-                    edits: vec![TextEdit {
-                        span: TextSpan::new(diag.span.start, diag.span.start),
-                        new_text: "_".to_string(),
-                    }],
+                    edits: vec![edit],
                     is_preferred: true,
                     diagnostic_code: Some(diag.code),
                 });
@@ -161,7 +155,194 @@ fn slice_span(text: &str, span: TextSpan) -> Option<&str> {
     }
 }
 
+fn fix_unused_binding(text: &str, unit: Option<&InferredUnit>, span: TextSpan) -> Option<TextEdit> {
+    let name = slice_span(text, span)?;
+    if name.is_empty() || name.starts_with('_') {
+        return None;
+    }
+    if !name.bytes().all(is_ident_byte) {
+        return None;
+    }
+    let replacement_name = pick_unused_name(unit, span, name)?;
+    let is_shorthand = is_object_shorthand_binding(text, unit, span, name);
+    if is_shorthand {
+        Some(TextEdit {
+            span,
+            new_text: format!("{name}: {replacement_name}"),
+        })
+    } else {
+        Some(TextEdit {
+            span,
+            new_text: replacement_name,
+        })
+    }
+}
+
+fn pick_unused_name(unit: Option<&InferredUnit>, span: TextSpan, name: &str) -> Option<String> {
+    let cand1 = format!("_{name}");
+    let Some(u) = unit else {
+        return Some(cand1);
+    };
+    let local = TextSpan::new(
+        span.start.saturating_sub(u.base_offset),
+        span.end.saturating_sub(u.base_offset),
+    );
+    let target_bid = u
+        .source_map
+        .binding_spans
+        .iter()
+        .position(|s| *s == local)
+        .map(BindingId::from_idx);
+    let Some(bid) = target_bid else {
+        return Some(cand1);
+    };
+    let Some(bdata) = u.hir.bindings.get(bid.0 as usize) else {
+        return Some(cand1);
+    };
+    let scope = bdata.scope;
+    let collides = |candidate: &str| {
+        u.hir.bindings.iter().any(|b| {
+            b.name.as_ref() == candidate
+                && (b.scope == scope || is_ancestor_scope(u, b.scope, scope))
+        }) || u.hir.references.iter().any(|r| {
+            r.name.as_ref() == candidate
+                && (r.scope == scope || is_ancestor_scope(u, scope, r.scope))
+        })
+    };
+    if !collides(&cand1) {
+        return Some(cand1);
+    }
+    let cand2 = format!("__{name}");
+    if !collides(&cand2) {
+        return Some(cand2);
+    }
+    None
+}
+
+trait BindingIdExt {
+    fn from_idx(idx: usize) -> Self;
+}
+
+impl BindingIdExt for BindingId {
+    fn from_idx(idx: usize) -> Self {
+        Self(idx as u32)
+    }
+}
+
+fn is_ancestor_scope(
+    unit: &InferredUnit,
+    maybe_ancestor: lyze_hir::ScopeId,
+    start: lyze_hir::ScopeId,
+) -> bool {
+    let mut cur = unit.hir.scopes.get(start.0 as usize).and_then(|s| s.parent);
+    let mut steps = 0usize;
+    while let Some(sid) = cur {
+        if sid == maybe_ancestor {
+            return true;
+        }
+        steps += 1;
+        if steps > 128 {
+            break;
+        }
+        cur = unit.hir.scopes.get(sid.0 as usize).and_then(|s| s.parent);
+    }
+    false
+}
+
+fn is_object_shorthand_binding(
+    text: &str,
+    unit: Option<&InferredUnit>,
+    span: TextSpan,
+    name: &str,
+) -> bool {
+    if let Some(u) = unit {
+        let local = TextSpan::new(
+            span.start.saturating_sub(u.base_offset),
+            span.end.saturating_sub(u.base_offset),
+        );
+        if let Some(idx) = u.source_map.binding_spans.iter().position(|s| *s == local) {
+            let bid = BindingId(idx as u32);
+            if binding_is_in_object_pattern_key(u, bid, name) {
+                return true;
+            }
+        }
+    }
+    let before = text[..span.start as usize].trim_end();
+    let after = text[span.end as usize..].trim_start();
+    let prev_ok = before.ends_with('{') || before.ends_with(',');
+    let next_ok = after.starts_with('}') || after.starts_with(',') || after.starts_with('=');
+    prev_ok && next_ok && !before.ends_with(':')
+}
+
+fn binding_is_in_object_pattern_key(unit: &InferredUnit, target: BindingId, name: &str) -> bool {
+    for stmt in &unit.hir.stmts {
+        match stmt {
+            Stmt::VarDecl { declarators, .. } => {
+                for d in declarators {
+                    if pattern_has_shorthand(&d.pattern, target, name) {
+                        return true;
+                    }
+                }
+            }
+            Stmt::FunctionDecl(f) => {
+                for p in &f.params {
+                    if let Some(pat) = &p.pattern
+                        && pattern_has_shorthand(pat, target, name)
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for expr in &unit.hir.exprs {
+        if let lyze_hir::Expr::Function(f) = expr {
+            for p in &f.params {
+                if let Some(pat) = &p.pattern
+                    && pattern_has_shorthand(pat, target, name)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn pattern_has_shorthand(pat: &Pattern, target: BindingId, name: &str) -> bool {
+    match pat {
+        Pattern::Object { props, rest } => {
+            for (key, val_pat, _) in props {
+                if let Pattern::Ident(bid) = val_pat
+                    && *bid == target
+                    && key.as_ref() == name
+                {
+                    return true;
+                }
+                if pattern_has_shorthand(val_pat, target, name) {
+                    return true;
+                }
+            }
+            rest.as_deref()
+                .is_some_and(|r| pattern_has_shorthand(r, target, name))
+        }
+        Pattern::Array { elements, rest } => {
+            elements.iter().any(|(el, _)| {
+                el.as_ref()
+                    .is_some_and(|p| pattern_has_shorthand(p, target, name))
+            }) || rest
+                .as_deref()
+                .is_some_and(|r| pattern_has_shorthand(r, target, name))
+        }
+        Pattern::Ident(_) | Pattern::Other => false,
+    }
+}
+
 fn fix_nullable_access(text: &str, span: TextSpan) -> Option<TextEdit> {
+    if is_assignment_or_delete_member(text, span) {
+        return None;
+    }
     let bytes = text.as_bytes();
     let end = (span.end as usize).min(bytes.len());
     let mut pos = end;
@@ -212,6 +393,38 @@ fn fix_nullable_access(text: &str, span: TextSpan) -> Option<TextEdit> {
     None
 }
 
+fn is_assignment_or_delete_member(text: &str, span: TextSpan) -> bool {
+    let start = (span.start as usize).min(text.len());
+    let before = text[..start].trim_end();
+    if let Some(stripped) = before.strip_suffix("delete") {
+        let boundary = stripped
+            .bytes()
+            .next_back()
+            .is_none_or(|b| !is_ident_byte(b));
+        if boundary {
+            return true;
+        }
+    }
+    let end = (span.end as usize).min(text.len());
+    let after = text[end..].trim_start();
+    if after.starts_with("++") || after.starts_with("--") {
+        return true;
+    }
+    let bytes = after.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes[0] == b'=' {
+        return !matches!(bytes.get(1), Some(b'=' | b'>'));
+    }
+    bytes.len() >= 2
+        && bytes[1] == b'='
+        && matches!(
+            bytes[0],
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^'
+        )
+}
+
 fn can_use_await_at(unit: &InferredUnit, offset: u32) -> bool {
     let local = offset.saturating_sub(unit.base_offset);
     let mut enclosing_fn: Option<(u32, bool)> = None;
@@ -219,11 +432,10 @@ fn can_use_await_at(unit: &InferredUnit, offset: u32) -> bool {
         let is_async = match stmt {
             Stmt::FunctionDecl(f) => f.is_async,
             Stmt::ClassDecl(c) => {
-                if let Some(m_async) = class_method_async_at(unit, c, local) {
-                    if enclosing_fn.is_none_or(|(len, _)| 0 < len) {
-                        enclosing_fn = Some((0, m_async));
-                    }
-                    continue;
+                if let Some((mlen, m_async)) = class_method_async_at(unit, c, local)
+                    && enclosing_fn.is_none_or(|(best_len, _)| mlen <= best_len)
+                {
+                    enclosing_fn = Some((mlen, m_async));
                 }
                 continue;
             }
@@ -243,10 +455,10 @@ fn can_use_await_at(unit: &InferredUnit, offset: u32) -> bool {
         let is_async = match expr {
             lyze_hir::Expr::Function(f) => f.is_async,
             lyze_hir::Expr::Class(c) => {
-                if let Some(m_async) = class_method_async_at(unit, c, local)
-                    && enclosing_fn.is_none_or(|(len, _)| 0 < len)
+                if let Some((mlen, m_async)) = class_method_async_at(unit, c, local)
+                    && enclosing_fn.is_none_or(|(best_len, _)| mlen <= best_len)
                 {
-                    enclosing_fn = Some((0, m_async));
+                    enclosing_fn = Some((mlen, m_async));
                 }
                 continue;
             }
@@ -268,13 +480,21 @@ fn can_use_await_at(unit: &InferredUnit, offset: u32) -> bool {
     }
 }
 
-fn class_method_async_at(unit: &InferredUnit, class: &ClassData, local: u32) -> Option<bool> {
+fn class_method_async_at(
+    unit: &InferredUnit,
+    class: &ClassData,
+    local: u32,
+) -> Option<(u32, bool)> {
+    let mut best: Option<(u32, bool)> = None;
     for method in &class.methods {
         if let Some(body_span) = fn_body_span(unit, &method.func)
             && local >= body_span.start
             && local <= body_span.end
         {
-            return Some(method.func.is_async);
+            let len = body_span.end.saturating_sub(body_span.start);
+            if best.is_none_or(|(b, _)| len <= b) {
+                best = Some((len, method.func.is_async));
+            }
         }
     }
     if let Some(ctor) = &class.constructor
@@ -282,9 +502,12 @@ fn class_method_async_at(unit: &InferredUnit, class: &ClassData, local: u32) -> 
         && local >= body_span.start
         && local <= body_span.end
     {
-        return Some(false);
+        let len = body_span.end.saturating_sub(body_span.start);
+        if best.is_none_or(|(b, _)| len <= b) {
+            best = Some((len, false));
+        }
     }
-    None
+    best
 }
 
 fn fn_body_span(unit: &InferredUnit, func: &FunctionData) -> Option<TextSpan> {
@@ -311,13 +534,20 @@ fn fix_unbound_method(text: &str, span: TextSpan) -> Option<TextEdit> {
         return None;
     }
     let recv_clean = recv.trim_end_matches('?').trim();
-    if recv_clean.is_empty() {
+    if !is_pure_receiver(recv_clean) {
         return None;
     }
     Some(TextEdit {
         span: TextSpan::new(span.end, span.end),
         new_text: format!(".bind({recv_clean})"),
     })
+}
+
+fn is_pure_receiver(recv: &str) -> bool {
+    if recv == "this" {
+        return true;
+    }
+    !recv.is_empty() && recv.bytes().all(is_ident_byte)
 }
 
 fn extract_did_you_mean(help: Option<&str>) -> Option<String> {
