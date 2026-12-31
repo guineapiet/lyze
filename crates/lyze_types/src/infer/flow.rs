@@ -135,6 +135,7 @@ pub(super) struct FlowEnv {
     pub(super) flag_implications: Vec<FlagImplication>,
     pub(super) predicate_aliases: FxHashMap<BindingId, StoredPredicate>,
     pub(super) regex_last_index_set: FxHashSet<BindingId>,
+    pub(super) map_has_facts: FxHashSet<(AccessPath, super::narrow::map_has::MapKeyFact)>,
     pub(super) heap: Arc<HeapOverlay>,
     pub(super) terminated: bool,
     pub(super) super_initialized: Option<bool>,
@@ -152,6 +153,7 @@ impl FlowEnv {
             flag_implications: Vec::new(),
             predicate_aliases: FxHashMap::default(),
             regex_last_index_set: FxHashSet::default(),
+            map_has_facts: FxHashSet::default(),
             heap: Arc::new(HeapOverlay::new(binding_count)),
             terminated: false,
             super_initialized: None,
@@ -217,6 +219,8 @@ impl FlowEnv {
         self.path_narrowings.retain(|k, _| !k.starts_with(prefix));
         self.path_upper_bounds
             .retain(|u| !u.arr_path.starts_with(prefix));
+        self.map_has_facts
+            .retain(|(recv, _)| !recv.starts_with(prefix));
     }
 
     pub(super) fn invalidate_path_children(&mut self, prefix: &AccessPath) {
@@ -229,6 +233,35 @@ impl FlowEnv {
     pub(super) fn invalidate_root(&mut self, root: &AccessRoot) {
         self.path_narrowings.retain(|k, _| &k.root != root);
         self.path_upper_bounds.retain(|u| &u.arr_path.root != root);
+        self.map_has_facts
+            .retain(|(recv, key)| &recv.root != root && !key.references_root(root));
+    }
+
+    pub(super) fn record_map_has(
+        &mut self,
+        recv: AccessPath,
+        key: super::narrow::map_has::MapKeyFact,
+    ) {
+        self.map_has_facts.insert((recv, key));
+    }
+
+    pub(super) fn clear_map_has_for_recv(&mut self, recv: &AccessPath) {
+        self.map_has_facts.retain(|(r, _)| r != recv);
+    }
+
+    pub(super) fn clear_map_has_for_key(
+        &mut self,
+        recv: &AccessPath,
+        key: Option<&super::narrow::map_has::MapKeyFact>,
+    ) {
+        match key {
+            Some(k) => {
+                self.map_has_facts.retain(|(r, ek)| !(r == recv && ek == k));
+            }
+            None => {
+                self.map_has_facts.retain(|(r, _)| r != recv);
+            }
+        }
     }
 
     pub(super) fn record_path_upper_bound(&mut self, var: BindingId, arr_path: AccessPath) {
@@ -489,6 +522,14 @@ impl FlowEnv {
                     .copied()
                     .collect()
             };
+        let map_has_facts = if self.map_has_facts.is_empty() || other.map_has_facts.is_empty() {
+            FxHashSet::default()
+        } else {
+            self.map_has_facts
+                .intersection(&other.map_has_facts)
+                .cloned()
+                .collect()
+        };
         let heap = if Arc::ptr_eq(&self.heap, &other.heap) {
             Arc::clone(&self.heap)
         } else {
@@ -510,6 +551,7 @@ impl FlowEnv {
             flag_implications,
             predicate_aliases,
             regex_last_index_set,
+            map_has_facts,
             heap,
             terminated,
             super_initialized,
@@ -638,6 +680,15 @@ impl<'a> InferCtx<'a> {
                     .copied()
                     .collect()
             };
+        let map_has_facts = if entry.map_has_facts.is_empty() || back.map_has_facts.is_empty() {
+            FxHashSet::default()
+        } else {
+            entry
+                .map_has_facts
+                .intersection(&back.map_has_facts)
+                .cloned()
+                .collect()
+        };
         let heap = if Arc::ptr_eq(&entry.heap, &back.heap) {
             Arc::clone(&entry.heap)
         } else {
@@ -681,6 +732,7 @@ impl<'a> InferCtx<'a> {
             flag_implications,
             predicate_aliases,
             regex_last_index_set,
+            map_has_facts,
             heap,
             terminated: false,
             super_initialized: entry.super_initialized,

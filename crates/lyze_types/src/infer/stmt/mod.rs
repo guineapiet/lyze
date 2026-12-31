@@ -264,6 +264,32 @@ impl<'a> InferCtx<'a> {
                 body,
             } => {
                 let r_ty = self.infer_expr(right, env, None);
+                if matches!(
+                    self.store.get(r_ty),
+                    Ty::Number
+                        | Ty::NumberLiteral(_)
+                        | Ty::RefinedNumber(_)
+                        | Ty::Boolean
+                        | Ty::BoolLiteral(_)
+                        | Ty::BigInt
+                        | Ty::RefinedBigInt(_)
+                        | Ty::Symbol
+                        | Ty::RefinedSymbol(_)
+                        | Ty::Null
+                        | Ty::Undefined
+                        | Ty::Void
+                ) {
+                    let prefix = if is_await { "async " } else { "" };
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        right,
+                        format!(
+                            "Type `{}` is not {prefix}iterable",
+                            self.store.display(r_ty)
+                        ),
+                        None,
+                    );
+                }
                 let elem_ty = if is_await {
                     self.store.async_iterable_elem_ty(r_ty)
                 } else {

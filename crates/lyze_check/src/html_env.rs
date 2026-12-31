@@ -165,6 +165,9 @@ impl ClassicGlobalEnv {
                 upsert_global(&mut self.window_globals, name, ty);
             }
         }
+        for (name, ty) in &summary.window_globals {
+            upsert_global(&mut self.window_globals, name, ty);
+        }
     }
 }
 

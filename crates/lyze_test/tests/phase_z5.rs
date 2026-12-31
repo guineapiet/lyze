@@ -48,7 +48,7 @@ class Group {
  * @param {string} url
  * @param {(v: string) => void} onLoad
  * @param {(p: number) => void} onProgress
- * @param {string} unused
+ * @param {string} [unused]
  */
 function loadAsset(url, onLoad, onProgress, unused) {
     const step = () => {
@@ -70,7 +70,7 @@ function inner(a, opts = {}) {
 
 /**
  * @param {number} a
- * @param {{ mode?: string }} opts
+ * @param {{ mode?: string }} [opts]
  */
 function outer(a, opts) {
     return inner(a, opts);

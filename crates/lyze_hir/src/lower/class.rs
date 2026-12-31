@@ -135,6 +135,7 @@ impl<'src> Lowerer<'src> {
         let mut constructor_jsdoc = None;
         let mut methods = Vec::new();
         let mut fields = Vec::new();
+        let mut static_blocks = Vec::new();
 
         for elem in &class.body.body {
             match elem {
@@ -142,7 +143,8 @@ impl<'src> Lowerer<'src> {
                     let prev_inner = self.current_scope;
                     let static_scope = self.push_scope(ScopeKind::StaticBlock, true);
                     self.hoist_stmt_list(&block.body, static_scope, true);
-                    self.visit_stmt_list(&block.body);
+                    let stmts = self.visit_stmt_list(&block.body);
+                    static_blocks.push(stmts);
                     self.pop_scope(prev_inner);
                 }
                 ClassElement::MethodDefinition(method) => {
@@ -234,6 +236,7 @@ impl<'src> Lowerer<'src> {
             constructor_jsdoc,
             methods,
             fields,
+            static_blocks,
         }
     }
 }

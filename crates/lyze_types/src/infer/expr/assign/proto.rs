@@ -21,11 +21,17 @@ impl<'a> InferCtx<'a> {
                 .is_some_and(|p| p.root == AccessRoot::This && p.props.is_empty()),
             _ => false,
         };
-        let (is_readonly, owner_nom) = match self.store.get(obj_ty).clone() {
+        let (is_frozen, is_readonly, owner_nom) = match self.store.get(obj_ty).clone() {
             Ty::Object(obj) => {
-                if let Some(nom) = obj.nominal {
+                if obj.frozen {
+                    (true, true, obj.nominal)
+                } else if let Some(nom) = obj.nominal {
                     if self.store.is_lazy_namespace(nom) {
-                        (self.store.lazy_namespace_has_prop(nom, prop), Some(nom))
+                        (
+                            false,
+                            self.store.lazy_namespace_has_prop(nom, prop),
+                            Some(nom),
+                        )
                     } else {
                         let mut cur = Some(nom);
                         let mut found = (false, None);
@@ -46,24 +52,37 @@ impl<'a> InferCtx<'a> {
                         }
                         if !found.0 && found.1.is_none() {
                             if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
-                                (p.readonly, Some(nom))
+                                (false, p.readonly, Some(nom))
                             } else {
-                                (false, None)
+                                (false, false, None)
                             }
                         } else {
-                            found
+                            (false, found.0, found.1)
                         }
                     }
                 } else if let Some(p) = obj.properties.iter().find(|p| &*p.name == prop) {
-                    (p.readonly, None)
+                    (false, p.readonly, None)
                 } else {
-                    (false, None)
+                    (false, false, None)
                 }
             }
-            _ => (false, None),
+            _ => (false, false, None),
         };
-        if !is_readonly {
+        if !is_frozen && !is_readonly {
             return false;
+        }
+        if is_frozen {
+            let has_prop = matches!(
+                self.store.get(obj_ty),
+                Ty::Object(o) if o.properties.iter().any(|p| &*p.name == prop)
+            );
+            let msg = if has_prop {
+                format!("Cannot assign to `{prop}` because it is a read-only property")
+            } else {
+                format!("Cannot add property `{prop}`, object is not extensible")
+            };
+            self.emit(TypeDiagCode::ReadonlyAssign, expr_id, msg, None);
+            return true;
         }
         if is_this && let Some(cur_nom) = self.current_class_nominal.last().copied() {
             if let Some(def_nom) = owner_nom {

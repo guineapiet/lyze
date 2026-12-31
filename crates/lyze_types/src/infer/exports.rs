@@ -305,6 +305,7 @@ pub(super) fn collect_unit_exports(
                 nominal: None,
                 init_fields: Vec::new(),
                 open: false,
+                frozen: false,
             }),
         );
     }
@@ -373,4 +374,76 @@ pub(super) fn merge_props_onto_type(
         }
         _ => store.open_object(extra, None, None),
     }
+}
+
+pub(super) fn collect_window_globals(
+    hir: &HirUnit,
+    store: &TypeStore,
+    expr_types: &[TypeId],
+) -> Vec<(Box<str>, ExportedTy)> {
+    let mut wg = Vec::new();
+    for &stmt_id in &hir.root_stmts {
+        let Stmt::Expr(eid) = hir.stmts[stmt_id.0 as usize] else {
+            continue;
+        };
+        match &hir.exprs[eid.0 as usize] {
+            lyze_hir::Expr::Assign {
+                target: lyze_hir::AssignTarget::Member { object, prop },
+                ..
+            } => {
+                if let lyze_hir::Expr::Ident { ref_id } = hir.exprs[object.0 as usize]
+                    && hir.references[ref_id.0 as usize].resolved.is_none()
+                    && matches!(
+                        hir.references[ref_id.0 as usize].name.as_ref(),
+                        "window" | "globalThis" | "self"
+                    )
+                {
+                    let ty = expr_types[eid.0 as usize];
+                    if !matches!(store.get(ty), Ty::Unknown) {
+                        wg.push((prop.clone(), crate::ty::export_ty(store, ty)));
+                    }
+                }
+            }
+            lyze_hir::Expr::Call { callee, args, .. } => {
+                let lyze_hir::Expr::Function(func) = &hir.exprs[callee.0 as usize] else {
+                    continue;
+                };
+                for (idx, arg) in args.iter().enumerate() {
+                    let is_window_arg = match &hir.exprs[arg.expr_id().0 as usize] {
+                        lyze_hir::Expr::Ident { ref_id } => {
+                            hir.references[ref_id.0 as usize].resolved.is_none()
+                                && matches!(
+                                    hir.references[ref_id.0 as usize].name.as_ref(),
+                                    "window" | "globalThis" | "self"
+                                )
+                        }
+                        _ => false,
+                    };
+                    if !is_window_arg {
+                        continue;
+                    }
+                    let Some(param_b) = func.params.get(idx).and_then(|p| p.binding) else {
+                        continue;
+                    };
+                    for &body_sid in &func.body {
+                        if let Stmt::Expr(beid) = hir.stmts[body_sid.0 as usize]
+                            && let lyze_hir::Expr::Assign {
+                                target: lyze_hir::AssignTarget::Member { object, prop },
+                                ..
+                            } = &hir.exprs[beid.0 as usize]
+                            && let lyze_hir::Expr::Ident { ref_id } = hir.exprs[object.0 as usize]
+                            && hir.references[ref_id.0 as usize].resolved == Some(param_b)
+                        {
+                            let ty = expr_types[beid.0 as usize];
+                            if !matches!(store.get(ty), Ty::Unknown) {
+                                wg.push((prop.clone(), crate::ty::export_ty(store, ty)));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    wg
 }

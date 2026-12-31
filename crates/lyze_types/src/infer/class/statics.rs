@@ -107,4 +107,27 @@ impl<'a> InferCtx<'a> {
             );
         }
     }
+
+    pub(super) fn infer_class_static_blocks(
+        &mut self,
+        class: &ClassData,
+        nom: NominalId,
+        ctor_ty: TypeId,
+        method_env: &FlowEnv,
+    ) {
+        if self.options.interface_only || class.static_blocks.is_empty() {
+            return;
+        }
+        let mut sb_env = method_env.clone();
+        if let Some(b) = class.name {
+            sb_env.set_binding(b, ctor_ty);
+        }
+        self.this_stack.push(ctor_ty);
+        self.current_class_nominal.push(nom);
+        for stmts in &class.static_blocks {
+            self.infer_stmt_list(stmts, &mut sb_env);
+        }
+        self.current_class_nominal.pop();
+        self.this_stack.pop();
+    }
 }

@@ -1,4 +1,5 @@
 mod cmp;
+pub(in crate::infer) mod map_has;
 mod path;
 
 use lyze_hir::{BinaryOp, Expr, ExprId, LogicalOp, UnaryOp};
@@ -101,15 +102,25 @@ impl<'a> InferCtx<'a> {
                     && let Some(&arg0) = args.first()
                 {
                     let arg0 = arg0.expr_id();
-                    if &*prop == "has"
-                        && truthy
-                        && let Some(alloc) = self.expr_alloc_id(object, env)
-                        && let Some(kw) = self.key_witness_from_expr(arg0, env)
-                        && let Some(crate::heap::HeapFact::Collection(cf)) =
-                            env.heap_mut().get_mut(alloc)
-                    {
-                        cf.add_key(kw);
-                        return;
+                    if &*prop == "has" && truthy {
+                        let mut matched_alloc = false;
+                        if let Some(alloc) = self.expr_alloc_id(object, env)
+                            && let Some(kw) = self.key_witness_from_expr(arg0, env)
+                            && let Some(crate::heap::HeapFact::Collection(cf)) =
+                                env.heap_mut().get_mut(alloc)
+                        {
+                            cf.add_key(kw);
+                            matched_alloc = true;
+                        }
+                        self.record_map_has_fact(object, arg0, env);
+                        if matched_alloc {
+                            return;
+                        }
+                        if let Some(recv_ty) = self.expr_types.get(object.0 as usize).copied()
+                            && self.is_map_like_ty(recv_ty)
+                        {
+                            return;
+                        }
                     }
                     if &*prop == "hasOwn"
                         && truthy

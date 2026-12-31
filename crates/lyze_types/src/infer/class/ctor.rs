@@ -163,10 +163,12 @@ impl<'a> InferCtx<'a> {
                         self.hir, &ctor.body, b,
                     )
                 });
-            let can_opt = if self.options.strict {
-                nullable_doc || (doc_expr.is_none() && undef_guarded)
+            let can_opt = if doc_expr.is_some() {
+                nullable_doc
+            } else if self.options.strict {
+                undef_guarded
             } else if ctor_jsdoc.is_some() {
-                nullable_doc || unused || undef_guarded || cond_used
+                unused || undef_guarded || cond_used
             } else {
                 undef_guarded
             };

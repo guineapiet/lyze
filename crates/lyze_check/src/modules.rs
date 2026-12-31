@@ -57,6 +57,7 @@ impl Default for ModuleSummary {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ClassicScriptSummary {
     pub top_level_decls: Vec<(Box<str>, BindingKind, ExportedTy)>,
+    pub window_globals: Vec<(Box<str>, ExportedTy)>,
 }
 
 fn build_namespace_export(exports: &ExportedNamespace) -> ExportedTy {
@@ -565,7 +566,10 @@ pub fn classic_script_summary(db: &dyn Db, file: SourceFile) -> Arc<ClassicScrip
         .collect();
     top_level_decls.sort_by(|a, b| a.0.cmp(&b.0));
 
-    Arc::new(ClassicScriptSummary { top_level_decls })
+    Arc::new(ClassicScriptSummary {
+        top_level_decls,
+        window_globals: inference.window_globals,
+    })
 }
 
 fn stmt_span(

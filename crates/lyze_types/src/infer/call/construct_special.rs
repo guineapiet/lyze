@@ -394,6 +394,11 @@ impl<'a> InferCtx<'a> {
         if let Some(&g_ty) = self.globals.get("Proxy") {
             self.record_expr(callee, g_ty);
         }
+        let mut proxy_arg_tys = vec![target_ty];
+        if let Some(ht) = handler_ty {
+            proxy_arg_tys.push(ht);
+        }
+        self.check_weak_or_proxy_ctor("Proxy", args, &proxy_arg_tys);
         let apply_ret = handler_ty.and_then(|ht| {
             let apply_m = crate::builtins::lookup_member_on_type(&mut self.store, ht, "apply")?;
             if let Ty::Callable(c) = self.store.get(apply_m)

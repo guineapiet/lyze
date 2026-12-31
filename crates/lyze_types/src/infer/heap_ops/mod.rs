@@ -115,7 +115,8 @@ impl<'a> InferCtx<'a> {
                     self.pending_expr_fact = Some((expr_id, HeapFact::Shape(sf)));
                 }
                 let _ = callee;
-                return Some(self.store.set_object_open(ty, false));
+                let closed = self.store.set_object_open(ty, false);
+                return Some(self.store.set_object_frozen(closed, true));
             }
             if prop == "create" && !args.is_empty() {
                 for &a in args {
@@ -253,13 +254,25 @@ impl<'a> InferCtx<'a> {
                             return Some(eff_val_ty);
                         }
                     }
-                    if self.options.strict {
+                    if self.has_map_has_fact(receiver, args[0], env) {
+                        let stripped = self.store.remove_undefined(eff_val_ty);
+                        return Some(if matches!(self.store.get(stripped), Ty::Never) {
+                            eff_val_ty
+                        } else {
+                            stripped
+                        });
+                    }
+                    if self.options.strict_null() {
                         return Some(self.store.union([eff_val_ty, TypeStore::UNDEFINED]));
                     }
                     return Some(eff_val_ty);
                 }
                 "delete" if !args.is_empty() => {
                     let key_ty = self.infer_expr(args[0], env, None);
+                    if let Some(recv_path) = self.extract_access_path(receiver) {
+                        let kf = self.map_key_fact_from_expr(args[0]);
+                        env.clear_map_has_for_key(&recv_path, kf.as_ref());
+                    }
                     if let Some(a) = alloc {
                         let kw = self.key_witness_from_expr(args[0], env);
                         if let Some(HeapFact::Collection(cf)) =
@@ -277,6 +290,9 @@ impl<'a> InferCtx<'a> {
                     return Some(TypeStore::BOOLEAN);
                 }
                 "clear" => {
+                    if let Some(recv_path) = self.extract_access_path(receiver) {
+                        env.clear_map_has_for_recv(&recv_path);
+                    }
                     if let Some(a) = alloc {
                         if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
                             cf.clear();
@@ -323,6 +339,9 @@ impl<'a> InferCtx<'a> {
                     return Some(TypeStore::BOOLEAN);
                 }
                 "clear" => {
+                    if let Some(recv_path) = self.extract_access_path(receiver) {
+                        env.clear_map_has_for_recv(&recv_path);
+                    }
                     if let Some(a) = alloc {
                         if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
                             cf.clear();

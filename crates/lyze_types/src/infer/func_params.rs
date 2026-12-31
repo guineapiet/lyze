@@ -634,12 +634,18 @@ impl<'a> InferCtx<'a> {
                 }
                 let (binding, doc_expr) = param_doc_exprs[i];
                 let nullable_doc = doc_expr.is_some_and(is_optional_jsdoc_type);
-                let unused = binding.is_some_and(|b| param_is_unused_in_fn(self.hir, func, b));
-                let undef_guarded =
-                    binding.is_some_and(|b| param_undef_guarded_in_fn(self.hir, func, b));
-                let cond_used = binding
-                    .is_some_and(|b| param_is_conditionally_used_in_body(self.hir, &func.body, b));
-                if nullable_doc || unused || undef_guarded || cond_used {
+                let can_opt = if doc_expr.is_some() {
+                    nullable_doc
+                } else {
+                    let unused = binding.is_some_and(|b| param_is_unused_in_fn(self.hir, func, b));
+                    let undef_guarded =
+                        binding.is_some_and(|b| param_undef_guarded_in_fn(self.hir, func, b));
+                    let cond_used = binding.is_some_and(|b| {
+                        param_is_conditionally_used_in_body(self.hir, &func.body, b)
+                    });
+                    unused || undef_guarded || cond_used
+                };
+                if can_opt {
                     params[i].optional = true;
                 } else {
                     break;

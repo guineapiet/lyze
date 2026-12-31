@@ -253,6 +253,7 @@ pub struct ClassData {
     pub constructor_jsdoc: Option<Box<JsDocInfo>>,
     pub methods: Vec<ClassMethod>,
     pub fields: Vec<ClassField>,
+    pub static_blocks: Vec<Vec<StmtId>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

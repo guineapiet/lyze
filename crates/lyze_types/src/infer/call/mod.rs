@@ -1,6 +1,7 @@
 mod construct;
 mod construct_special;
 mod construct_summary;
+mod fn_proto;
 mod hof;
 mod member;
 mod overload;
@@ -8,6 +9,7 @@ mod regex;
 mod sig;
 mod special;
 mod special_builtins;
+mod weak_checks;
 
 use lyze_hir::{CallArg, Expr, ExprId};
 
@@ -48,6 +50,15 @@ impl<'a> InferCtx<'a> {
         } = self.hir.exprs[callee.0 as usize].clone()
         {
             let recv_ty = self.infer_expr(receiver, env, None);
+            if let Some(fp_ret) =
+                self.try_infer_fn_proto_call(expr_id, callee, recv_ty, &prop, args, env)
+            {
+                return if mem_opt && self.store.is_nullable(recv_ty) {
+                    self.store.union([fp_ret, TypeStore::UNDEFINED])
+                } else {
+                    fp_ret
+                };
+            }
             if let Some(special_ret) = self.try_infer_special_method(
                 expr_id,
                 special::MethodTarget {
@@ -164,6 +175,9 @@ impl<'a> InferCtx<'a> {
             None
         };
 
+        let map_and_weak_info = pre_member
+            .as_ref()
+            .map(|(receiver, recv_ty, prop, _)| (*receiver, *recv_ty, prop.clone()));
         let callee_ty = if let Some((receiver, recv_ty, prop, mem_opt)) = pre_member {
             if let Some(obj_path) = self.extract_access_path(receiver)
                 && let Some(full_path) = obj_path.extend(prop.clone())
@@ -171,7 +185,7 @@ impl<'a> InferCtx<'a> {
             {
                 self.record_expr(callee, narrowed)
             } else {
-                self.infer_member_with_obj(callee, receiver, recv_ty, &prop, mem_opt, env)
+                self.infer_member_callee(callee, receiver, recv_ty, &prop, mem_opt, env)
             }
         } else if let Expr::Function(func) = self.hir.exprs[callee.0 as usize].clone() {
             let has_jsdoc_params = self
@@ -260,7 +274,7 @@ impl<'a> InferCtx<'a> {
                 contextual,
             );
         }
-        self.check_and_call(
+        let call_ret = self.check_and_call(
             expr_id,
             callee,
             callee_ty,
@@ -269,7 +283,39 @@ impl<'a> InferCtx<'a> {
             is_entrypoint_call,
             env,
             contextual,
-        )
+        );
+        if let Some((receiver, recv_ty, prop)) = map_and_weak_info {
+            self.check_weak_collection_method(recv_ty, &prop, args);
+            if self.is_map_like_ty(recv_ty) {
+                match prop.as_ref() {
+                    "delete" => {
+                        if let Some(recv_path) = self.extract_access_path(receiver) {
+                            let kf = args
+                                .first()
+                                .and_then(|a| self.map_key_fact_from_expr(a.expr_id()));
+                            env.clear_map_has_for_key(&recv_path, kf.as_ref());
+                        }
+                    }
+                    "clear" => {
+                        if let Some(recv_path) = self.extract_access_path(receiver) {
+                            env.clear_map_has_for_recv(&recv_path);
+                        }
+                    }
+                    "get" => {
+                        return self.try_narrow_map_get_result(
+                            receiver,
+                            recv_ty,
+                            &prop,
+                            args.first().map(|a| a.expr_id()),
+                            call_ret,
+                            env,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        call_ret
     }
 
     #[allow(clippy::too_many_arguments)]

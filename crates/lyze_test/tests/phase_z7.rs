@@ -28,8 +28,8 @@ fn z7a_branch_dispatched_optional_and_fixed_arity_negative() {
 class Matrix {
     /**
      * @param {number} x
-     * @param {number} y
-     * @param {number} z
+     * @param {number} [y]
+     * @param {number} [z]
      * @returns {Matrix}
      */
     setPosition(x, y, z) {

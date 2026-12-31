@@ -495,27 +495,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     };
 
     let window_globals = if options.export_top_level {
-        let mut wg = Vec::new();
-        for &stmt_id in &hir.root_stmts {
-            if let lyze_hir::Stmt::Expr(eid) = hir.stmts[stmt_id.0 as usize]
-                && let lyze_hir::Expr::Assign {
-                    target: lyze_hir::AssignTarget::Member { object, ref prop },
-                    ..
-                } = hir.exprs[eid.0 as usize]
-                && let lyze_hir::Expr::Ident { ref_id } = hir.exprs[object.0 as usize]
-                && hir.references[ref_id.0 as usize].resolved.is_none()
-                && matches!(
-                    hir.references[ref_id.0 as usize].name.as_ref(),
-                    "window" | "globalThis"
-                )
-            {
-                let ty = ctx.expr_types[eid.0 as usize];
-                if !matches!(ctx.store.get(ty), Ty::Unknown) {
-                    wg.push((prop.clone(), export_ty(&ctx.store, ty)));
-                }
-            }
-        }
-        wg
+        exports::collect_window_globals(hir, &ctx.store, &ctx.expr_types)
     } else {
         Vec::new()
     };

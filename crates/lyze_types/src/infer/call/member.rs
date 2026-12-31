@@ -96,6 +96,18 @@ impl<'a> InferCtx<'a> {
         self.record_expr(expr_id, ty)
     }
 
+    pub(in crate::infer) fn infer_member_callee(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        obj_ty: TypeId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        self.infer_member_with_obj_mode(expr_id, object, obj_ty, prop, optional, env, true)
+    }
+
     pub(in crate::infer) fn infer_member_with_obj(
         &mut self,
         expr_id: ExprId,
@@ -104,6 +116,20 @@ impl<'a> InferCtx<'a> {
         prop: &str,
         optional: bool,
         env: &mut FlowEnv,
+    ) -> TypeId {
+        self.infer_member_with_obj_mode(expr_id, object, obj_ty, prop, optional, env, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn infer_member_with_obj_mode(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        obj_ty: TypeId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+        is_call_callee: bool,
     ) -> TypeId {
         if self.store.is_gradual(obj_ty) {
             return self.record_expr(expr_id, obj_ty);
@@ -118,11 +144,11 @@ impl<'a> InferCtx<'a> {
                 if matches!(self.store.get(non_null), Ty::Never) {
                     return self.record_expr(expr_id, TypeStore::UNDEFINED);
                 }
-                let inner = self.lookup_member_union(expr_id, non_null, prop, true);
+                let inner = self.lookup_member_union_mode(expr_id, non_null, prop, true, false);
                 let ty = self.store.union([inner, TypeStore::UNDEFINED]);
                 return self.record_expr(expr_id, ty);
             }
-            let ty = self.lookup_member_union(expr_id, obj_ty, prop, true);
+            let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, true, false);
             return self.record_expr(expr_id, ty);
         }
 
@@ -139,7 +165,7 @@ impl<'a> InferCtx<'a> {
             if matches!(self.store.get(non_null), Ty::Never) {
                 return self.record_expr(expr_id, TypeStore::ERROR);
             }
-            let ty = self.lookup_member_union(expr_id, non_null, prop, false);
+            let ty = self.lookup_member_union_mode(expr_id, non_null, prop, false, is_call_callee);
             return self.record_expr(expr_id, ty);
         }
 
@@ -148,7 +174,7 @@ impl<'a> InferCtx<'a> {
             return self.record_expr(expr_id, doc_ty);
         }
         self.check_member_visibility(expr_id, obj_ty, prop);
-        let ty = self.lookup_member_union(expr_id, obj_ty, prop, false);
+        let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, false, is_call_callee);
         self.record_expr(expr_id, ty)
     }
 
@@ -262,6 +288,17 @@ impl<'a> InferCtx<'a> {
         prop: &str,
         suppress_missing: bool,
     ) -> TypeId {
+        self.lookup_member_union_mode(expr_id, ty, prop, suppress_missing, false)
+    }
+
+    fn lookup_member_union_mode(
+        &mut self,
+        expr_id: ExprId,
+        ty: TypeId,
+        prop: &str,
+        suppress_missing: bool,
+        is_call_callee: bool,
+    ) -> TypeId {
         if let Ty::Union(members) = self.store.get(ty).clone() {
             let mut results = Vec::new();
             let mut any_missing_closed = false;
@@ -306,6 +343,28 @@ impl<'a> InferCtx<'a> {
             || matches!(self.store.get(ty), Ty::Callable(c) if c.open)
             || (!self.options.strict && self.is_non_strict_open_stdlib(ty))
         {
+            if !suppress_missing
+                && !self.options.strict
+                && let Ty::Object(obj) = self.store.get(ty)
+                && let Some(nom) = obj.nominal
+                && !self.store.is_stdlib_nominal(nom)
+                && self.store.is_nominal_strict_closed(nom)
+            {
+                let typo = self.suggest_property_typo(ty, prop);
+                if typo.is_some() || (is_call_callee && !self.has_stdlib_ancestor(nom)) {
+                    let help = typo.map(|best| format!("Did you mean `{best}`?"));
+                    self.emit(
+                        TypeDiagCode::PropertyNotFound,
+                        expr_id,
+                        format!(
+                            "Property `{prop}` does not exist on type `{}`",
+                            self.store.display_concise(ty)
+                        ),
+                        help,
+                    );
+                    return TypeStore::ERROR;
+                }
+            }
             TypeStore::DYNAMIC_OPEN_PROP
         } else {
             if !suppress_missing && !matches!(self.store.get(ty), Ty::Never | Ty::Error) {
@@ -414,6 +473,22 @@ impl<'a> InferCtx<'a> {
             Ty::Any | Ty::Dynamic(_) | Ty::Error => obj_ty,
             _ => TypeStore::DYNAMIC_UNRESOLVED,
         }
+    }
+
+    fn has_stdlib_ancestor(&self, nom: crate::ty::NominalId) -> bool {
+        let mut cur = self.store.nominal_parent(nom);
+        let mut steps = 0usize;
+        while let Some(nid) = cur {
+            if self.store.is_stdlib_nominal(nid) {
+                return true;
+            }
+            cur = self.store.nominal_parent(nid);
+            steps += 1;
+            if steps > 32 {
+                break;
+            }
+        }
+        false
     }
 
     pub(in crate::infer) fn is_non_strict_open_stdlib(&self, ty: TypeId) -> bool {

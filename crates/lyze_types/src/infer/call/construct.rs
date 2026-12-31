@@ -298,6 +298,12 @@ impl<'a> InferCtx<'a> {
                         .collect();
                     (None, tys)
                 };
+                if matches!(
+                    name.as_ref(),
+                    "WeakMap" | "WeakSet" | "WeakRef" | "FinalizationRegistry" | "Proxy"
+                ) {
+                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys);
+                }
                 if &*name == "Array"
                     && let Some(check) =
                         crate::builtins::exceptions::check_new_array_len(&arg_tys, &self.store)

@@ -385,7 +385,8 @@ impl<'a> InferCtx<'a> {
             &mut instance_props,
         );
 
-        let has_dynamic_writes = self.class_has_dynamic_this_writes(class);
+        let has_unknown_super = class.super_class.is_some() && parent_nom.is_none();
+        let has_dynamic_writes = self.class_has_dynamic_this_writes(class) || has_unknown_super;
         if !has_dynamic_writes {
             self.store.mark_nominal_strict_closed(nom);
         }
@@ -431,6 +432,7 @@ impl<'a> InferCtx<'a> {
         ctor_sig.throws = ctor_throws;
         ctor_sig.call_kind = FnCallKind::ClassCtor { is_abstract };
         let ctor_ty = self.build_ctor_ty(&static_props, ctor_sig);
+        self.infer_class_static_blocks(class, nom, ctor_ty, &method_env);
 
         if !class_templates.is_empty() {
             let method_jsdocs: Vec<(Box<str>, lyze_hir::JsDocInfo)> = class

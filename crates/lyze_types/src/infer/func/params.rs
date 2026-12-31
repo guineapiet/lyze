@@ -25,6 +25,7 @@ impl<'a> InferCtx<'a> {
 
         let param_count = func.params.len().max(jsdoc.map_or(0, |j| j.params.len()));
         let mut param_doc_exprs: Vec<(Option<BindingId>, Option<&'j TypeExpr>)> = Vec::new();
+        let mut synthesized_pred: Option<(u8, Option<TypeId>, bool)> = None;
         for i in 0..param_count {
             let (param_name, doc_param, binding, pattern, ast_rest, ast_default) =
                 if let Some(p) = func.params.get(i) {
@@ -61,16 +62,15 @@ impl<'a> InferCtx<'a> {
 
             let ctx_ty = doc_ty
                 .or_else(|| contextual_sig.and_then(|s| s.params.get(i).map(|cp| cp.ty)))
-                .or_else(|| contextual_sig.and_then(|s| s.rest_param))
-                .or_else(|| {
-                    if self.options.strict
-                        && let Some(b) = binding
-                    {
-                        self.extract_entry_throw_guard_ty(&func.body, b)
-                    } else {
-                        None
-                    }
-                });
+                .or_else(|| contextual_sig.and_then(|s| s.rest_param));
+            if self.options.strict
+                && ctx_ty.is_none()
+                && synthesized_pred.is_none()
+                && let Some(b) = binding
+                && let Some(guarded_ty) = self.extract_entry_throw_guard_ty(&func.body, b)
+            {
+                synthesized_pred = Some((i as u8, Some(guarded_ty), true));
+            }
             let base_ty = ctx_ty.unwrap_or_else(|| self.unannotated_param_ty());
             let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
@@ -157,10 +157,12 @@ impl<'a> InferCtx<'a> {
                         self.hir, &func.body, b,
                     )
                 });
-            let can_opt = if self.options.strict {
-                nullable_doc || (doc_expr.is_none() && undef_guarded)
+            let can_opt = if doc_expr.is_some() {
+                nullable_doc
+            } else if self.options.strict {
+                undef_guarded
             } else if jsdoc.is_some() {
-                nullable_doc || unused || undef_guarded || cond_used
+                unused || undef_guarded || cond_used
             } else {
                 undef_guarded
             };
@@ -189,7 +191,7 @@ impl<'a> InferCtx<'a> {
                     (Some(self.eval_type(ret_expr)), None)
                 }
             } else {
-                (None, None)
+                (None, synthesized_pred)
             };
         let body_expected_ret = if func.is_async {
             outer_expected_ret.map(|exp| self.store.awaited(exp))

@@ -136,6 +136,7 @@ pub struct ObjectTy {
     pub nominal: Option<NominalId>,
     pub init_fields: Vec<(Box<str>, TypeId)>,
     pub open: bool,
+    pub frozen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

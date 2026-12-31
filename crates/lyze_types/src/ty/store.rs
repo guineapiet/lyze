@@ -215,6 +215,7 @@ impl TypeStore {
             nominal,
             init_fields,
             open,
+            frozen: false,
         }))
     }
 
@@ -292,6 +293,25 @@ impl TypeStore {
                 }
                 c.open = open;
                 self.intern(Ty::Callable(c))
+            }
+            _ => obj_id,
+        }
+    }
+
+    pub fn set_object_frozen(&mut self, obj_id: TypeId, frozen: bool) -> TypeId {
+        match self.get(obj_id).clone() {
+            Ty::Object(mut obj) => {
+                if obj.frozen == frozen && (!frozen || !obj.open) {
+                    return obj_id;
+                }
+                obj.frozen = frozen;
+                if frozen {
+                    obj.open = false;
+                    for p in &mut obj.properties {
+                        p.readonly = true;
+                    }
+                }
+                self.intern(Ty::Object(obj))
             }
             _ => obj_id,
         }

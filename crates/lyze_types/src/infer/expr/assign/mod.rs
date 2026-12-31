@@ -1,3 +1,4 @@
+mod prop_check;
 mod proto;
 
 use lyze_hir::{AssignOp, AssignTarget, BindingKind, Expr, ExprId};
@@ -253,6 +254,7 @@ impl<'a> InferCtx<'a> {
                     if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
                         return val_ty;
                     }
+                    self.check_typed_prop_assign(value, obj_ty, &prop, op, val_ty);
                     match self.store.get(obj_ty).clone() {
                         Ty::Object(obj) => {
                             let is_const_local = matches!(
@@ -478,6 +480,7 @@ impl<'a> InferCtx<'a> {
                     if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
                         return val_ty;
                     }
+                    self.check_typed_prop_assign(value, obj_ty, &prop, op, val_ty);
                     if let Some(obj_path) = self.extract_access_path(object) {
                         if let AccessRoot::Binding(b) = obj_path.root
                             && obj_path.props.len() == 1
