@@ -35,6 +35,9 @@ pub struct EpistemicStats {
     pub never: u64,
     pub dynamic_total: u64,
     pub dynamic_by_reason: Vec<(Box<str>, u64)>,
+    pub proof_units: u64,
+    pub proof_obligations: u64,
+    pub proof_violations: u64,
 }
 
 pub fn dynamic_reason_name(reason: DynamicReason) -> &'static str {
@@ -82,6 +85,9 @@ impl EpistemicStats {
         self.error += other.error;
         self.never += other.never;
         self.dynamic_total += other.dynamic_total;
+        self.proof_units += other.proof_units;
+        self.proof_obligations += other.proof_obligations;
+        self.proof_violations += other.proof_violations;
 
         if !other.dynamic_by_reason.is_empty() {
             let mut by_reason: BTreeMap<Box<str>, u64> =

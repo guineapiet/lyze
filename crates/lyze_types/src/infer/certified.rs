@@ -376,6 +376,9 @@ impl<'a> InferCtx<'a> {
                 }
             }
             (Ty::Object(a_obj), Ty::Object(e_obj)) => {
+                if a_obj.frozen {
+                    return false;
+                }
                 for e_prop in &e_obj.properties {
                     if e_prop.readonly {
                         continue;

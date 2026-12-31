@@ -145,7 +145,7 @@ pub(crate) fn check_html_file(
     options: CheckOptions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<InferredUnit> {
-    let mut inferred = options.verify_invariants.then(Vec::new);
+    let mut inferred = (options.verify_invariants || options.certified).then(Vec::new);
     run_html_file(
         db,
         file,

@@ -244,6 +244,52 @@ impl<'a> InferCtx<'a> {
         changed
     }
 
+    fn widen_non_inductive_bindings(
+        &mut self,
+        header_env: &FlowEnv,
+        body_env: &FlowEnv,
+        loop_env: &mut FlowEnv,
+    ) -> bool {
+        let len = header_env
+            .bindings
+            .len()
+            .min(body_env.bindings.len())
+            .min(loop_env.bindings.len());
+        let mut changed = false;
+        for i in 0..len {
+            let hdr_ty = header_env.bindings[i];
+            let back_ty = body_env.bindings[i];
+            if hdr_ty == crate::ty::TypeStore::UNKNOWN || back_ty == hdr_ty {
+                continue;
+            }
+            if matches!(
+                self.store.get(back_ty),
+                crate::ty::Ty::Never
+                    | crate::ty::Ty::Any
+                    | crate::ty::Ty::Dynamic(_)
+                    | crate::ty::Ty::Error
+            ) || matches!(
+                self.store.get(hdr_ty),
+                crate::ty::Ty::Unknown
+                    | crate::ty::Ty::Any
+                    | crate::ty::Ty::Dynamic(_)
+                    | crate::ty::Ty::Error
+            ) {
+                continue;
+            }
+            if !self.store.is_assignable(back_ty, hdr_ty) {
+                let widened = self.store.union([hdr_ty, back_ty]);
+                if widened != hdr_ty && self.store.is_assignable(back_ty, widened) {
+                    loop_env.bindings[i] = widened;
+                } else {
+                    loop_env.bindings[i] = crate::ty::TypeStore::UNKNOWN;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn infer_while(
         &mut self,
         stmt_id: StmtId,
@@ -290,11 +336,15 @@ impl<'a> InferCtx<'a> {
         self.suppress_diagnostics = saved_suppress;
         let mut header_env = self.wants_proof_cert().then(|| loop_env.clone());
         let saved_diag_len = self.diagnostics.len();
+        let saved_hatches_len = self.escape_hatches_len();
         let mut body_env = loop_env.clone();
         let mut break_envs = Vec::new();
+        let is_always_false = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(false));
         for retry in 0..4 {
             if retry > 0 {
                 self.diagnostics.truncate(saved_diag_len);
+                self.truncate_escape_hatches(saved_hatches_len);
+                loop_env = header_env.clone().unwrap_or_else(|| loop_env.clone());
             }
             self.loop_break_envs.push(Vec::new());
             let test_ty = self.infer_expr(test, &mut loop_env, None);
@@ -303,25 +353,37 @@ impl<'a> InferCtx<'a> {
             self.apply_condition_narrowing(test, true, &mut body_env);
             self.infer_stmt(body, &mut body_env);
             let popped = self.loop_break_envs.pop().unwrap_or_default();
-            let is_always_false = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(false));
             if retry < 3
                 && !body_env.terminated
                 && !is_always_false
                 && let Some(hdr) = header_env.as_ref()
-                && self.drop_non_inductive_facts(hdr, &body_env, &mut loop_env)
             {
-                header_env = Some(loop_env.clone());
-                continue;
+                let mut next_hdr = hdr.clone();
+                let mut changed = self.drop_non_inductive_facts(hdr, &body_env, &mut next_hdr);
+                if self.wants_proof_cert()
+                    && self.widen_non_inductive_bindings(hdr, &body_env, &mut next_hdr)
+                {
+                    changed = true;
+                }
+                if changed {
+                    header_env = Some(next_hdr);
+                    continue;
+                }
             }
             break_envs = popped;
             break;
         }
-        if let (Some(entry), Some(header)) = (entry_env.as_ref(), header_env.as_ref()) {
-            let is_always_false = matches!(self.hir.exprs[test.0 as usize], Expr::Bool(false));
+        if let (Some(entry), Some(mut header)) = (entry_env.as_ref(), header_env) {
+            if !body_env.terminated && !is_always_false {
+                let mut next_hdr = header.clone();
+                if self.widen_non_inductive_bindings(&header, &body_env, &mut next_hdr) {
+                    header = next_hdr;
+                }
+            }
             self.record_loop_certificate(
                 stmt_id,
                 entry,
-                header,
+                &header,
                 &body_env,
                 !body_env.terminated && !is_always_false,
             );
@@ -388,19 +450,55 @@ impl<'a> InferCtx<'a> {
         self.heap_mut_log.truncate(saved_heap_mut_len);
 
         self.suppress_diagnostics = saved_suppress;
-        let header_env = self.wants_proof_cert().then(|| loop_env.clone());
-        self.loop_break_envs.push(Vec::new());
-        self.infer_stmt(body, &mut loop_env);
-        let test_ty = self.infer_expr(test, &mut loop_env, None);
-        self.check_misused_promise(test, test_ty);
-        let break_envs = self.loop_break_envs.pop().unwrap_or_default();
-        if let (Some(entry), Some(header)) = (entry_env.as_ref(), header_env.as_ref()) {
-            let mut back_env = loop_env.clone();
+        let mut header_env = self.wants_proof_cert().then(|| loop_env.clone());
+        let saved_diag_len = self.diagnostics.len();
+        let saved_hatches_len = self.escape_hatches_len();
+        let mut break_envs = Vec::new();
+        let mut back_env = loop_env.clone();
+        for retry in 0..4 {
+            if retry > 0 {
+                self.diagnostics.truncate(saved_diag_len);
+                self.truncate_escape_hatches(saved_hatches_len);
+                loop_env = header_env.clone().unwrap_or_else(|| loop_env.clone());
+            }
+            self.loop_break_envs.push(Vec::new());
+            self.infer_stmt(body, &mut loop_env);
+            let test_ty = self.infer_expr(test, &mut loop_env, None);
+            self.check_misused_promise(test, test_ty);
+            let popped = self.loop_break_envs.pop().unwrap_or_default();
+            back_env = loop_env.clone();
             self.apply_condition_narrowing(test, true, &mut back_env);
+            if retry < 3
+                && !back_env.terminated
+                && !is_always_false
+                && let Some(hdr) = header_env.as_ref()
+            {
+                let mut next_hdr = hdr.clone();
+                let mut changed = self.drop_non_inductive_facts(hdr, &back_env, &mut next_hdr);
+                if self.wants_proof_cert()
+                    && self.widen_non_inductive_bindings(hdr, &back_env, &mut next_hdr)
+                {
+                    changed = true;
+                }
+                if changed {
+                    header_env = Some(next_hdr);
+                    continue;
+                }
+            }
+            break_envs = popped;
+            break;
+        }
+        if let (Some(entry), Some(mut header)) = (entry_env.as_ref(), header_env) {
+            if !back_env.terminated && !is_always_false {
+                let mut next_hdr = header.clone();
+                if self.widen_non_inductive_bindings(&header, &back_env, &mut next_hdr) {
+                    header = next_hdr;
+                }
+            }
             self.record_loop_certificate(
                 stmt_id,
                 entry,
-                header,
+                &header,
                 &back_env,
                 !back_env.terminated && !is_always_false,
             );
@@ -486,11 +584,16 @@ impl<'a> InferCtx<'a> {
         self.suppress_diagnostics = saved_suppress;
         let mut header_env = self.wants_proof_cert().then(|| loop_env.clone());
         let saved_diag_len = self.diagnostics.len();
+        let saved_hatches_len = self.escape_hatches_len();
         let mut body_env = loop_env.clone();
         let mut break_envs = Vec::new();
+        let is_always_false =
+            test.is_some_and(|t| matches!(self.hir.exprs[t.0 as usize], Expr::Bool(false)));
         for retry in 0..4 {
             if retry > 0 {
                 self.diagnostics.truncate(saved_diag_len);
+                self.truncate_escape_hatches(saved_hatches_len);
+                loop_env = header_env.clone().unwrap_or_else(|| loop_env.clone());
             }
             self.loop_break_envs.push(Vec::new());
             if let Some(t) = test {
@@ -509,28 +612,38 @@ impl<'a> InferCtx<'a> {
                 self.in_for_let_update = prev_flag;
             }
             let popped = self.loop_break_envs.pop().unwrap_or_default();
-            let is_always_false =
-                test.is_some_and(|t| matches!(self.hir.exprs[t.0 as usize], Expr::Bool(false)));
             if retry < 3
                 && !body_env.terminated
                 && !is_always_false
                 && let Some(hdr) = header_env.as_ref()
-                && self.drop_non_inductive_facts(hdr, &body_env, &mut loop_env)
             {
-                header_env = Some(loop_env.clone());
-                continue;
+                let mut next_hdr = hdr.clone();
+                let mut changed = self.drop_non_inductive_facts(hdr, &body_env, &mut next_hdr);
+                if self.wants_proof_cert()
+                    && self.widen_non_inductive_bindings(hdr, &body_env, &mut next_hdr)
+                {
+                    changed = true;
+                }
+                if changed {
+                    header_env = Some(next_hdr);
+                    continue;
+                }
             }
             break_envs = popped;
             break;
         }
         self.active_loop_vars.truncate(prev_loop_vars_len);
-        if let (Some(entry), Some(header)) = (entry_env.as_ref(), header_env.as_ref()) {
-            let is_always_false =
-                test.is_some_and(|t| matches!(self.hir.exprs[t.0 as usize], Expr::Bool(false)));
+        if let (Some(entry), Some(mut header)) = (entry_env.as_ref(), header_env) {
+            if !body_env.terminated && !is_always_false {
+                let mut next_hdr = header.clone();
+                if self.widen_non_inductive_bindings(&header, &body_env, &mut next_hdr) {
+                    header = next_hdr;
+                }
+            }
             self.record_loop_certificate(
                 stmt_id,
                 entry,
-                header,
+                &header,
                 &body_env,
                 !body_env.terminated && !is_always_false,
             );

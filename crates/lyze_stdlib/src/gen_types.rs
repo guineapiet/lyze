@@ -577,9 +577,17 @@ fn lower_type_ref(
 
 pub(crate) fn merge_fn_type(existing: StdlibType, sig: StdlibFnSig) -> StdlibType {
     match existing {
-        StdlibType::Fn(first) => StdlibType::Overloaded(vec![first, sig]),
+        StdlibType::Fn(first) => {
+            if first == sig {
+                StdlibType::Fn(first)
+            } else {
+                StdlibType::Overloaded(vec![first, sig])
+            }
+        }
         StdlibType::Overloaded(mut sigs) => {
-            sigs.push(sig);
+            if !sigs.contains(&sig) {
+                sigs.push(sig);
+            }
             StdlibType::Overloaded(sigs)
         }
         _ => StdlibType::Fn(sig),

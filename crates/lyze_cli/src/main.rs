@@ -138,10 +138,12 @@ fn check_and_render(
         .collect();
     let snapshot = db.snapshot();
     let collect_stats = args.stats;
+    let show_proof_summary = args.verify_proofs || args.certified;
+    let need_stats = collect_stats || show_proof_summary;
     let results_with_stats: Vec<(FileCheckResult, EpistemicStats)> = entries
         .into_par_iter()
         .map_with(snapshot.clone(), |worker_db, (path, file, text)| {
-            let (diagnostics, stats) = if collect_stats {
+            let (diagnostics, stats) = if need_stats {
                 check_file_with_options_and_stats(worker_db, file, options)
             } else {
                 (
@@ -164,7 +166,7 @@ fn check_and_render(
     let mut total_stats = EpistemicStats::default();
     let mut results = Vec::with_capacity(results_with_stats.len());
     for (res, stats) in results_with_stats {
-        if collect_stats {
+        if need_stats {
             total_stats.merge(&stats);
         }
         results.push(res);
@@ -188,6 +190,7 @@ fn check_and_render(
             error_count,
             warning_count,
             collect_stats.then_some(&total_stats),
+            show_proof_summary.then_some(&total_stats),
         )?,
         OutputFormat::Json if args.dump_types => {
             render::render_json_types(&snapshot, &results, options, args.max_diagnostics)?

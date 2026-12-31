@@ -20,6 +20,7 @@ struct JsonDiagnostic {
     message: String,
     line: u32,
     col: u32,
+    column: u32,
     end_line: u32,
     end_col: u32,
     start: u32,
@@ -110,6 +111,7 @@ pub(crate) fn render_human(
     error_count: usize,
     warning_count: usize,
     stats: Option<&EpistemicStats>,
+    proof_stats: Option<&EpistemicStats>,
 ) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let handler = if stdout.is_terminal() {
@@ -172,6 +174,15 @@ pub(crate) fn render_human(
                 "Found {error_count} error(s) and {warning_count} warning(s) in {file_count} file(s)."
             )?;
         }
+    }
+    if let Some(proof) = proof_stats
+        && !quiet
+    {
+        writeln!(
+            handle,
+            "Verified {} proof certificate(s) ({} obligation(s), {} violation(s)).",
+            proof.proof_units, proof.proof_obligations, proof.proof_violations
+        )?;
     }
     if let Some(epistemic) = stats {
         writeln!(handle, "{}", explain::format_epistemic_line(epistemic))?;
@@ -296,6 +307,7 @@ pub(crate) fn render_json(
                 message: diag.message.clone(),
                 line: start_pos.line + 1,
                 col: start_pos.col + 1,
+                column: start_pos.col + 1,
                 end_line: end_pos.line + 1,
                 end_col: end_pos.col + 1,
                 start: diag.span.start,
@@ -400,6 +412,7 @@ pub(crate) fn render_json_types(
                 message: diag.message.clone(),
                 line: start_pos.line + 1,
                 col: start_pos.col + 1,
+                column: start_pos.col + 1,
                 end_line: end_pos.line + 1,
                 end_col: end_pos.col + 1,
                 start: diag.span.start,

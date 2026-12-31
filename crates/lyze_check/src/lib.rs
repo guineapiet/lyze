@@ -262,7 +262,29 @@ fn check_file_impl(
     });
 
     if options.verify_invariants || options.certified {
-        verify_file_invariants(db, file, options, &diagnostics, &verified_units);
+        let mut invariant_diags = Vec::new();
+        let proof_stats = verify_file_invariants(
+            db,
+            file,
+            options,
+            &diagnostics,
+            &verified_units,
+            &mut invariant_diags,
+        );
+        stats.proof_units += proof_stats.units;
+        stats.proof_obligations += proof_stats.obligations;
+        stats.proof_violations += proof_stats.violations;
+        if !invariant_diags.is_empty() {
+            diagnostics.extend(invariant_diags);
+            diagnostics.sort_by(|a, b| {
+                (a.span.start, a.span.end, a.code, a.message.as_str()).cmp(&(
+                    b.span.start,
+                    b.span.end,
+                    b.code,
+                    b.message.as_str(),
+                ))
+            });
+        }
     }
 
     (diagnostics, stats)

@@ -16,6 +16,7 @@ impl<'a> InferCtx<'a> {
             | Ty::BoolLiteral(_)
             | Ty::BigInt
             | Ty::RefinedBigInt(_)
+            | Ty::RefinedSymbol(crate::domain::SymbolDomain::Registered(_))
             | Ty::Null
             | Ty::Undefined
             | Ty::Void => true,

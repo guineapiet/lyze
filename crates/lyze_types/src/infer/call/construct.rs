@@ -385,6 +385,12 @@ impl<'a> InferCtx<'a> {
                         .collect();
                     (None, tys)
                 };
+                if matches!(
+                    name.as_ref(),
+                    "WeakMap" | "WeakSet" | "WeakRef" | "FinalizationRegistry" | "Proxy"
+                ) {
+                    self.check_weak_or_proxy_ctor(&name, args, &arg_tys);
+                }
                 if let Some(sig) = inst_sig_opt {
                     self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     if !sig.throws.is_empty() {

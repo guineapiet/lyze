@@ -322,3 +322,43 @@ export function good(box) {
         "expected pure Math.abs call to preserve box.val narrowing, got {pure_codes:?}"
     );
 }
+
+#[test]
+fn certified_allows_frozen_object_covariance_but_rejects_mutable_alias() {
+    let frozen_src = r#"
+/** @param {{ kind: string, name: string }} x */
+function take(x) {
+  return x.name;
+}
+export function ok() {
+  const scalar = Object.freeze({ kind: "Scalar", name: "String" });
+  return take(scalar);
+}
+"#;
+    let frozen_codes = check_certified("/frozen_cov.js", frozen_src);
+    assert!(
+        !frozen_codes
+            .iter()
+            .any(|c| c == "certified-variance-violation"),
+        "expected frozen object to widen covariantly in certified mode, got {frozen_codes:?}"
+    );
+
+    let mutable_src = r#"
+/** @param {{ kind: string, name: string }} x */
+function take(x) {
+  return x.name;
+}
+export function bad() {
+  /** @type {{ kind: "Scalar", name: "String" }} */
+  const scalar = { kind: "Scalar", name: "String" };
+  return take(scalar);
+}
+"#;
+    let mutable_codes = check_certified("/mutable_cov.js", mutable_src);
+    assert!(
+        mutable_codes
+            .iter()
+            .any(|c| c == "certified-variance-violation"),
+        "expected unfrozen aliased object to trigger certified-variance-violation, got {mutable_codes:?}"
+    );
+}

@@ -174,6 +174,18 @@ impl<'a> InferCtx<'a> {
         self.options.emit_proof_cert || self.options.certified
     }
 
+    pub(super) fn escape_hatches_len(&self) -> usize {
+        self.proof_cert
+            .as_ref()
+            .map_or(0, |cert| cert.escape_hatches.len())
+    }
+
+    pub(super) fn truncate_escape_hatches(&mut self, len: usize) {
+        if let Some(cert) = self.proof_cert.as_mut() {
+            cert.escape_hatches.truncate(len);
+        }
+    }
+
     pub(super) fn record_escape_hatch(
         &mut self,
         kind: EscapeHatchKind,
@@ -181,7 +193,17 @@ impl<'a> InferCtx<'a> {
         stmt: Option<StmtId>,
         detail: impl Into<Box<str>>,
     ) {
+        if self.suppress_diagnostics {
+            return;
+        }
         if let Some(cert) = self.proof_cert.as_mut() {
+            if cert
+                .escape_hatches
+                .iter()
+                .any(|r| r.kind == kind && r.expr == expr && r.stmt == stmt)
+            {
+                return;
+            }
             cert.escape_hatches.push(EscapeHatchRecord {
                 kind,
                 expr,

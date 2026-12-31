@@ -237,6 +237,7 @@ impl<'a> InferCtx<'a> {
             let saved_suppress = self.suppress_diagnostics;
             self.suppress_diagnostics = true;
             let saved_diags_len = self.diagnostics.len();
+            let saved_hatches_len = self.escape_hatches_len();
             for &m_idx in &other_indices {
                 let method = instance_methods[m_idx];
                 if self.stmts_assign_this_prop_in_set(&method.func.body, placeholder_null_fields) {
@@ -256,6 +257,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             self.diagnostics.truncate(saved_diags_len);
+            self.truncate_escape_hatches(saved_hatches_len);
             self.suppress_diagnostics = saved_suppress;
         }
         for m_idx in other_indices {

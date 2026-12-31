@@ -232,6 +232,20 @@ fn merge_props_vec(dst: &mut Vec<StdlibProp>, src: Vec<StdlibProp>) {
     }
 }
 
+fn dedup_fn_sigs(mut sigs: Vec<StdlibFnSig>) -> StdlibType {
+    let mut unique = Vec::with_capacity(sigs.len());
+    for sig in sigs.drain(..) {
+        if !unique.contains(&sig) {
+            unique.push(sig);
+        }
+    }
+    if unique.len() == 1 {
+        StdlibType::Fn(unique.remove(0))
+    } else {
+        StdlibType::Overloaded(unique)
+    }
+}
+
 pub(crate) fn merge_prop(props: &mut Vec<StdlibProp>, incoming: StdlibProp) {
     if let Some(existing) = props.iter_mut().find(|p| p.name == incoming.name) {
         if existing.doc.is_none() {
@@ -239,18 +253,18 @@ pub(crate) fn merge_prop(props: &mut Vec<StdlibProp>, incoming: StdlibProp) {
         }
         let prev = std::mem::replace(&mut existing.ty, StdlibType::Any);
         existing.ty = match (prev, incoming.ty) {
-            (StdlibType::Fn(a), StdlibType::Fn(b)) => StdlibType::Overloaded(vec![a, b]),
+            (StdlibType::Fn(a), StdlibType::Fn(b)) => dedup_fn_sigs(vec![a, b]),
             (StdlibType::Overloaded(mut sigs), StdlibType::Fn(b)) => {
                 sigs.push(b);
-                StdlibType::Overloaded(sigs)
+                dedup_fn_sigs(sigs)
             }
             (StdlibType::Fn(a), StdlibType::Overloaded(mut sigs)) => {
                 sigs.insert(0, a);
-                StdlibType::Overloaded(sigs)
+                dedup_fn_sigs(sigs)
             }
             (StdlibType::Overloaded(mut a), StdlibType::Overloaded(b)) => {
                 a.extend(b);
-                StdlibType::Overloaded(a)
+                dedup_fn_sigs(a)
             }
             (StdlibType::Object(mut ep), StdlibType::Object(ip)) => {
                 merge_props_vec(&mut ep, ip);

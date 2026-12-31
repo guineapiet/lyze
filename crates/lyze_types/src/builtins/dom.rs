@@ -483,21 +483,26 @@ pub(super) fn build_dom_overlay(
     let history_ty = ensure_stdlib_nominal(store, "History");
     let console_ty = ensure_stdlib_nominal(store, "Console");
     let custom_elements_ty = ensure_stdlib_nominal(store, "CustomElementRegistry");
-    let window_ty = overlay_nominal_props(
+    let mut window_props = vec![
+        prop("document", document_ty),
+        prop("location", location_ty),
+        prop("localStorage", storage_ty),
+        prop("sessionStorage", storage_ty),
+        prop("navigator", navigator_ty),
+        prop("history", history_ty),
+        prop("customElements", custom_elements_ty),
+        prop("console", console_ty),
+        prop("fetch", fetch_ty),
+    ];
+    if let Some((audio_ctx_ctor, _)) = crate::stdlib_bridge::materialize_stdlib_global(
         store,
-        "Window",
-        vec![
-            prop("document", document_ty),
-            prop("location", location_ty),
-            prop("localStorage", storage_ty),
-            prop("sessionStorage", storage_ty),
-            prop("navigator", navigator_ty),
-            prop("history", history_ty),
-            prop("customElements", custom_elements_ty),
-            prop("console", console_ty),
-            prop("fetch", fetch_ty),
-        ],
-    );
+        "AudioContext",
+        crate::EnvKind::Browser,
+    ) {
+        window_props.push(prop("AudioContext", audio_ctx_ctor));
+        window_props.push(prop("webkitAudioContext", audio_ctx_ctor));
+    }
+    let window_ty = overlay_nominal_props(store, "Window", window_props);
     let _ = any_arr;
     DomOverlay {
         document_ty,
