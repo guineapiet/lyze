@@ -299,6 +299,7 @@ impl<'a> InferCtx<'a> {
         suppress_missing: bool,
         is_call_callee: bool,
     ) -> TypeId {
+        let ty = self.store.unwrap_recursive_alias(ty);
         if let Ty::Union(members) = self.store.get(ty).clone() {
             let mut results = Vec::new();
             let mut any_missing_closed = false;

@@ -390,7 +390,10 @@ fn export_ty_inline(
                     }
                     return ExportedTy::Nominal(key);
                 }
-                if let Some(a) = arena.as_deref_mut() {
+                let canon_has_tparams = store
+                    .nominal_instance_ty(nom)
+                    .is_some_and(|ct| store.contains_type_param(ct));
+                if !canon_has_tparams && let Some(a) = arena.as_deref_mut() {
                     export_nominal_into_arena(store, nom, a);
                     if let Some(canon_ty) = store.nominal_instance_ty(nom)
                         && let Ty::Object(canon_obj) = store.get(canon_ty)

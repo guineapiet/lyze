@@ -165,6 +165,12 @@ impl<'a> InferCtx<'a> {
                 });
             let can_opt = if doc_expr.is_some() {
                 nullable_doc
+                    || (!self.options.strict
+                        && binding.is_some_and(|b| {
+                            super::super::func_params::param_has_default_fallback_in_fn(
+                                self.hir, ctor, b,
+                            )
+                        }))
             } else if self.options.strict {
                 undef_guarded
             } else if ctor_jsdoc.is_some() {

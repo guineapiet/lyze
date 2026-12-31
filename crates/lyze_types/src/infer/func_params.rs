@@ -178,6 +178,29 @@ pub(super) fn param_undef_guarded_in_fn(
         || stmts_guard_undef(hir, &func.body, binding)
 }
 
+pub(super) fn param_has_default_fallback_in_fn(
+    hir: &HirUnit,
+    func: &FunctionData,
+    binding: BindingId,
+) -> bool {
+    func.body
+        .iter()
+        .any(|&sid| match &hir.stmts[sid.0 as usize] {
+            Stmt::VarDecl { declarators, .. } => declarators.iter().any(|d| {
+                d.init.is_some_and(|e| match &hir.exprs[e.0 as usize] {
+                    Expr::Logical {
+                        op: lyze_hir::LogicalOp::Or | lyze_hir::LogicalOp::NullishCoalesce,
+                        left,
+                        ..
+                    } => is_binding_ident(hir, *left, binding),
+                    _ => false,
+                })
+            }),
+            Stmt::Expr(e) => expr_defaults_binding(hir, *e, binding),
+            _ => false,
+        })
+}
+
 pub(super) fn param_is_conditionally_used_in_body(
     hir: &HirUnit,
     body: &[StmtId],
@@ -636,6 +659,8 @@ impl<'a> InferCtx<'a> {
                 let nullable_doc = doc_expr.is_some_and(is_optional_jsdoc_type);
                 let can_opt = if doc_expr.is_some() {
                     nullable_doc
+                        || binding
+                            .is_some_and(|b| param_has_default_fallback_in_fn(self.hir, func, b))
                 } else {
                     let unused = binding.is_some_and(|b| param_is_unused_in_fn(self.hir, func, b));
                     let undef_guarded =

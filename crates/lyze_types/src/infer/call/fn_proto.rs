@@ -179,10 +179,17 @@ impl<'a> InferCtx<'a> {
             return self.instantiate_sig_ret(chosen, &elem_tys);
         }
         let arr_ty = self.infer_expr(arr_expr, env, None);
-        if matches!(self.store.get(arr_ty), Ty::Null | Ty::Undefined)
-            || self.store.is_gradual(arr_ty)
-            || matches!(self.store.get(arr_ty), Ty::Unknown)
-        {
+        if matches!(self.store.get(arr_ty), Ty::Null | Ty::Undefined) {
+            self.check_call_sig(expr_id, sig, &[], &[], env);
+            if !sig.throws.is_empty() {
+                self.record_declared_sync_throws(expr_id, &sig.throws);
+            }
+            if !sig.rejects.is_empty() {
+                self.expr_rejects.insert(expr_id, sig.rejects.clone());
+            }
+            return self.instantiate_sig_ret(sig, &[]);
+        }
+        if self.store.is_gradual(arr_ty) || matches!(self.store.get(arr_ty), Ty::Unknown) {
             return self.instantiate_sig_ret(sig, &[]);
         }
         match self.store.get(arr_ty).clone() {

@@ -244,3 +244,35 @@ impl LazyIndex {
         Some(slot.get_or_init(|| decoded))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_lazy_index_handles_malformed_and_truncated_bytes() {
+        assert!(decode_lazy_index(&[]).is_none());
+        assert!(decode_lazy_index(b"not zlib").is_none());
+        assert!(decode_lazy_index(&[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]).is_none());
+
+        let embedded = crate::INDEX_BYTES;
+        for cut in [1usize, 4, 16, 64, 256, embedded.len().saturating_sub(1)] {
+            if cut < embedded.len() {
+                assert!(decode_lazy_index(&embedded[..cut]).is_none());
+            }
+        }
+
+        let mut bad_magic = miniz_oxide::deflate::compress_to_vec_zlib(b"XXXX0123456789", 1);
+        assert!(decode_lazy_index(&bad_magic).is_none());
+        bad_magic[0] ^= 0xff;
+        assert!(decode_lazy_index(&bad_magic).is_none());
+
+        let idx = LazyIndex::default();
+        assert_eq!(idx.str_at(0), "");
+        assert_eq!(idx.str_at(u32::MAX), "");
+        assert!(idx.interface_at(0).is_none());
+        assert!(idx.global_at(0).is_none());
+        assert!(idx.alias_at(0).is_none());
+        assert!(idx.module_at(0).is_none());
+    }
+}

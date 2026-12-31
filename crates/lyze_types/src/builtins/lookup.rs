@@ -10,6 +10,7 @@ use super::primitives::{
 use super::{fn_rest, fn_ty, opt_param, store_parent};
 
 pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str) -> Option<TypeId> {
+    let ty = store.unwrap_recursive_alias(ty);
     match store.get(ty).clone() {
         Ty::Any | Ty::Dynamic(_) | Ty::Error => Some(ty),
         Ty::TypeParam(idx) => {

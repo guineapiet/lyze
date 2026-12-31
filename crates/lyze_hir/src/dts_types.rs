@@ -25,6 +25,7 @@ pub(crate) fn lower_ts_signatures(
 ) -> TypeExpr {
     let mut props = Vec::new();
     let mut index_sig = None;
+    let mut call_sigs = Vec::new();
 
     for sig in sigs {
         match sig {
@@ -70,9 +71,40 @@ pub(crate) fn lower_ts_signatures(
                     enclosing,
                 )));
             }
-            TSSignature::TSCallSignatureDeclaration(_)
-            | TSSignature::TSConstructSignatureDeclaration(_) => {}
+            TSSignature::TSCallSignatureDeclaration(call) => {
+                let (params, this_ty) = lower_formal_params_with_this(&call.params, enclosing);
+                let ret = call
+                    .return_type
+                    .as_ref()
+                    .map(|a| lower_ts_type_with_this(&a.type_annotation, enclosing))
+                    .unwrap_or(TypeExpr::Void);
+                call_sigs.push(TypeExprFnSig {
+                    params,
+                    ret: Box::new(ret),
+                    this_ty,
+                });
+            }
+            TSSignature::TSConstructSignatureDeclaration(_) => {}
         }
+    }
+
+    if !call_sigs.is_empty() {
+        let fn_expr = if call_sigs.len() == 1 {
+            TypeExpr::Function(call_sigs.pop().unwrap())
+        } else {
+            TypeExpr::Overloaded(call_sigs)
+        };
+        if props.is_empty() && index_sig.is_none() {
+            return fn_expr;
+        }
+        return TypeExpr::Intersection(vec![
+            fn_expr,
+            TypeExpr::Object {
+                props,
+                index_sig,
+                ctor_sig: None,
+            },
+        ]);
     }
 
     TypeExpr::Object {

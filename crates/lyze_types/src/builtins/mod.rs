@@ -196,7 +196,12 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let obj_keys = fn_ty(store, vec![param("o", unknown)], str_arr);
     let obj_arr = fn_ty(store, vec![param("o", unknown)], any_arr);
     let obj_assign = fn_rest(store, vec![param("target", unknown)], unknown, any);
-    let obj_has_own = fn_ty(store, vec![param("o", unknown), param("key", str_)], bool_);
+    let prop_key = store.union([str_, num, TypeStore::SYMBOL]);
+    let obj_has_own = fn_ty(
+        store,
+        vec![param("o", unknown), param("key", prop_key)],
+        bool_,
+    );
     let obj_is = fn_ty(store, vec![param("a", unknown), param("b", unknown)], bool_);
     let obj_ctor = make_ctor_obj(
         store,

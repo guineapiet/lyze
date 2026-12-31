@@ -95,11 +95,14 @@ pub(super) fn lookup_object_proto_member(store: &mut TypeStore, name: &str) -> O
     match name {
         "toString" => Some(fn_ty(store, vec![], TypeStore::STRING)),
         "valueOf" => Some(fn_ty(store, vec![], TypeStore::UNKNOWN)),
-        "hasOwnProperty" => Some(fn_ty(
-            store,
-            vec![param("key", TypeStore::STRING)],
-            TypeStore::BOOLEAN,
-        )),
+        "hasOwnProperty" => {
+            let prop_key = store.union([TypeStore::STRING, TypeStore::NUMBER, TypeStore::SYMBOL]);
+            Some(fn_ty(
+                store,
+                vec![param("key", prop_key)],
+                TypeStore::BOOLEAN,
+            ))
+        }
         "constructor" => {
             let sig = crate::ty::FnSig::simple(
                 vec![],
