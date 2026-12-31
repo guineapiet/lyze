@@ -55,6 +55,7 @@ pub struct ExportedNominalDef {
     pub init_fields: Vec<(Box<str>, ExportedTy)>,
     pub param_truthy_non_null_fields: Vec<(u8, Box<str>)>,
     pub super_type_args: Vec<ExportedTy>,
+    pub alias_ty: Option<Box<ExportedTy>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -223,6 +224,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
         init_fields: Vec::new(),
         param_truthy_non_null_fields: Vec::new(),
         super_type_args: Vec::new(),
+        alias_ty: None,
     }));
     let parent_nom = store.nominal_parent(nom);
     let parent_key = parent_nom.map(|p| {
@@ -234,38 +236,47 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
     let mut number_index = None;
     let mut open = false;
     let mut init_fields = Vec::new();
-    if let Some(inst) = store.nominal_instance_ty(nom)
-        && let Ty::Object(obj) = store.get(inst)
-    {
+    let mut alias_ty = None;
+    if let Some(inst) = store.nominal_instance_ty(nom) {
         let mut seen = Vec::new();
-        properties = obj
-            .properties
-            .iter()
-            .map(|p| ExportedPropTy {
-                name: p.name.clone(),
-                ty: export_ty_inline(store, p.ty, 1, &mut seen, Some(arena)),
-                optional: p.optional,
-                readonly: p.readonly,
-                visibility: p.visibility,
-            })
-            .collect();
-        string_index = obj
-            .string_index
-            .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
-        number_index = obj
-            .number_index
-            .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
-        open = obj.open;
-        init_fields = obj
-            .init_fields
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    export_ty_inline(store, *v, 1, &mut seen, Some(arena)),
-                )
-            })
-            .collect();
+        if let Ty::Object(obj) = store.get(inst) {
+            properties = obj
+                .properties
+                .iter()
+                .map(|p| ExportedPropTy {
+                    name: p.name.clone(),
+                    ty: export_ty_inline(store, p.ty, 1, &mut seen, Some(arena)),
+                    optional: p.optional,
+                    readonly: p.readonly,
+                    visibility: p.visibility,
+                })
+                .collect();
+            string_index = obj
+                .string_index
+                .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
+            number_index = obj
+                .number_index
+                .map(|i| Box::new(export_ty_inline(store, i, 1, &mut seen, Some(arena))));
+            open = obj.open;
+            init_fields = obj
+                .init_fields
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        export_ty_inline(store, *v, 1, &mut seen, Some(arena)),
+                    )
+                })
+                .collect();
+        } else {
+            alias_ty = Some(Box::new(export_ty_inline(
+                store,
+                inst,
+                1,
+                &mut seen,
+                Some(arena),
+            )));
+        }
     }
     arena.nominals[slot] = std::sync::Arc::new(ExportedNominalDef {
         key,
@@ -292,6 +303,7 @@ fn export_nominal_into_arena(store: &TypeStore, nom: NominalId, arena: &mut Expo
                     .collect()
             })
             .unwrap_or_default(),
+        alias_ty,
     });
 }
 

@@ -142,26 +142,34 @@ impl<'a> InferCtx<'a> {
         let mut static_props: BTreeMap<Box<str>, PropEntry> = BTreeMap::new();
 
         if let Some(p_nom) = parent_nom {
-            let mut chain = Vec::new();
+            let mut chain: Vec<(NominalId, Option<Vec<Option<TypeId>>>)> = Vec::new();
+            let mut cur_subst: Option<Vec<Option<TypeId>>> =
+                self.store.nominal_super_type_args(nom).map(|a| a.to_vec());
             let mut cur = Some(p_nom);
             let mut steps = 0usize;
             while let Some(pid) = cur {
-                chain.push(pid);
+                chain.push((pid, cur_subst.clone()));
+                cur_subst = self.store.nominal_super_type_args(pid).map(|a| a.to_vec());
                 cur = self.store.nominal_parent(pid);
                 steps += 1;
                 if steps > 32 {
                     break;
                 }
             }
-            for pid in chain.into_iter().rev() {
+            for (pid, opt_subst) in chain.into_iter().rev() {
                 if let Some(p_inst) = self.store.nominal_instance_ty(pid)
-                    && let Ty::Object(p_obj) = self.store.get(p_inst)
+                    && let Ty::Object(p_obj) = self.store.get(p_inst).clone()
                 {
                     for p in &p_obj.properties {
+                        let ty = if let Some(ref subst) = opt_subst {
+                            self.store.substitute_type_params(p.ty, subst)
+                        } else {
+                            p.ty
+                        };
                         instance_props.insert(
                             p.name.clone(),
                             PropEntry {
-                                ty: p.ty,
+                                ty,
                                 optional: p.optional,
                                 readonly: p.readonly,
                                 visibility: p.visibility,

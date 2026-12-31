@@ -253,7 +253,10 @@ impl<'a> InferCtx<'a> {
                             return Some(eff_val_ty);
                         }
                     }
-                    return Some(self.store.union([eff_val_ty, TypeStore::UNDEFINED]));
+                    if self.options.strict {
+                        return Some(self.store.union([eff_val_ty, TypeStore::UNDEFINED]));
+                    }
+                    return Some(eff_val_ty);
                 }
                 "delete" if !args.is_empty() => {
                     let key_ty = self.infer_expr(args[0], env, None);

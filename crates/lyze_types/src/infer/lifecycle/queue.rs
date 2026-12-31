@@ -36,6 +36,7 @@ impl<'a> InferCtx<'a> {
                 is_entrypoint,
                 expected_throw: self.in_expected_throw,
                 var_fn_binding: None,
+                type_param_bounds: self.store.type_param_bounds_snapshot(),
             });
         }
     }
@@ -71,6 +72,7 @@ impl<'a> InferCtx<'a> {
                 is_entrypoint: false,
                 expected_throw: false,
                 var_fn_binding: Some(binding),
+                type_param_bounds: self.store.type_param_bounds_snapshot(),
             });
             frame.pending_var_fns.insert(binding, idx);
         }
@@ -109,6 +111,7 @@ impl<'a> InferCtx<'a> {
                 is_entrypoint: false,
                 expected_throw: false,
                 var_fn_binding: None,
+                type_param_bounds: self.store.type_param_bounds_snapshot(),
             });
         }
     }

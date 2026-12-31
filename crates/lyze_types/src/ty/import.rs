@@ -45,6 +45,11 @@ pub fn import_nominal_arena(store: &mut TypeStore, defs: &[Arc<ExportedNominalDe
             store.set_nominal_super_type_args(id, args);
         }
     }
+    for (def, &id) in defs.iter().zip(ids.iter()) {
+        if def.alias_ty.is_some() {
+            let _ = store.hydrate_nominal(id);
+        }
+    }
 }
 
 pub fn import_ty(store: &mut TypeStore, ty: &ExportedTy) -> TypeId {

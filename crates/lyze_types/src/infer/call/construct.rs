@@ -110,11 +110,11 @@ impl<'a> InferCtx<'a> {
         &mut self,
         expr_id: ExprId,
         callee: ExprId,
-        args: &[CallArg],
+        raw_args: &[CallArg],
         env: &mut FlowEnv,
         expected: Option<TypeId>,
     ) -> TypeId {
-        let arg_ids: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
+        let arg_ids: Vec<ExprId> = raw_args.iter().map(|a| a.expr_id()).collect();
         let args = arg_ids.as_slice();
         if let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize] {
             let (resolved, name) = {
@@ -330,9 +330,7 @@ impl<'a> InferCtx<'a> {
                             | "EvalError"
                             | "AggregateError"
                     ) {
-                        let call_args: Vec<CallArg> =
-                            args.iter().map(|&a| CallArg::Expr(a)).collect();
-                        self.check_call_sig(expr_id, &sig, &call_args, &arg_tys, env);
+                        self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     }
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
@@ -379,8 +377,7 @@ impl<'a> InferCtx<'a> {
                     (None, tys)
                 };
                 if let Some(sig) = inst_sig_opt {
-                    let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
-                    self.check_call_sig(expr_id, &sig, &call_args, &arg_tys, env);
+                    self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }

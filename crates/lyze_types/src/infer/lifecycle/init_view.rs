@@ -39,10 +39,37 @@ pub(crate) fn compute_monotonic_init_fields_split(
     let mut ctor_written: HashSet<Box<str>> = HashSet::new();
     let mut init_written: HashSet<Box<str>> = HashSet::new();
     if let Some(ctor) = &class.constructor {
+        let mut guaranteed_non_null_init = HashSet::new();
+        for &sid in &ctor.body {
+            if let Stmt::Expr(eid) = &hir.stmts[sid.0 as usize]
+                && let Expr::Assign {
+                    target: AssignTarget::Member { object, prop },
+                    value,
+                    ..
+                } = &hir.exprs[eid.0 as usize]
+                && matches!(hir.exprs[object.0 as usize], Expr::This)
+                && matches!(
+                    hir.exprs[value.0 as usize],
+                    Expr::Object(_)
+                        | Expr::Array(_)
+                        | Expr::New { .. }
+                        | Expr::Str(_)
+                        | Expr::Number(_)
+                        | Expr::Bool(_)
+                        | Expr::Template { .. }
+                        | Expr::Function(_)
+                        | Expr::Class(_)
+                )
+            {
+                guaranteed_non_null_init.insert(prop.clone());
+            }
+        }
         let mut state = InitWriteState::default();
         analyze_stmts(hir, store, &ctor.body, expr_types, &mut state);
         for field in state.definite {
-            if annotated_nullable_fields.contains(&field) {
+            if annotated_nullable_fields.contains(&field)
+                && guaranteed_non_null_init.contains(&field)
+            {
                 ctor_written.insert(field.clone());
                 init_written.insert(field);
             }

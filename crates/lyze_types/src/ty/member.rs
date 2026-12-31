@@ -113,6 +113,20 @@ impl TypeStore {
                         ..Default::default()
                     };
                 }
+                if let Some(idx_ty) = obj.string_index {
+                    return MemberResolution {
+                        value_ty: Some(idx_ty),
+                        ..Default::default()
+                    };
+                }
+                if prop_name.parse::<usize>().is_ok()
+                    && let Some(num_ty) = obj.number_index
+                {
+                    return MemberResolution {
+                        value_ty: Some(num_ty),
+                        ..Default::default()
+                    };
+                }
                 if obj.open {
                     MemberResolution {
                         missing_on_open: true,

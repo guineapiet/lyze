@@ -719,6 +719,15 @@ pub(crate) fn tag_name_element_type(store: &mut TypeStore, tag: &str) -> Option<
     }
 }
 
+pub(crate) fn svg_tag_name_element_type(store: &mut TypeStore, tag: &str) -> Option<TypeId> {
+    let reg = StdlibRegistry::global();
+    let member = reg.lookup_member("SVGElementTagNameMap", tag)?;
+    match member.ty {
+        StdlibType::Named(id) => Some(ensure_stdlib_nominal(store, reg.str_at(id))),
+        _ => None,
+    }
+}
+
 pub(crate) fn collect_stdlib_properties(
     store: &mut TypeStore,
     iface_name: &str,

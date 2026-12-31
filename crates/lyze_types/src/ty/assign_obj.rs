@@ -148,6 +148,13 @@ impl TypeStore {
                 if !self.is_assignable_inner(sprop.ty, dprop.ty, depth + 1) {
                     return false;
                 }
+            } else if do_.nominal.is_none()
+                && let Some(sn) = so.nominal
+                && let Some(sty) = self.peek_nominal_member(sn, &dprop.name)
+            {
+                if !self.is_assignable_inner(sty, dprop.ty, depth + 1) {
+                    return false;
+                }
             } else if let Some(idx_ty) = so.string_index {
                 if !self.is_assignable_inner(idx_ty, dprop.ty, depth + 1) {
                     return false;

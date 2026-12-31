@@ -193,6 +193,9 @@ impl<'a> InferCtx<'a> {
         self.current_class_nominal.push(nom);
         self.super_parent_stack.push(parent_nom);
         self.super_ctor_stack.push(super_ctor_ty);
+        self.method_mutated_this_fields_stack.push(
+            super::writes::compute_class_method_this_writes(self.hir, class),
+        );
         self.lifecycle_frames
             .push(super::super::lifecycle::LifecycleFrame::default());
         self.collect_frame_fn_decls(&ctor.body);
@@ -494,6 +497,7 @@ impl<'a> InferCtx<'a> {
         }
         self.pop_template_scope(ctor_templates);
         self.branch_depth = prev_branch_depth;
+        self.method_mutated_this_fields_stack.pop();
         self.super_ctor_stack.pop();
         self.super_parent_stack.pop();
         self.current_class_nominal.pop();

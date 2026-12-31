@@ -307,13 +307,18 @@ impl TypeStore {
         let this_ty = sig
             .this_ty
             .map(|t| self.substitute_type_params_inner(t, subst, depth));
+        let summary = if ret != sig.ret {
+            None
+        } else {
+            sig.summary.clone()
+        };
         FnSig {
             params,
             rest_param,
             ret,
             throws: sig.throws.clone(),
             rejects: sig.rejects.clone(),
-            summary: sig.summary.clone(),
+            summary,
             arity: sig.arity,
             call_kind: sig.call_kind,
             this_ty,

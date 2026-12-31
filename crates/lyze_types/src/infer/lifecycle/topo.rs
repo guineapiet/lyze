@@ -291,6 +291,12 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        let prev_bounds = self.store.type_param_bounds_snapshot();
+        if !dc.type_param_bounds.is_empty() {
+            for &(idx, bound) in &dc.type_param_bounds {
+                self.store.set_type_param_bound(idx, bound);
+            }
+        }
         if let Some(t) = dc.this_ty {
             self.this_stack.push(t);
         }
@@ -345,6 +351,14 @@ impl<'a> InferCtx<'a> {
         }
         if dc.this_ty.is_some() {
             self.this_stack.pop();
+        }
+        if !dc.type_param_bounds.is_empty() {
+            for &(idx, _) in &dc.type_param_bounds {
+                self.store.remove_type_param_bound(idx);
+            }
+            for (idx, bound) in prev_bounds {
+                self.store.set_type_param_bound(idx, bound);
+            }
         }
 
         if !self.options.strict && !dc.is_method {

@@ -187,22 +187,26 @@ pub(crate) fn resolve_unit_jsdoc_imports<'db>(
             merge_nominals(imported_nominals, &target_summary.nominals);
             let ty = if let Some(q) = &qual {
                 let first = q.split('.').next().unwrap_or(q);
-                lookup_export(&target_summary.exports, first)
-                    .or_else(|| lookup_export(&target_summary.type_exports, first))
-                    .map(|t| (**t).clone())
-                    .map(|base| match base {
+                if let Some(t) = lookup_export(&target_summary.exports, first) {
+                    match (**t).clone() {
                         ExportedTy::Callable(c) => {
                             if let Some(proto) = c.prototype_ty {
                                 *proto
-                            } else if let Some(sig) = c.ctor_sigs.first() {
+                            } else if c.call_sigs.is_empty()
+                                && let Some(sig) = c.ctor_sigs.first()
+                            {
                                 (*sig.ret).clone()
                             } else {
                                 ExportedTy::Callable(c)
                             }
                         }
                         other => other,
-                    })
-                    .unwrap_or(ExportedTy::Dynamic(DynamicReason::UnsupportedDts))
+                    }
+                } else if let Some(t) = lookup_export(&target_summary.type_exports, first) {
+                    (**t).clone()
+                } else {
+                    ExportedTy::Dynamic(DynamicReason::UnsupportedDts)
+                }
             } else {
                 build_namespace_export(&target_summary.exports)
             };

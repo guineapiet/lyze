@@ -587,10 +587,20 @@ impl<'a> InferCtx<'a> {
                 op: UnaryOp::Void, ..
             }
             | Expr::Assign { .. } => true,
-            Expr::Call { callee, .. } => matches!(
-                &self.hir.exprs[callee.0 as usize],
-                Expr::Member { prop, .. } if &**prop == "catch"
-            ),
+            Expr::Call { callee, args, .. } => match &self.hir.exprs[callee.0 as usize] {
+                Expr::Member { prop, .. } if &**prop == "catch" => true,
+                Expr::Member { prop, .. } if &**prop == "then" && args.len() >= 2 => {
+                    let on_rej = &self.hir.exprs[args[1].expr_id().0 as usize];
+                    !matches!(on_rej, Expr::Null)
+                        && !matches!(
+                            on_rej,
+                            Expr::Ident { ref_id }
+                                if self.hir.references[ref_id.0 as usize].name.as_ref()
+                                    == "undefined"
+                        )
+                }
+                _ => false,
+            },
             _ => false,
         }
     }

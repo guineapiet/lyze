@@ -56,6 +56,7 @@ pub(super) struct DeferredClosure {
     pub(super) is_entrypoint: bool,
     pub(super) expected_throw: bool,
     pub(super) var_fn_binding: Option<BindingId>,
+    pub(super) type_param_bounds: Vec<(u8, TypeId)>,
 }
 
 #[derive(Clone, Debug, Default)]

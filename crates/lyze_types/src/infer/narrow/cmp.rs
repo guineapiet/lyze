@@ -518,14 +518,24 @@ impl<'a> InferCtx<'a> {
                 cur = narrowed;
                 continue;
             }
-            cur = match lookup_member_on_type(&mut self.store, cur, p) {
-                Some(t) => t,
-                None => {
+            cur = {
+                let res = self.store.resolve_member(cur, p);
+                if let Some(v) = res.value_ty {
+                    if res.missing_on_nullish || res.missing_on_closed {
+                        self.store.union([v, TypeStore::UNDEFINED])
+                    } else if res.missing_on_open {
+                        self.store.union([v, TypeStore::DYNAMIC_OPEN_PROP])
+                    } else {
+                        v
+                    }
+                } else {
                     let non_null = self.store.remove_nullish(cur);
-                    if non_null != cur
-                        && non_null != TypeStore::NEVER
-                        && let Some(t) = lookup_member_on_type(&mut self.store, non_null, p)
-                    {
+                    let non_null_res = if non_null != cur && non_null != TypeStore::NEVER {
+                        Some(self.store.resolve_member(non_null, p))
+                    } else {
+                        None
+                    };
+                    if let Some(t) = non_null_res.and_then(|r| r.value_ty) {
                         self.store.union([t, TypeStore::UNDEFINED])
                     } else {
                         match self.store.get(cur) {

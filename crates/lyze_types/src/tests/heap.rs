@@ -174,9 +174,13 @@ fn wave_b_conditional_this_field_delta() {
 
 #[test]
 fn wave_b_map_delete_alias_invalidation() {
+    let strict = InferOptions {
+        strict: true,
+        ..InferOptions::default()
+    };
     let (_, res_var_lit) = infer_js(
         "const m = new Map();\nconst k = 'a';\nm.set(k, 'hello');\nm.delete('a');\nm.get(k).toUpperCase();\n",
-        InferOptions::default(),
+        strict.clone(),
     );
     assert_eq!(
         diag_codes(&res_var_lit),
@@ -186,7 +190,7 @@ fn wave_b_map_delete_alias_invalidation() {
 
     let (_, res_lit_var) = infer_js(
         "const m = new Map();\nlet k = 'a';\nm.set('a', 'hello');\nm.delete(k);\nm.get('a').toUpperCase();\n",
-        InferOptions::default(),
+        strict.clone(),
     );
     assert_eq!(
         diag_codes(&res_lit_var),
@@ -196,7 +200,7 @@ fn wave_b_map_delete_alias_invalidation() {
 
     let (_, res_disjoint) = infer_js(
         "const m = new Map();\nconst k = 'a';\nm.set(k, 'hello');\nm.delete('b');\nm.get(k).toUpperCase();\n",
-        InferOptions::default(),
+        strict,
     );
     assert!(
         res_disjoint.diagnostics.is_empty(),

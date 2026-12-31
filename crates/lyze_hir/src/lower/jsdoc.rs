@@ -15,6 +15,7 @@ impl<'src> Lowerer<'src> {
                 || !info.throws.is_empty()
                 || !info.templates.is_empty()
                 || info.this_ty.is_some()
+                || info.extends_ty.is_some()
                 || info.deprecated.is_some()
                 || info.readonly
                 || info.is_private

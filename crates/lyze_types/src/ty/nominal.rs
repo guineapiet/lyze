@@ -182,6 +182,13 @@ impl TypeStore {
         self.type_param_bounds.remove(&idx);
     }
 
+    pub fn type_param_bounds_snapshot(&self) -> Vec<(u8, crate::ty::TypeId)> {
+        self.type_param_bounds
+            .iter()
+            .map(|(&k, &v)| (k, v))
+            .collect()
+    }
+
     pub fn set_nominal_super_type_args(
         &mut self,
         id: NominalId,
@@ -243,6 +250,10 @@ impl TypeStore {
         self.strict_mode = strict;
     }
 
+    pub fn is_strict_mode(&self) -> bool {
+        self.strict_mode
+    }
+
     pub fn mark_nominal_strict_closed(&mut self, id: NominalId) {
         self.strict_closed_nominals.insert(id);
     }
@@ -264,6 +275,14 @@ impl TypeStore {
 
     pub fn hydrate_nominal(&mut self, id: NominalId) -> Option<crate::ty::TypeId> {
         if let Some(def) = self.pending_nominals.remove(&id) {
+            if let Some(alias_ty) = def.alias_ty.as_deref() {
+                let inst_ty = super::import::import_ty(self, alias_ty);
+                if def.strict_closed {
+                    self.strict_closed_nominals.insert(id);
+                }
+                self.set_nominal_instance_ty(id, inst_ty);
+                return Some(inst_ty);
+            }
             let properties: Vec<crate::ty::PropTy> = def
                 .properties
                 .iter()

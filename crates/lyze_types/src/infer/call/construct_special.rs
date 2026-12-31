@@ -258,11 +258,58 @@ impl<'a> InferCtx<'a> {
         if let Some(&g_ty) = self.globals.get("Promise") {
             self.record_expr(callee, g_ty);
         }
-        Some(if resolve_inner != TypeStore::UNKNOWN {
-            self.store.promise(resolve_inner)
+        let inferred_inner = if resolve_inner != TypeStore::UNKNOWN {
+            resolve_inner
+        } else if let Some(rb) = resolve_binding {
+            let mut body_exprs = rustc_hash::FxHashSet::default();
+            for &s in &exec_fn.body {
+                collect_stmt_subtree(self.hir, s, &mut body_exprs);
+            }
+            if let Some(eb) = exec_fn.expr_body {
+                collect_expr_subtree(self.hir, eb, &mut body_exprs);
+            }
+            let mut resolved_tys = Vec::new();
+            let mut escaped = false;
+            for eid in body_exprs {
+                if let Expr::Call {
+                    callee: c, args: a, ..
+                } = &self.hir.exprs[eid.0 as usize]
+                    && let Expr::Ident { ref_id } = &self.hir.exprs[c.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
+                {
+                    if let Some(first) = a.first() {
+                        let t = self.expr_types[first.expr_id().0 as usize];
+                        if t != TypeStore::UNKNOWN && t != TypeStore::ERROR {
+                            let unwrapped = match self.store.get(t) {
+                                Ty::Promise(inner) => *inner,
+                                _ => self.store.widen_union_literals(t),
+                            };
+                            resolved_tys.push(unwrapped);
+                        } else {
+                            escaped = true;
+                        }
+                    } else {
+                        resolved_tys.push(TypeStore::VOID);
+                    }
+                } else if let Expr::Ident { ref_id } = &self.hir.exprs[eid.0 as usize]
+                    && self.hir.references[ref_id.0 as usize].resolved == Some(rb)
+                {
+                    escaped = true;
+                }
+            }
+            if !resolved_tys.is_empty() && (!escaped || !self.options.strict) {
+                self.store.union(resolved_tys)
+            } else if self.options.strict {
+                TypeStore::UNKNOWN
+            } else {
+                TypeStore::DYNAMIC_UNRESOLVED
+            }
+        } else if self.options.strict {
+            TypeStore::UNKNOWN
         } else {
-            self.store.promise(TypeStore::UNKNOWN)
-        })
+            TypeStore::DYNAMIC_UNRESOLVED
+        };
+        Some(self.store.promise(inferred_inner))
     }
 
     fn find_const_object_init(&self, target: lyze_hir::BindingId) -> Option<ExprId> {

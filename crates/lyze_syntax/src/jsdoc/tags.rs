@@ -283,6 +283,7 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
         && info.throws.is_empty()
         && info.templates.is_empty()
         && info.this_ty.is_none()
+        && info.extends_ty.is_none()
         && info.deprecated.is_none()
         && !info.readonly
         && !info.is_private

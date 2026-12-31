@@ -177,7 +177,65 @@ impl<'a> InferCtx<'a> {
                 {
                     self.pending_expr_fact = Some((expr_id, HeapFact::Array(af.filtered())));
                 }
-                self.store.array(elem_ty)
+                let is_boolean_filter = match &self.hir.exprs[cb_expr.0 as usize] {
+                    Expr::Ident { ref_id } => {
+                        let r = &self.hir.references[ref_id.0 as usize];
+                        r.resolved.is_none() && r.name.as_ref() == "Boolean"
+                    }
+                    Expr::Function(f) => {
+                        let param_b = f.params.first().and_then(|p| p.binding);
+                        let ret_expr = f.expr_body.or_else(|| match f.body.as_slice() {
+                            [sid] => match self.hir.stmts[sid.0 as usize] {
+                                lyze_hir::Stmt::Return(Some(e)) => Some(e),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                        param_b.zip(ret_expr).is_some_and(|(pb, re)| {
+                            match &self.hir.exprs[re.0 as usize] {
+                                Expr::Call { callee, args, .. } if args.len() == 1 => {
+                                    matches!(
+                                        &self.hir.exprs[callee.0 as usize],
+                                        Expr::Ident { ref_id }
+                                            if self.hir.references[ref_id.0 as usize].resolved.is_none()
+                                                && self.hir.references[ref_id.0 as usize].name.as_ref() == "Boolean"
+                                    ) && matches!(
+                                        &self.hir.exprs[args[0].expr_id().0 as usize],
+                                        Expr::Ident { ref_id }
+                                            if self.hir.references[ref_id.0 as usize].resolved == Some(pb)
+                                    )
+                                }
+                                Expr::Unary {
+                                    op: lyze_hir::UnaryOp::Not,
+                                    arg,
+                                } => matches!(
+                                    &self.hir.exprs[arg.0 as usize],
+                                    Expr::Unary {
+                                        op: lyze_hir::UnaryOp::Not,
+                                        arg: inner,
+                                    } if matches!(
+                                        &self.hir.exprs[inner.0 as usize],
+                                        Expr::Ident { ref_id }
+                                            if self.hir.references[ref_id.0 as usize].resolved == Some(pb)
+                                    )
+                                ),
+                                _ => false,
+                            }
+                        })
+                    }
+                    _ => false,
+                };
+                let filtered_elem = if is_boolean_filter {
+                    let non_null = self.store.remove_nullish(elem_ty);
+                    if non_null == TypeStore::NEVER {
+                        elem_ty
+                    } else {
+                        non_null
+                    }
+                } else {
+                    elem_ty
+                };
+                self.store.array(filtered_elem)
             }
             "forEach" => TypeStore::VOID,
             "find" | "findLast" => self.store.union([elem_ty, TypeStore::UNDEFINED]),

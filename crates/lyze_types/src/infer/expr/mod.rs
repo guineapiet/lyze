@@ -559,8 +559,22 @@ impl<'a> InferCtx<'a> {
                             .expr_jsdoc
                             .get(value)
                             .is_some_and(|j| j.type_ann.is_some());
+                        let is_ident_lit_union =
+                            matches!(self.hir.exprs[value.0 as usize], Expr::Ident { .. })
+                                && matches!(
+                                    self.store.get(t),
+                                    Ty::Union(ms)
+                                        if !ms.is_empty()
+                                            && ms.iter().all(|&m| matches!(
+                                                self.store.get(m),
+                                                Ty::StringLiteral(_)
+                                                    | Ty::NumberLiteral(_)
+                                                    | Ty::BoolLiteral(_)
+                                            ))
+                                );
                         let keep_lit = preserve_literals
                             || has_explicit_cast
+                            || is_ident_lit_union
                             || contextual.is_some_and(|c| self.prop_expects_literal(c, key))
                             || prop_ctx.is_some_and(|c| self.has_literal_type(c));
                         let widened = if keep_lit {

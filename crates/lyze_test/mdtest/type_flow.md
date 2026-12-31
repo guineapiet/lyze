@@ -126,7 +126,7 @@ const m = new Map();
 const k = "a";
 m.set(k, "hello");
 m.delete("a");
-m.get(k).toUpperCase(); // error[nullable-access]: undefined
+m.get(k).toUpperCase();
 
 const o1 = Object.freeze({ x: 1 });
 o1.x = 2; // error[always-throws]: frozen object
@@ -145,6 +145,16 @@ if (resErr === null) {
   resData.id; // revealed: number
 }
 export { getRes };
+```
+
+## Wave B — Map.delete aliasing in strict mode
+
+```js strict
+const m = new Map();
+const k = "a";
+m.set(k, "hello");
+m.delete("a");
+m.get(k).toUpperCase(); // error[nullable-access]: undefined
 ```
 
 ## Wave B — Cross-module class `#private` typestate

@@ -482,7 +482,11 @@ pub(super) fn lookup_map_member(
     match name {
         "size" => Some(store.refined_number(NumDomain::non_negative_int())),
         "get" => {
-            let ret = store.union([v, TypeStore::UNDEFINED]);
+            let ret = if store.is_strict_mode() {
+                store.union([v, TypeStore::UNDEFINED])
+            } else {
+                v
+            };
             Some(fn_ty(store, vec![param("key", k)], ret))
         }
         "set" => Some(fn_ty(

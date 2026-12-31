@@ -28,6 +28,32 @@ impl<'a> InferCtx<'a> {
         if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
             && &*self.hir.references[ref_id.0 as usize].name == "document"
             && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && prop == "createElementNS"
+            && args.len() >= 2
+            && let Expr::Str(ns) = self.hir.exprs[args[0].0 as usize].clone()
+            && let Expr::Str(tag) = self.hir.exprs[args[1].0 as usize].clone()
+            && &*ns == "http://www.w3.org/2000/svg"
+        {
+            for &arg in args {
+                let _ = self.infer_expr(arg, env, None);
+            }
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            if let Some(elem_ty) =
+                crate::stdlib_bridge::svg_tag_name_element_type(&mut self.store, &tag)
+            {
+                return Some(elem_ty);
+            }
+            return Some(crate::stdlib_bridge::ensure_stdlib_nominal(
+                &mut self.store,
+                "SVGElement",
+            ));
+        }
+
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "document"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
             && matches!(prop, "createElement" | "querySelector" | "getElementById")
             && let Some(&arg0) = args.first()
             && let Expr::Str(tag) = self.hir.exprs[arg0.0 as usize].clone()

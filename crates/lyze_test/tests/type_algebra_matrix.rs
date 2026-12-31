@@ -302,6 +302,7 @@ fn law2_resolve_member_and_peek_member_parity() {
         init_fields: Vec::new(),
         param_truthy_non_null_fields: Vec::new(),
         super_type_args: Vec::new(),
+        alias_ty: None,
     });
     import_nominal_arena(&mut store, &[pending_def]);
     let nom = store.nominal_by_key(&pending_key).expect("pending nominal");
@@ -364,6 +365,7 @@ fn law3_hydration_invariant_assignability_and_iterable() {
         init_fields: Vec::new(),
         param_truthy_non_null_fields: Vec::new(),
         super_type_args: Vec::new(),
+        alias_ty: None,
     });
     let mut fresh = TypeStore::new();
     import_nominal_arena(&mut fresh, &[def]);
