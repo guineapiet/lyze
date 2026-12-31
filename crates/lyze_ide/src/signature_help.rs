@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, RootDatabase, SourceFile};
 use lyze_hir::{BindingId, ClassData, Expr, Stmt, html_script_body};
+use lyze_syntax::{count_top_level_commas, repair_unclosed_calls, scan_call_context};
 use lyze_types::{EnvKind, FnSig, Ty, TypeId, TypeStore, builtin_globals, list_properties};
 
 use crate::html_ide::find_html_js_script_at;
 use crate::util::{
     env_kind_for_file, fn_domain_throw_names, fn_reject_names, format_fn_sig_param_ty,
-    format_jsdoc_doc, is_ident_byte, lookup_binding_jsdoc, snap_char_boundary,
+    format_jsdoc_doc, lookup_binding_jsdoc,
 };
 use crate::{CheckOptions, ParamInfo, SignatureHelpResult, SignatureInfo, stdlib_ide};
 
@@ -37,112 +38,106 @@ pub(crate) fn signature_help(
     signature_help_in_js(db, file, raw_text, offset, unit, env)
 }
 
-struct OpenFrame {
-    delim: u8,
-    pos: usize,
-    commas: u32,
-}
-
-fn scan_call_context(text: &str, offset: u32) -> Option<(&str, usize, usize, u32)> {
-    let bytes = text.as_bytes();
-    let end = snap_char_boundary(text, offset as usize);
-    let mut stack: Vec<OpenFrame> = Vec::new();
-    let mut i = 0usize;
-
-    while i < end {
-        let b = bytes[i];
-        match b {
-            b'\'' | b'"' | b'`' => {
-                let quote = b;
-                i += 1;
-                while i < end {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(end);
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-            b'/' if i + 1 < end && bytes[i + 1] == b'/' => {
-                i += 2;
-                while i < end && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            b'/' if i + 1 < end && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < end && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(end);
-                continue;
-            }
-            b'(' | b'[' | b'{' => {
-                stack.push(OpenFrame {
-                    delim: b,
-                    pos: i,
-                    commas: 0,
-                });
-            }
-            b')' | b']' | b'}' => {
-                let want = match b {
-                    b')' => b'(',
-                    b']' => b'[',
-                    _ => b'{',
-                };
-                if let Some(idx) = stack.iter().rposition(|f| f.delim == want) {
-                    stack.truncate(idx);
-                }
-            }
-            b',' => {
-                if let Some(top) = stack.last_mut()
-                    && top.delim == b'('
-                {
-                    top.commas = top.commas.saturating_add(1);
-                }
-            }
-            _ => {}
+fn find_hir_call_at(
+    db: &dyn Db,
+    file: SourceFile,
+    unit: &InferredUnit,
+    raw_text: &str,
+    local_offset: u32,
+    env: EnvKind,
+) -> Option<SignatureHelpResult> {
+    let mut best: Option<(u32, usize, u32)> = None;
+    for (idx, expr) in unit.hir.exprs.iter().enumerate() {
+        let callee_id = match expr {
+            Expr::Call { callee, .. } | Expr::New { callee, .. } => *callee,
+            _ => continue,
+        };
+        let Some(&call_span) = unit.source_map.expr_spans.get(idx) else {
+            continue;
+        };
+        if local_offset < call_span.start || local_offset > call_span.end {
+            continue;
         }
-        i += 1;
-    }
-
-    let frame = stack.iter().rev().find(|f| f.delim == b'(')?;
-    let mut callee_end = frame.pos;
-    while callee_end > 0 && bytes[callee_end - 1].is_ascii_whitespace() {
-        callee_end -= 1;
-    }
-    let mut callee_start = callee_end;
-    while callee_start > 0 {
-        let ch = bytes[callee_start - 1];
-        if is_ident_byte(ch) || ch == b'.' || ch == b'?' {
-            callee_start -= 1;
-        } else if ch.is_ascii_whitespace() && callee_start > 1 {
-            let mut look = callee_start - 1;
-            while look > 0 && bytes[look - 1].is_ascii_whitespace() {
-                look -= 1;
-            }
-            if look > 0 && bytes[look - 1] == b'.' {
-                callee_start = look;
-            } else {
-                break;
-            }
-        } else {
-            break;
+        let Some(&callee_span) = unit.source_map.expr_spans.get(callee_id.0 as usize) else {
+            continue;
+        };
+        if local_offset <= callee_span.end {
+            continue;
+        }
+        let between = raw_text
+            .get(callee_span.end as usize..local_offset as usize)
+            .unwrap_or("");
+        let trimmed = between.trim_start();
+        let after_opt = trimmed.strip_prefix("?.").unwrap_or(trimmed).trim_start();
+        if !after_opt.starts_with('(') {
+            continue;
+        }
+        let len = call_span.end.saturating_sub(call_span.start);
+        if best.is_none_or(|(best_len, _, _)| len <= best_len) {
+            best = Some((len, callee_id.0 as usize, callee_span.end));
         }
     }
-    let callee = text[callee_start..callee_end]
-        .trim_start_matches(['.', '?'])
-        .trim();
-    if callee.is_empty() {
+
+    let (_, callee_idx, callee_end) = best?;
+    let &callee_ty = unit.inference.expr_types.get(callee_idx)?;
+    let mut sigs = Vec::new();
+    collect_fn_sigs(&unit.inference.store, callee_ty, &mut sigs);
+    if sigs.is_empty() {
         return None;
     }
-    let trimmed_start = callee_start + (text[callee_start..callee_end].find(callee).unwrap_or(0));
-    Some((callee, trimmed_start, frame.pos, frame.commas))
+
+    let active_parameter =
+        count_top_level_commas(raw_text, callee_end as usize, local_offset as usize);
+    let include_dom = stdlib_ide::include_dom_for_env(env);
+    let documentation = match unit.hir.exprs.get(callee_idx) {
+        Some(Expr::Ident { ref_id }) => match unit.hir.references.get(ref_id.0 as usize) {
+            Some(r) if r.resolved.is_some() => format_jsdoc_doc(
+                lookup_binding_jsdoc(db, file, &unit.hir, r.resolved.unwrap()).as_ref(),
+            ),
+            Some(r) => stdlib_ide::global_doc(&r.name, include_dom).map(str::to_string),
+            None => None,
+        },
+        Some(Expr::Member { object, prop, .. }) => {
+            let recv_ty = unit
+                .inference
+                .expr_types
+                .get(object.0 as usize)
+                .copied()
+                .unwrap_or(TypeStore::UNKNOWN);
+            let recv_global = match unit.hir.exprs.get(object.0 as usize) {
+                Some(Expr::Ident { ref_id }) => unit
+                    .hir
+                    .references
+                    .get(ref_id.0 as usize)
+                    .filter(|r| r.resolved.is_none())
+                    .map(|r| r.name.as_ref()),
+                _ => None,
+            };
+            stdlib_ide::member_doc(
+                &unit.inference.store,
+                recv_ty,
+                prop,
+                recv_global,
+                include_dom,
+            )
+            .map(str::to_string)
+        }
+        _ => None,
+    };
+
+    let active_signature = sigs
+        .iter()
+        .position(|s| s.params.len() > active_parameter as usize || s.rest_param.is_some())
+        .unwrap_or(0) as u32;
+    let signatures = sigs
+        .iter()
+        .map(|s| format_fn_sig_info(&unit.inference.store, s, documentation.as_ref()))
+        .collect();
+    Some(SignatureHelpResult {
+        signatures,
+        active_signature,
+        active_parameter,
+    })
 }
 
 fn find_enclosing_class_instance_ty(unit: &InferredUnit, local_offset: u32) -> Option<TypeId> {
@@ -269,9 +264,18 @@ fn signature_help_in_js(
     unit: Option<&InferredUnit>,
     env: EnvKind,
 ) -> Option<SignatureHelpResult> {
-    let (callee_expr, callee_start, open_paren_pos, active_parameter) =
-        scan_call_context(raw_text, local_offset)?;
-    let parts: Vec<&str> = callee_expr
+    if let Some(u) = unit
+        && let Some(res) = find_hir_call_at(db, file, u, raw_text, local_offset, env)
+    {
+        return Some(res);
+    }
+
+    let call_ctx = scan_call_context(raw_text, local_offset)?;
+    let callee_start = call_ctx.callee_start;
+    let open_paren_pos = call_ctx.open_paren_pos;
+    let active_parameter = call_ctx.active_parameter;
+    let parts: Vec<&str> = call_ctx
+        .callee_text
         .split('.')
         .map(|s| s.trim().trim_end_matches('?'))
         .filter(|s| !s.is_empty())
@@ -421,73 +425,6 @@ fn signature_help_in_js(
         active_signature,
         active_parameter,
     })
-}
-
-fn repair_unclosed_calls(raw_text: &str, local_offset: u32) -> Option<String> {
-    let bytes = raw_text.as_bytes();
-    let end = snap_char_boundary(raw_text, local_offset as usize);
-    let mut stack = Vec::new();
-    let mut i = 0usize;
-    while i < end {
-        match bytes[i] {
-            b'\'' | b'"' | b'`' => {
-                let quote = bytes[i];
-                i += 1;
-                while i < end {
-                    if bytes[i] == b'\\' {
-                        i = (i + 2).min(end);
-                    } else if bytes[i] == quote {
-                        i += 1;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-            b'/' if i + 1 < end && bytes[i + 1] == b'/' => {
-                i += 2;
-                while i < end && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            b'/' if i + 1 < end && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < end && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(end);
-                continue;
-            }
-            b'(' | b'[' | b'{' => stack.push(bytes[i]),
-            b')' | b']' | b'}' => {
-                let want = match bytes[i] {
-                    b')' => b'(',
-                    b']' => b'[',
-                    _ => b'{',
-                };
-                if let Some(idx) = stack.iter().rposition(|&d| d == want) {
-                    stack.truncate(idx);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if stack.is_empty() {
-        return None;
-    }
-    let mut repaired = String::with_capacity(end + stack.len() + 1);
-    repaired.push_str(&raw_text[..end]);
-    for &d in stack.iter().rev() {
-        repaired.push(match d {
-            b'(' => ')',
-            b'[' => ']',
-            _ => '}',
-        });
-    }
-    Some(repaired)
 }
 
 fn collect_fn_sigs(store: &TypeStore, ty: TypeId, out: &mut Vec<FnSig>) {

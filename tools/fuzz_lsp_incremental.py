@@ -327,6 +327,49 @@ class LspClient:
             "position": {"line": line, "character": character},
         })
 
+    def signature_help(self, path: str, line: int, character: int) -> Any:
+        return self.request("textDocument/signatureHelp", {
+            "textDocument": {"uri": path_to_uri(path)},
+            "position": {"line": line, "character": character},
+        })
+
+    def definition(self, path: str, line: int, character: int) -> Any:
+        return self.request("textDocument/definition", {
+            "textDocument": {"uri": path_to_uri(path)},
+            "position": {"line": line, "character": character},
+        })
+
+    def references(self, path: str, line: int, character: int) -> Any:
+        return self.request("textDocument/references", {
+            "textDocument": {"uri": path_to_uri(path)},
+            "position": {"line": line, "character": character},
+            "context": {"includeDeclaration": True},
+        })
+
+    def document_symbol(self, path: str) -> Any:
+        return self.request("textDocument/documentSymbol", {
+            "textDocument": {"uri": path_to_uri(path)},
+        })
+
+    def inlay_hint(self, path: str, line_count: int) -> Any:
+        return self.request("textDocument/inlayHint", {
+            "textDocument": {"uri": path_to_uri(path)},
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": max(0, line_count), "character": 0},
+            },
+        })
+
+    def code_action(self, path: str, line_count: int) -> Any:
+        return self.request("textDocument/codeAction", {
+            "textDocument": {"uri": path_to_uri(path)},
+            "range": {
+                "start": {"line": 0, "character": 0},
+                "end": {"line": max(0, line_count), "character": 0},
+            },
+            "context": {"diagnostics": []},
+        })
+
     def shutdown(self) -> None:
         try:
             if self.proc.poll() is None:
@@ -698,19 +741,74 @@ def verify_state(
                 history=list(history),
             ))
 
-    # Smoke checks: hover + completion on one open .js and one open .html file
     js_open = next((r for r in sorted(open_buffers) if r.endswith(".js")), None)
     html_open = next((r for r in sorted(open_buffers) if r.endswith(".html")), None)
     for rel in (js_open, html_open):
         if rel is None:
             continue
         abs_path = os.path.join(ws_dir, rel)
-        lines = open_buffers[rel].splitlines()
+        text = open_buffers[rel]
+        lines = text.splitlines()
         line_idx = min(3, max(0, len(lines) - 1))
         char_idx = min(4, len(lines[line_idx]) if lines else 0)
         try:
             client.hover(abs_path, line_idx, char_idx)
             client.completion(abs_path, line_idx, char_idx)
+            client.signature_help(abs_path, line_idx, char_idx)
+            client.definition(abs_path, line_idx, char_idx)
+            client.references(abs_path, line_idx, char_idx)
+            client.document_symbol(abs_path)
+            client.inlay_hint(abs_path, len(lines))
+            actions = client.code_action(abs_path, len(lines)) or []
+            for act in actions:
+                edit_obj = (act.get("edit") or {}).get("changes") or {}
+                for uri, edits in edit_obj.items():
+                    if not edits:
+                        continue
+                    target_path = uri_to_path(uri)
+                    if os.path.abspath(target_path) != os.path.abspath(abs_path):
+                        continue
+                    edited = _apply_lsp_edits(text, edits)
+                    with tempfile.TemporaryDirectory(prefix="lyze_ca_") as ca_dir:
+                        ca_file = os.path.join(ca_dir, rel)
+                        os.makedirs(os.path.dirname(ca_file), exist_ok=True)
+                        with open(ca_file, "w", encoding="utf-8") as f:
+                            f.write(edited)
+                        proc = subprocess.run(
+                            [client.lyze_bin, "check", "--format=json", ca_file],
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                        )
+                        try:
+                            parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
+                        except Exception:
+                            parsed = {}
+                        diag_list = []
+                        if isinstance(parsed, dict):
+                            diag_list = parsed.get("diagnostics") or []
+                            for fentry in (parsed.get("files") or []):
+                                if isinstance(fentry, dict):
+                                    diag_list.extend(fentry.get("diagnostics") or [])
+                        elif isinstance(parsed, list):
+                            for fentry in parsed:
+                                if isinstance(fentry, dict):
+                                    diag_list.extend(fentry.get("diagnostics") or [])
+                        syntax_errs = [
+                            d for d in diag_list
+                            if isinstance(d, dict) and d.get("code") == "js-syntax"
+                        ]
+                        if syntax_errs:
+                            ok = False
+                            findings.append(Finding(
+                                episode=episode,
+                                step=step,
+                                kind="code_action_syntax",
+                                file=rel,
+                                summary=f"codeAction `{act.get('title')}` introduced js-syntax error",
+                                details=json.dumps(syntax_errs, indent=2),
+                                history=list(history),
+                            ))
         except Exception as exc:
             ok = False
             findings.append(Finding(
@@ -718,12 +816,43 @@ def verify_state(
                 step=step,
                 kind="smoke_error",
                 file=rel,
-                summary=f"hover/completion smoke error: {exc}",
+                summary=f"lsp surface smoke error: {exc}",
                 details=repr(exc),
                 history=list(history),
             ))
 
     return ok
+
+
+def _lsp_pos_to_index(text: str, line: int, character: int) -> int:
+    lines = text.splitlines(keepends=True)
+    if line >= len(lines):
+        return len(text)
+    offset = sum(len(lines[i]) for i in range(line))
+    line_str = lines[line]
+    utf16_units = 0
+    idx = 0
+    while idx < len(line_str) and utf16_units < character:
+        ch = line_str[idx]
+        if ch in ("\n", "\r"):
+            break
+        utf16_units += 2 if ord(ch) > 0xFFFF else 1
+        idx += 1
+    return offset + idx
+
+
+def _apply_lsp_edits(text: str, edits: List[Dict[str, Any]]) -> str:
+    resolved = []
+    for e in edits:
+        r = e["range"]
+        s = _lsp_pos_to_index(text, r["start"]["line"], r["start"]["character"])
+        en = _lsp_pos_to_index(text, r["end"]["line"], r["end"]["character"])
+        resolved.append((s, en, e.get("newText", "")))
+    resolved.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    out = text
+    for s, en, rep in resolved:
+        out = out[:s] + rep + out[en:]
+    return out
 
 
 def run_episode(

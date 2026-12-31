@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, SourceFile};
-use lyze_hir::{BindingKind, HirSourceMap, HirUnit, Stmt, html_script_body};
+use lyze_hir::{BindingKind, HirSourceMap, HirUnit, Stmt, TextSpan, html_script_body};
 use lyze_types::{
     EnvKind, Ty, TypeId, TypeStore, UnitInferenceResult, builtin_globals, list_properties,
 };
@@ -33,10 +33,12 @@ pub(crate) fn completions(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Com
         let unit = units.iter().find(|u| u.base_offset == body_span.start);
         let extra_globals = collect_html_classic_globals(db, file, script_id);
         return complete_in_js(
+            db,
+            file,
+            Some(body_span),
             raw_text,
             local_offset,
             unit,
-            EnvKind::Browser,
             &extra_globals,
         );
     }
@@ -48,8 +50,7 @@ pub(crate) fn completions(db: &dyn Db, file: SourceFile, offset: u32) -> Vec<Com
     let raw_text = file.text(db);
     let units = lyze_check::infer_file_units(db, file, CheckOptions::default());
     let unit = units.first();
-    let env = env_kind_for_file(db, file);
-    complete_in_js(raw_text, offset, unit, env, &[])
+    complete_in_js(db, file, None, raw_text, offset, unit, &[])
 }
 
 fn strip_nullish(store: &mut TypeStore, ty: TypeId) -> TypeId {
@@ -265,12 +266,19 @@ fn walk_property_chain(
 }
 
 fn complete_in_js(
+    db: &dyn Db,
+    file: SourceFile,
+    body_span: Option<TextSpan>,
     raw_text: &str,
     local_offset: u32,
     unit: Option<&InferredUnit>,
-    env: EnvKind,
     extra_globals: &[(Box<str>, Option<String>)],
 ) -> Vec<CompletionItem> {
+    let env = if body_span.is_some() {
+        EnvKind::Browser
+    } else {
+        env_kind_for_file(db, file)
+    };
     let (prefix, receiver) = scan_completion_context(raw_text, local_offset);
     let prefix_lower = prefix.to_ascii_lowercase();
     let mut items = Vec::new();
@@ -282,7 +290,8 @@ fn complete_in_js(
             CompletionReceiver::Chain(segments) if segments.len() == 1 => Some(segments[0].0),
             _ => None,
         };
-        let repaired = infer_repaired_completion_unit(raw_text, local_offset, env);
+        let repaired =
+            infer_repaired_completion_unit(db, file, body_span, raw_text, local_offset, env);
         let resolved: Option<(TypeStore, TypeId)> = match recv {
             CompletionReceiver::Chain(segments) => {
                 let (root_name, root_opt) = segments[0];
@@ -341,6 +350,7 @@ fn complete_in_js(
         };
 
         if let Some((mut store, recv_ty)) = resolved {
+            let recv_ty = strip_nullish(&mut store, recv_ty);
             for (name, prop_ty) in list_properties(&mut store, recv_ty) {
                 if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
                     continue;
@@ -369,7 +379,11 @@ fn complete_in_js(
             }
         }
 
-        items.sort_by(|a, b| a.label.cmp(&b.label));
+        items.sort_by(|a, b| {
+            let a_const = is_all_caps_const(&a.label);
+            let b_const = is_all_caps_const(&b.label);
+            a_const.cmp(&b_const).then_with(|| a.label.cmp(&b.label))
+        });
         return items;
     }
 
@@ -438,4 +452,12 @@ fn complete_in_js(
 
     items.sort_by(|a, b| a.label.cmp(&b.label));
     items
+}
+
+fn is_all_caps_const(label: &str) -> bool {
+    label.len() >= 2
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && label.bytes().any(|b| b.is_ascii_uppercase())
 }

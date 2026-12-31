@@ -73,7 +73,7 @@ pub(crate) fn snap_char_boundary(text: &str, idx: usize) -> usize {
     i
 }
 
-pub(crate) fn format_exported_param_ty(store: &TypeStore, exp: &ExportedTy) -> String {
+fn format_exported_param_ty_mode(store: &TypeStore, exp: &ExportedTy, jsdoc: bool) -> String {
     match exp {
         ExportedTy::String => "string".to_string(),
         ExportedTy::Number => "number".to_string(),
@@ -82,13 +82,20 @@ pub(crate) fn format_exported_param_ty(store: &TypeStore, exp: &ExportedTy) -> S
         ExportedTy::Symbol => "symbol".to_string(),
         ExportedTy::Undefined => "undefined".to_string(),
         ExportedTy::Null => "null".to_string(),
+        ExportedTy::RefinedNumber(_) if jsdoc => "number".to_string(),
+        ExportedTy::RefinedString(_) if jsdoc => "string".to_string(),
+        ExportedTy::RefinedBigInt(_) if jsdoc => "bigint".to_string(),
         ExportedTy::RefinedNumber(nd) => nd.display(false),
         ExportedTy::RefinedString(sd) => sd.display(),
         ExportedTy::RefinedBigInt(bd) => bd.display(),
         _ => {
             let mut tmp = store.clone();
             let id = lyze_types::import_ty(&mut tmp, exp);
-            tmp.display(id)
+            if jsdoc {
+                tmp.display_jsdoc(id)
+            } else {
+                tmp.display(id)
+            }
         }
     }
 }
@@ -103,9 +110,24 @@ pub(crate) fn format_fn_sig_param_ty(
         && let Some(summary) = &sig.summary
         && let Some(Some(exp)) = summary.inferred_params.get(idx)
     {
-        return format_exported_param_ty(store, exp);
+        return format_exported_param_ty_mode(store, exp, false);
     }
     store.display(ty)
+}
+
+pub(crate) fn format_fn_sig_param_ty_jsdoc(
+    store: &TypeStore,
+    sig: &FnSig,
+    idx: usize,
+    ty: TypeId,
+) -> String {
+    if matches!(store.get(ty), Ty::Dynamic(_))
+        && let Some(summary) = &sig.summary
+        && let Some(Some(exp)) = summary.inferred_params.get(idx)
+    {
+        return format_exported_param_ty_mode(store, exp, true);
+    }
+    store.display_jsdoc(ty)
 }
 
 pub(crate) fn fn_domain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {

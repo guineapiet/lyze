@@ -881,6 +881,7 @@ dependencies = [
  "lyze_hir",
  "lyze_resolve",
  "lyze_stdlib",
+ "lyze_syntax",
  "lyze_types",
 ]
 

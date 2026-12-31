@@ -1,6 +1,7 @@
 use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, SourceFile};
 use lyze_hir::{BindingId, BindingKind, ClassData, ClassMethodKind, Expr, Stmt};
+use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{CallThrowInfo, FnSig, Ty, TypeId, TypeStore};
 
 use crate::html_ide::{find_html_js_script_at, hover_html_attr_or_importmap};
@@ -344,6 +345,12 @@ fn hover_in_unit(
         return Some(member_hover);
     }
 
+    if best.is_none()
+        && let Some(import_hover) = hover_import_specifier(db, file, unit, local)
+    {
+        return Some(import_hover);
+    }
+
     best.map(|(_, mut res, bid)| {
         if let Some(bid) = bid {
             let jsdoc = lookup_binding_jsdoc(db, file, &unit.hir, bid);
@@ -351,6 +358,56 @@ fn hover_in_unit(
         }
         res
     })
+}
+
+fn hover_import_specifier(
+    db: &dyn Db,
+    file: SourceFile,
+    unit: &InferredUnit,
+    local: u32,
+) -> Option<HoverResult> {
+    let html_host = (file.kind(db) == FileKind::Html).then_some(file);
+    let full_text = file.text(db);
+    let base = unit.base_offset as usize;
+    for &stmt_id in &unit.hir.root_stmts {
+        let Stmt::ImportDecl { source, .. } = &unit.hir.stmts[stmt_id.0 as usize] else {
+            continue;
+        };
+        let Some(&stmt_span) = unit.source_map.stmt_spans.get(stmt_id.0 as usize) else {
+            continue;
+        };
+        if !span_contains(stmt_span, local) {
+            continue;
+        }
+        let abs_start = base.saturating_add(stmt_span.start as usize);
+        let abs_end = base
+            .saturating_add(stmt_span.end as usize)
+            .min(full_text.len());
+        let stmt_text = full_text.get(abs_start..abs_end)?;
+        let Some(rel) = stmt_text.rfind(source.as_ref()) else {
+            continue;
+        };
+        let spec_span = lyze_hir::TextSpan::new(
+            stmt_span.start.saturating_add(rel as u32),
+            stmt_span.start.saturating_add((rel + source.len()) as u32),
+        );
+        if !span_contains(spec_span, local) {
+            continue;
+        }
+        let contents = match resolve_specifier(db, file, source, ResolveMode::Esm, html_host) {
+            ResolutionResult::LocalFile(path) => format!("Module: `{}`", path.display()),
+            ResolutionResult::NodeBuiltin(name) => {
+                format!("Built-in Node.js module: `node:{name}`")
+            }
+            ResolutionResult::ExternalUrl(url) => format!("External URL: `{url}`"),
+            ResolutionResult::Unresolved => format!("unresolved module `{source}`"),
+        };
+        return Some(HoverResult {
+            contents,
+            span: spec_span.offset_by(unit.base_offset),
+        });
+    }
+    None
 }
 
 fn resolve_class_ctor_ty(

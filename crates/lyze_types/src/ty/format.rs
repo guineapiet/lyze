@@ -3,7 +3,12 @@ use super::{DynamicReason, FnSig, Ty, TypeId, TypeStore};
 impl TypeStore {
     pub fn display(&self, id: TypeId) -> String {
         let mut active = Vec::new();
-        self.display_inner(id, 0, &mut active)
+        self.display_inner(id, 0, &mut active, false)
+    }
+
+    pub fn display_jsdoc(&self, id: TypeId) -> String {
+        let mut active = Vec::new();
+        self.display_inner(id, 0, &mut active, true)
     }
 
     pub fn display_concise(&self, id: TypeId) -> String {
@@ -20,7 +25,7 @@ impl TypeStore {
                 fields.push(format!(
                     "{ro}{}{opt}: {}",
                     p.name,
-                    self.display_inner(p.ty, 1, &mut active)
+                    self.display_inner(p.ty, 1, &mut active, false)
                 ));
             }
             fields.push(format!("... +{} more", obj.properties.len() - 6));
@@ -42,9 +47,18 @@ impl TypeStore {
         }
     }
 
-    fn display_inner(&self, id: TypeId, depth: usize, active: &mut Vec<TypeId>) -> String {
+    fn display_inner(
+        &self,
+        id: TypeId,
+        depth: usize,
+        active: &mut Vec<TypeId>,
+        jsdoc: bool,
+    ) -> String {
         if depth > 6 || active.contains(&id) {
-            return self.type_alias(id).unwrap_or("...").to_string();
+            return self
+                .type_alias(id)
+                .unwrap_or(if jsdoc { "any" } else { "..." })
+                .to_string();
         }
         if depth >= 1
             && let Some(name) = self.type_alias(id)
@@ -59,12 +73,18 @@ impl TypeStore {
             }
         }
         active.push(id);
-        let out = self.display_inner_body(id, depth, active);
+        let out = self.display_inner_body(id, depth, active, jsdoc);
         active.pop();
         out
     }
 
-    fn display_inner_body(&self, id: TypeId, depth: usize, active: &mut Vec<TypeId>) -> String {
+    fn display_inner_body(
+        &self,
+        id: TypeId,
+        depth: usize,
+        active: &mut Vec<TypeId>,
+        jsdoc: bool,
+    ) -> String {
         match self.get(id) {
             Ty::Number => "number".to_string(),
             Ty::String => "string".to_string(),
@@ -77,7 +97,14 @@ impl TypeStore {
             Ty::Never => "never".to_string(),
             Ty::Unknown => "unknown".to_string(),
             Ty::Any => "any".to_string(),
-            Ty::Error => "error".to_string(),
+            Ty::Error => {
+                if jsdoc {
+                    "any".to_string()
+                } else {
+                    "error".to_string()
+                }
+            }
+            Ty::Dynamic(_) if jsdoc => "any".to_string(),
             Ty::Dynamic(DynamicReason::UnannotatedParam) => "any /* unannotated */".to_string(),
             Ty::Dynamic(DynamicReason::UnsupportedDts) => "any /* unmodeled .d.ts */".to_string(),
             Ty::Dynamic(DynamicReason::ExternalUrl) => "any /* external URL */".to_string(),
@@ -99,6 +126,10 @@ impl TypeStore {
                     "false".to_string()
                 }
             }
+            Ty::RefinedNumber(_) if jsdoc => "number".to_string(),
+            Ty::RefinedString(_) if jsdoc => "string".to_string(),
+            Ty::RefinedBigInt(_) if jsdoc => "bigint".to_string(),
+            Ty::RefinedSymbol(_) if jsdoc => "symbol".to_string(),
             Ty::RefinedNumber(nd) => nd.display(false),
             Ty::RefinedString(sd) => sd.display(),
             Ty::RefinedBigInt(bd) => bd.display(),
@@ -162,12 +193,12 @@ impl TypeStore {
                         truncated = true;
                         break;
                     }
-                    let rendered = self.display_inner(m, depth + 1, active);
+                    let rendered = self.display_inner(m, depth + 1, active, jsdoc);
                     if !parts.contains(&rendered) {
                         parts.push(rendered);
                     }
                 }
-                if truncated {
+                if truncated && !jsdoc {
                     parts.push("...".to_string());
                 }
                 parts.join(" | ")
@@ -182,10 +213,10 @@ impl TypeStore {
                 {
                     return "{}".to_string();
                 }
-                if depth >= 3 && obj.properties.len() > 3 {
+                if depth >= 3 && obj.properties.len() > 3 && !jsdoc {
                     return "{ ... }".to_string();
                 }
-                let prop_limit = if depth >= 1 && obj.properties.len() > 12 {
+                let prop_limit = if !jsdoc && depth >= 1 && obj.properties.len() > 12 {
                     12
                 } else {
                     obj.properties.len()
@@ -193,11 +224,15 @@ impl TypeStore {
                 let mut fields = Vec::new();
                 for p in &obj.properties[..prop_limit] {
                     let opt = if p.optional { "?" } else { "" };
-                    let ro = if p.readonly { "readonly " } else { "" };
+                    let ro = if p.readonly && !jsdoc {
+                        "readonly "
+                    } else {
+                        ""
+                    };
                     fields.push(format!(
                         "{ro}{}{opt}: {}",
                         p.name,
-                        self.display_inner(p.ty, depth + 1, active)
+                        self.display_inner(p.ty, depth + 1, active, jsdoc)
                     ));
                 }
                 if prop_limit < obj.properties.len() {
@@ -206,13 +241,13 @@ impl TypeStore {
                 if let Some(idx) = obj.string_index {
                     fields.push(format!(
                         "[key: string]: {}",
-                        self.display_inner(idx, depth + 1, active)
+                        self.display_inner(idx, depth + 1, active, jsdoc)
                     ));
                 }
                 if let Some(idx) = obj.number_index {
                     fields.push(format!(
                         "[key: number]: {}",
-                        self.display_inner(idx, depth + 1, active)
+                        self.display_inner(idx, depth + 1, active, jsdoc)
                     ));
                 }
                 format!("{{ {} }}", fields.join("; "))
@@ -220,23 +255,23 @@ impl TypeStore {
             Ty::Callable(c) => {
                 if !c.call_sigs.is_empty() {
                     let first = &c.call_sigs[0];
-                    if c.call_sigs.len() == 1 {
-                        self.display_fn_sig(first, depth + 1, active)
+                    if c.call_sigs.len() == 1 || jsdoc {
+                        self.display_fn_sig(first, depth + 1, active, jsdoc)
                     } else {
                         format!(
                             "{} (+{} overloads)",
-                            self.display_fn_sig(first, depth + 1, active),
+                            self.display_fn_sig(first, depth + 1, active, jsdoc),
                             c.call_sigs.len() - 1
                         )
                     }
                 } else if !c.ctor_sigs.is_empty() {
                     let first = &c.ctor_sigs[0];
-                    if c.ctor_sigs.len() == 1 {
-                        self.display_fn_sig(first, depth + 1, active)
+                    if c.ctor_sigs.len() == 1 || jsdoc {
+                        self.display_fn_sig(first, depth + 1, active, jsdoc)
                     } else {
                         format!(
                             "{} (+{} overloads)",
-                            self.display_fn_sig(first, depth + 1, active),
+                            self.display_fn_sig(first, depth + 1, active, jsdoc),
                             c.ctor_sigs.len() - 1
                         )
                     }
@@ -247,7 +282,7 @@ impl TypeStore {
                 }
             }
             Ty::Array(elem) => {
-                let inner = self.display_inner(*elem, depth + 1, active);
+                let inner = self.display_inner(*elem, depth + 1, active, jsdoc);
                 if matches!(self.get(*elem), Ty::Union(_) | Ty::Callable(_)) {
                     format!("({inner})[]")
                 } else {
@@ -257,24 +292,33 @@ impl TypeStore {
             Ty::Tuple(items) => {
                 let parts: Vec<String> = items
                     .iter()
-                    .map(|&i| self.display_inner(i, depth + 1, active))
+                    .map(|&i| self.display_inner(i, depth + 1, active, jsdoc))
                     .collect();
                 format!("[{}]", parts.join(", "))
             }
             Ty::Promise(inner) => {
-                format!("Promise<{}>", self.display_inner(*inner, depth + 1, active))
+                format!(
+                    "Promise<{}>",
+                    self.display_inner(*inner, depth + 1, active, jsdoc)
+                )
             }
             Ty::Map(k, v) => format!(
                 "Map<{}, {}>",
-                self.display_inner(*k, depth + 1, active),
-                self.display_inner(*v, depth + 1, active)
+                self.display_inner(*k, depth + 1, active, jsdoc),
+                self.display_inner(*v, depth + 1, active, jsdoc)
             ),
-            Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1, active)),
+            Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1, active, jsdoc)),
             Ty::TypeParam(idx) => format!("T{idx}"),
         }
     }
 
-    fn display_fn_sig(&self, sig: &FnSig, depth: usize, active: &mut Vec<TypeId>) -> String {
+    fn display_fn_sig(
+        &self,
+        sig: &FnSig,
+        depth: usize,
+        active: &mut Vec<TypeId>,
+        jsdoc: bool,
+    ) -> String {
         let mut params =
             Vec::with_capacity(sig.params.len() + usize::from(sig.rest_param.is_some()));
         for p in &sig.params {
@@ -282,19 +326,19 @@ impl TypeStore {
             params.push(format!(
                 "{}{opt}: {}",
                 p.name,
-                self.display_inner(p.ty, depth, active)
+                self.display_inner(p.ty, depth, active, jsdoc)
             ));
         }
         if let Some(rest) = sig.rest_param {
             params.push(format!(
                 "...args: {}[]",
-                self.display_inner(rest, depth, active)
+                self.display_inner(rest, depth, active, jsdoc)
             ));
         }
         format!(
             "({}) => {}",
             params.join(", "),
-            self.display_inner(sig.ret, depth, active)
+            self.display_inner(sig.ret, depth, active, jsdoc)
         )
     }
 }

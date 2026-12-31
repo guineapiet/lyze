@@ -3,8 +3,11 @@ use lyze_db::{Db, FileKind, SourceFile};
 use lyze_hir::{ClassData, FunctionData, Stmt, TextSpan};
 use lyze_types::{FnSig, Ty, TypeId, TypeStore};
 
+use crate::code_actions_validate::{fix_wrap_try_catch_hir, validate_code_action_syntax};
 use crate::html_ide::find_html_js_script_at;
-use crate::util::{fn_domain_throw_names, fn_reject_names, format_fn_sig_param_ty, is_ident_byte};
+use crate::util::{
+    fn_domain_throw_names, fn_reject_names, format_fn_sig_param_ty_jsdoc, is_ident_byte,
+};
 use crate::{CheckOptions, CodeAction, CodeActionKind, TextEdit};
 
 pub(crate) fn code_actions(
@@ -41,6 +44,7 @@ pub(crate) fn code_actions(
         collect_jsdoc_refactors(text, u, range, &mut actions);
     }
 
+    actions.retain(|action| validate_code_action_syntax(db, file, unit, action));
     actions
 }
 
@@ -120,7 +124,7 @@ fn collect_diag_actions(
             }
         }
         "may-throw" => {
-            if let Some(edit) = fix_wrap_try_catch(text, diag.span) {
+            if let Some(edit) = fix_wrap_try_catch_hir(text, unit, diag.span) {
                 out.push(CodeAction {
                     title: "Wrap statement in `try { ... } catch`".to_string(),
                     kind: CodeActionKind::QuickFix,
@@ -316,72 +320,6 @@ fn fix_unbound_method(text: &str, span: TextSpan) -> Option<TextEdit> {
     })
 }
 
-fn fix_wrap_try_catch(text: &str, span: TextSpan) -> Option<TextEdit> {
-    let bytes = text.as_bytes();
-    let start = (span.start as usize).min(bytes.len());
-    let end = (span.end as usize).min(bytes.len());
-    let mut line_start = start;
-    while line_start > 0 && bytes[line_start - 1] != b'\n' {
-        line_start -= 1;
-    }
-    let mut line_end = end;
-    while line_end < bytes.len() && bytes[line_end] != b'\n' && bytes[line_end] != b'\r' {
-        line_end += 1;
-    }
-    let line = &text[line_start..line_end];
-    if line.contains('\n') || line.contains('\r') {
-        return None;
-    }
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let indent_len = line.len() - line.trim_start().len();
-    let indent = &line[..indent_len];
-    let new_text = if let Some((ident, rhs)) = split_simple_decl_init(trimmed) {
-        format!(
-            "{indent}let {ident};\n{indent}try {{\n{indent}  {ident} = {rhs}\n{indent}}} catch (_err) {{}}"
-        )
-    } else {
-        format!("{indent}try {{\n{indent}  {trimmed}\n{indent}}} catch (_err) {{}}")
-    };
-    Some(TextEdit {
-        span: TextSpan::new(line_start as u32, line_end as u32),
-        new_text,
-    })
-}
-
-fn split_simple_decl_init(trimmed: &str) -> Option<(&str, &str)> {
-    let rest = trimmed
-        .strip_prefix("const ")
-        .or_else(|| trimmed.strip_prefix("let "))?;
-    let rest = rest.trim_start();
-    let mut chars = rest.char_indices();
-    let (_, first) = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
-        return None;
-    }
-    let mut ident_end = first.len_utf8();
-    for (idx, ch) in chars {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
-            ident_end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let ident = &rest[..ident_end];
-    let after_ident = rest[ident_end..].trim_start();
-    let after_eq = after_ident.strip_prefix('=')?;
-    if after_eq.starts_with('=') || after_eq.starts_with('>') {
-        return None;
-    }
-    let rhs = after_eq.trim_start();
-    if rhs.is_empty() {
-        return None;
-    }
-    Some((ident, rhs))
-}
-
 fn extract_did_you_mean(help: Option<&str>) -> Option<String> {
     let help = help?;
     let prefix = "Did you mean `";
@@ -394,19 +332,29 @@ fn extract_did_you_mean(help: Option<&str>) -> Option<String> {
 
 fn fix_property_typo(text: &str, span: TextSpan, suggestion: &str) -> Option<TextEdit> {
     let slice = slice_span(text, span)?;
-    let prop_rel = slice.rfind('.').map(|i| i + 1).unwrap_or(0);
-    let prop_start = span.start.saturating_add(prop_rel as u32);
-    let prop_text = &slice[prop_rel..];
-    if prop_text.trim().is_empty() {
+    let dot_idx = if let Some(paren) = slice.find('(') {
+        slice[..paren].rfind('.')
+    } else {
+        slice.rfind('.')
+    };
+    let prop_rel = dot_idx.map(|i| i + 1).unwrap_or(0);
+    let after_dot = &slice[prop_rel..];
+    let lead_ws = after_dot
+        .bytes()
+        .take_while(|b| b.is_ascii_whitespace())
+        .count();
+    let ident_start_rel = prop_rel + lead_ws;
+    let ident_bytes = &slice.as_bytes()[ident_start_rel..];
+    let ident_len = ident_bytes
+        .iter()
+        .copied()
+        .take_while(|&b| is_ident_byte(b))
+        .count();
+    if ident_len == 0 {
         return None;
     }
-    let lead_ws = prop_text.len() - prop_text.trim_start().len();
-    let trail_ws = prop_text.len() - prop_text.trim_end().len();
-    let edit_start = prop_start.saturating_add(lead_ws as u32);
-    let edit_end = span.end.saturating_sub(trail_ws as u32);
-    if edit_start >= edit_end {
-        return None;
-    }
+    let edit_start = span.start.saturating_add(ident_start_rel as u32);
+    let edit_end = edit_start.saturating_add(ident_len as u32);
     Some(TextEdit {
         span: TextSpan::new(edit_start, edit_end),
         new_text: suggestion.to_string(),
@@ -582,7 +530,7 @@ fn format_inferred_jsdoc(store: &TypeStore, sig: &FnSig, indent: &str) -> String
     out.push_str(indent);
     out.push_str("/**\n");
     for (i, p) in sig.params.iter().enumerate() {
-        let pty = format_fn_sig_param_ty(store, sig, i, p.ty);
+        let pty = format_fn_sig_param_ty_jsdoc(store, sig, i, p.ty);
         let name = if p.optional {
             format!("[{}]", p.name)
         } else {
@@ -591,10 +539,10 @@ fn format_inferred_jsdoc(store: &TypeStore, sig: &FnSig, indent: &str) -> String
         out.push_str(&format!("{indent} * @param {{{pty}}} {name}\n"));
     }
     if let Some(rest) = sig.rest_param {
-        let rty = store.display(rest);
+        let rty = store.display_jsdoc(rest);
         out.push_str(&format!("{indent} * @param {{...{rty}}} rest\n"));
     }
-    let ret = store.display(sig.ret);
+    let ret = store.display_jsdoc(sig.ret);
     if ret != "void" && ret != "undefined" {
         out.push_str(&format!("{indent} * @returns {{{ret}}}\n"));
     }

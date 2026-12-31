@@ -1,9 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lyze_db::{FileKind, JsUnit, RootDatabase, SourceFile};
-use lyze_hir::{HirSourceMap, HirUnit, unit_hir, unit_source_map};
+use lyze_check::CheckOptions;
+use lyze_db::{Db, Durability, FileKind, JsUnit, RootDatabase, SourceFile};
+use lyze_hir::{HirSourceMap, HirUnit, TextSpan, unit_hir, unit_source_map};
 use lyze_types::{EnvKind, InferOptions, UnitInferenceResult, infer_unit};
+
+use lyze_syntax::find_matching_open_paren;
 
 use crate::util::{is_ident_byte, snap_char_boundary};
 
@@ -14,52 +17,6 @@ pub(crate) enum CompletionReceiver<'a> {
         optional: bool,
         trailing: Vec<(&'a str, bool)>,
     },
-}
-
-fn find_matching_open_paren(bytes: &[u8], close_paren: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = close_paren;
-    loop {
-        let b = bytes[i];
-        match b {
-            b'\'' | b'"' | b'`' => {
-                let quote = b;
-                if i == 0 {
-                    return None;
-                }
-                i -= 1;
-                loop {
-                    if bytes[i] == quote {
-                        let mut slashes = 0usize;
-                        let mut k = i;
-                        while k > 0 && bytes[k - 1] == b'\\' {
-                            slashes += 1;
-                            k -= 1;
-                        }
-                        if slashes.is_multiple_of(2) {
-                            break;
-                        }
-                    }
-                    if i == 0 {
-                        return None;
-                    }
-                    i -= 1;
-                }
-            }
-            b')' => depth += 1,
-            b'(' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-        if i == 0 {
-            return None;
-        }
-        i -= 1;
-    }
 }
 
 pub(crate) fn scan_completion_context(
@@ -101,7 +58,7 @@ pub(crate) fn scan_completion_context(
         }
         if bytes[recv_end - 1] == b')' {
             let close_paren = recv_end - 1;
-            if find_matching_open_paren(bytes, close_paren).is_some() {
+            if find_matching_open_paren(text, close_paren).is_some() {
                 trailing.reverse();
                 return (
                     prefix,
@@ -190,12 +147,68 @@ fn blank_line_containing(text: &mut [u8], pos: usize) -> bool {
 }
 
 pub(crate) fn infer_repaired_completion_unit(
+    db: &dyn Db,
+    file: SourceFile,
+    body_span: Option<TextSpan>,
     raw_text: &str,
     local_offset: u32,
     env: EnvKind,
 ) -> Option<(Arc<HirUnit>, Arc<HirSourceMap>, UnitInferenceResult)> {
-    let mut candidate =
-        repair_trailing_dot(raw_text, local_offset).unwrap_or_else(|| raw_text.to_string());
+    let repaired_body = repair_trailing_dot(raw_text, local_offset);
+    if let Some(ref body) = repaired_body
+        && db.all_files().len() <= 64
+    {
+        let mut tmp_db = RootDatabase::new();
+        let target_path = file.path(db).to_path_buf();
+        let target_kind = file.kind(db);
+        let patched_full: Arc<str> = if let Some(span) = body_span {
+            let full = file.text(db);
+            let mut s = String::with_capacity(full.len() + 8);
+            let start = (span.start as usize).min(full.len());
+            let end = (span.end as usize).min(full.len());
+            s.push_str(&full[..start]);
+            s.push_str(body);
+            s.push_str(&full[end..]);
+            s.into()
+        } else {
+            body.as_str().into()
+        };
+        let mut tmp_target = None;
+        for f in db.all_files() {
+            if f == file {
+                tmp_target = Some(tmp_db.set_file(
+                    target_path.clone(),
+                    target_kind,
+                    patched_full.as_ref(),
+                    Durability::LOW,
+                ));
+            } else {
+                tmp_db.set_file(
+                    f.path(db).to_path_buf(),
+                    f.kind(db),
+                    f.text(db).as_ref(),
+                    Durability::LOW,
+                );
+            }
+        }
+        let tmp_file = tmp_target.unwrap_or_else(|| {
+            tmp_db.set_file(
+                target_path,
+                target_kind,
+                patched_full.as_ref(),
+                Durability::LOW,
+            )
+        });
+        let base_offset = body_span.map(|s| s.start).unwrap_or(0);
+        let units = lyze_check::infer_file_units(&tmp_db, tmp_file, CheckOptions::default());
+        if let Some(u) = units.into_iter().find(|u| u.base_offset == base_offset)
+            && !u.hir.exprs.is_empty()
+        {
+            return Some((u.hir, u.source_map, u.inference));
+        }
+    }
+
+    let mut candidate = repaired_body.unwrap_or_else(|| raw_text.to_string());
     let cursor_line_start = raw_text
         .as_bytes()
         .get(..snap_char_boundary(raw_text, local_offset as usize))

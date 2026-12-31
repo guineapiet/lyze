@@ -8,6 +8,7 @@ use lyze_hir::{
 use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::TypeStore;
 
+use crate::goto_def_member::goto_user_member_def;
 use crate::html_ide::{
     find_html_global_decl, find_html_js_script_at, goto_def_html_attr_or_importmap,
 };
@@ -119,6 +120,9 @@ fn goto_def_in_unit(
                 receiver_global_name,
                 include_dom,
             ) {
+                return Some(loc);
+            }
+            if let Some(loc) = goto_user_member_def(db, file, unit, receiver_ty, prop) {
                 return Some(loc);
             }
         }

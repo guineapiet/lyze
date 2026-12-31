@@ -1,7 +1,9 @@
 mod code_actions;
+mod code_actions_validate;
 mod completion;
 mod completion_scan;
 mod goto_def;
+mod goto_def_member;
 mod hover;
 mod html_ide;
 mod inlay_hints;
