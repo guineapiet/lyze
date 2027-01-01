@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Unified two-tier verification gate for `lyze-rs`:
 #
-#   ./tools/verify_all.sh --fast   Pre-commit gate (<60s):
+#   ./tools/verify_all.sh --fast   Pre-commit gate:
+#     0. Lean 4 mechanized kernel gate (formal/)
 #     1. cargo fmt --all -- --check
 #     2. cargo clippy --workspace --all-targets -- -D warnings
 #     3. cargo test --workspace
 #     4. cargo build --release --bin lyze
 #     5. node tools/fuzz_v8_soundness.mjs --iterations 500 --seed 0x5EED --lyze-bin ./target/release/lyze
-#     6. node tools/fuzz_metamorphic.mjs --iterations 100 --seed 0x5EED --lyze-bin ./target/release/lyze
+#     6. node tools/fuzz_metamorphic.mjs --iterations 100 --seed 0x5EED --lyze-bin ./target/release/lyze (M1..M9)
 #     7. python3 tools/fuzz_lsp_incremental.py --episodes 15 --steps 15 --seed 42 --lyze-bin ./target/release/lyze
+#     8. python3 tools/historical_bugs.py --lyze-bin ./target/release/lyze (if present)
+#     9. ./tools/corpora.sh check --quick --bin ./target/release/lyze (if present)
 #
 #   ./tools/verify_all.sh --full   Pre-release proof suite:
 #     Steps 1-4 above, plus:
@@ -83,11 +86,21 @@ if [[ "$MODE" == "--fast" ]]; then
   step "5. Differential V8 runtime soundness fuzzer (500 seeds)"
   node tools/fuzz_v8_soundness.mjs --iterations 500 --seed 0x5EED --lyze-bin ./target/release/lyze
 
-  step "6. Metamorphic soundness law fuzzer (100 iterations)"
+  step "6. Metamorphic soundness law fuzzer (100 iterations, M1..M9)"
   node tools/fuzz_metamorphic.mjs --iterations 100 --seed 0x5EED --lyze-bin ./target/release/lyze
 
   step "7. Stateful incremental LSP equivalence fuzzer (15 episodes x 15 steps)"
   python3 tools/fuzz_lsp_incremental.py --episodes 15 --steps 15 --seed 42 --lyze-bin ./target/release/lyze
+
+  if [[ -d "$ROOT/../bs/benchmarks/historical_bugs" ]]; then
+    step "8. Historical OSS bug-fix benchmark (45 pairs)"
+    python3 tools/historical_bugs.py --lyze-bin ./target/release/lyze
+  fi
+
+  if [[ -d "$ROOT/../bs/.cache/corpora" || -d "$ROOT/.cache/corpora" || -n "${LYZE_CORPUS_DIR:-}" ]]; then
+    step "9. Real-world JS & HTML corpora ratchet (--quick)"
+    ./tools/corpora.sh check --quick --bin ./target/release/lyze
+  fi
 else
   step "5. Differential V8 runtime soundness fuzzer (2,000 seeds)"
   node tools/fuzz_v8_soundness.mjs --iterations 2000 --seed 0x5EED --lyze-bin ./target/release/lyze

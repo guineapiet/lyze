@@ -19,6 +19,17 @@ impl TypeStore {
                         || matches!(self.get(*e), Ty::Never)
                         || self.is_assignable_inner(*e, dest_elem, visited, depth))
             }
+            Ty::Object(so)
+                if so
+                    .nominal
+                    .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")
+                    && let Some(e) = so.number_index =>
+            {
+                !dest_is_async
+                    && (dest_any
+                        || matches!(self.get(e), Ty::Never)
+                        || self.is_assignable_inner(e, dest_elem, visited, depth))
+            }
             Ty::Tuple(items) => {
                 !dest_is_async
                     && (dest_any

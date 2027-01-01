@@ -5,7 +5,7 @@ use lyze_hir::TextSpan;
 
 use crate::{
     CheckOptions, CodeActionKind, TextEdit, code_actions, completions, find_references,
-    goto_definition, hover, signature_help,
+    goto_definition, hover, rename, signature_help,
 };
 
 fn apply_edits(src: &str, edits: &[TextEdit]) -> String {
@@ -312,4 +312,238 @@ const c = new Counter();
         .expect("expected typo fix inside HTML script");
     let patched = apply_edits(html_src, &fix.edits);
     assert!(patched.contains("s.start"), "got: {patched}");
+}
+
+#[test]
+fn rename_shorthand_object_literal_inside_exported_function() {
+    let src = "export function make(foo) {\n    const obj = { foo };\n    const { foo: bar } = obj;\n    const merged = { ...foo, a: 1, foo, b: 2, [foo]: 3 };\n    return { foo, bar, merged };\n}\n";
+    let mut db = RootDatabase::new();
+    let path = PathBuf::from("/proj/make.js");
+    let file = db.set_file(path.clone(), FileKind::Js, src, Durability::LOW);
+    let offset = src.find("foo)").unwrap() as u32;
+    let edits = rename(&db, file, offset, "value").expect("expected rename edits");
+    let patched = apply_edits(src, edits.get(&path).expect("expected edits for make.js"));
+    assert!(
+        patched.contains("export function make(value)"),
+        "got:\n{patched}"
+    );
+    assert!(
+        patched.contains("const obj = { foo: value };"),
+        "got:\n{patched}"
+    );
+    assert!(
+        patched.contains("const { foo: bar } = obj;"),
+        "got:\n{patched}"
+    );
+    assert!(
+        patched.contains("const merged = { ...value, a: 1, foo: value, b: 2, [value]: 3 };"),
+        "got:\n{patched}"
+    );
+    assert!(
+        patched.contains("return { foo: value, bar, merged };"),
+        "got:\n{patched}"
+    );
+}
+
+#[test]
+fn rename_cross_file_from_html_module_import_and_siblings() {
+    let mut db = RootDatabase::new();
+    let mod_path = PathBuf::from("/proj/mod.js");
+    let mod_src = "export function pointKey(x, y) { return `${x},${y}`; }\n";
+    db.set_file(mod_path.clone(), FileKind::Js, mod_src, Durability::LOW);
+
+    let sibling_path = PathBuf::from("/proj/sibling.js");
+    let sibling_src = "import { pointKey } from './mod.js';\nexport const k = pointKey(1, 2);\n";
+    db.set_file(
+        sibling_path.clone(),
+        FileKind::Js,
+        sibling_src,
+        Durability::LOW,
+    );
+
+    let html_path = PathBuf::from("/proj/index.html");
+    let html_src = "<html><body><script type=\"module\">\nimport { pointKey } from './mod.js';\nconsole.log(pointKey(3, 4));\n</script></body></html>";
+    let html_file = db.set_file(html_path.clone(), FileKind::Html, html_src, Durability::LOW);
+
+    let offset = html_src.find("pointKey").unwrap() as u32;
+    let edits = rename(&db, html_file, offset, "cellKey").expect("expected cross-file edits");
+
+    let mod_patched = apply_edits(mod_src, edits.get(&mod_path).expect("mod.js edits"));
+    let html_patched = apply_edits(html_src, edits.get(&html_path).expect("index.html edits"));
+    let sibling_patched = apply_edits(
+        sibling_src,
+        edits.get(&sibling_path).expect("sibling.js edits"),
+    );
+
+    assert!(mod_patched.contains("function cellKey("), "{mod_patched}");
+    assert!(
+        html_patched.contains("import { cellKey } from './mod.js';"),
+        "{html_patched}"
+    );
+    assert!(html_patched.contains("cellKey(3, 4)"), "{html_patched}");
+    assert!(
+        sibling_patched.contains("import { cellKey } from './mod.js';"),
+        "{sibling_patched}"
+    );
+    assert!(
+        sibling_patched.contains("cellKey(1, 2)"),
+        "{sibling_patched}"
+    );
+}
+
+#[test]
+fn rename_cross_file_cjs_module_exports_and_esm_import() {
+    let mut db = RootDatabase::new();
+    let cjs_path = PathBuf::from("/proj/helper.cjs");
+    let cjs_src = "function ensureStr(v) { return String(v); }\nmodule.exports = { ensureStr };\n";
+    let cjs_file = db.set_file(cjs_path.clone(), FileKind::Js, cjs_src, Durability::LOW);
+
+    let esm_path = PathBuf::from("/proj/app.mjs");
+    let esm_src = "import { ensureStr } from './helper.cjs';\nconsole.log(ensureStr(1));\n";
+    db.set_file(esm_path.clone(), FileKind::Js, esm_src, Durability::LOW);
+
+    let consumer_cjs_path = PathBuf::from("/proj/cli.cjs");
+    let consumer_cjs_src =
+        "const { ensureStr } = require('./helper.cjs');\nconsole.log(ensureStr(2));\n";
+    db.set_file(
+        consumer_cjs_path.clone(),
+        FileKind::Js,
+        consumer_cjs_src,
+        Durability::LOW,
+    );
+
+    let offset = cjs_src.find("ensureStr").unwrap() as u32;
+    let edits = rename(&db, cjs_file, offset, "toStr").expect("expected CJS cross-file edits");
+
+    let cjs_patched = apply_edits(cjs_src, edits.get(&cjs_path).expect("helper.cjs edits"));
+    let esm_patched = apply_edits(esm_src, edits.get(&esm_path).expect("app.mjs edits"));
+    let consumer_patched = apply_edits(
+        consumer_cjs_src,
+        edits.get(&consumer_cjs_path).expect("cli.cjs edits"),
+    );
+
+    assert!(cjs_patched.contains("function toStr(v)"), "{cjs_patched}");
+    assert!(
+        cjs_patched.contains("module.exports = { toStr };"),
+        "{cjs_patched}"
+    );
+    assert!(
+        esm_patched.contains("import { toStr } from './helper.cjs';"),
+        "{esm_patched}"
+    );
+    assert!(esm_patched.contains("toStr(1)"), "{esm_patched}");
+    assert!(
+        consumer_patched.contains("const { toStr } = require('./helper.cjs');"),
+        "{consumer_patched}"
+    );
+    assert!(consumer_patched.contains("toStr(2)"), "{consumer_patched}");
+}
+
+#[test]
+fn rename_cross_file_jsdoc_import_type_reference() {
+    let mut db = RootDatabase::new();
+    let doc_path = PathBuf::from("/proj/document.js");
+    let doc_src = "export class CollabDocument { constructor(id) { this.id = id; } }\n";
+    let doc_file = db.set_file(doc_path.clone(), FileKind::Js, doc_src, Durability::LOW);
+
+    let view_path = PathBuf::from("/proj/view.js");
+    let view_src = "/** @typedef {import('./document.js').CollabDocument} Doc */\n/** @param {import('./document.js').CollabDocument} d */\nexport function render(d) { return d.id; }\n";
+    db.set_file(view_path.clone(), FileKind::Js, view_src, Durability::LOW);
+
+    let offset = doc_src.find("CollabDocument").unwrap() as u32;
+    let edits = rename(&db, doc_file, offset, "SharedDocument").expect("expected edits");
+
+    let doc_patched = apply_edits(doc_src, edits.get(&doc_path).expect("document.js edits"));
+    let view_patched = apply_edits(view_src, edits.get(&view_path).expect("view.js edits"));
+
+    assert!(
+        doc_patched.contains("export class SharedDocument"),
+        "{doc_patched}"
+    );
+    assert!(
+        view_patched.contains("@typedef {import('./document.js').SharedDocument} Doc"),
+        "{view_patched}"
+    );
+    assert!(
+        view_patched.contains("@param {import('./document.js').SharedDocument} d"),
+        "{view_patched}"
+    );
+}
+
+#[test]
+fn member_hover_has_no_duplicate_or_contradictory_throws_or_rejects() {
+    let src = "const a = JSON.parse('{}');\nfunction parseDyn(dynamicStr) { return JSON.parse(dynamicStr); }\nasync function setOut(ctx) { await ctx.setSinkId('default'); }\n";
+    let db = RootDatabase::new();
+    let file = SourceFile::new(&db, PathBuf::from("/hover_fx.js"), FileKind::Js, src.into());
+
+    fn code_block(s: &str) -> &str {
+        s.split("```").nth(1).unwrap_or(s)
+    }
+
+    let lit_off = src.find("parse('{}')").unwrap() as u32 + 1;
+    let h_lit = hover(&db, file, lit_off).expect("hover on JSON.parse('{}')");
+    let lit_code = code_block(&h_lit.contents);
+    let lit_throw_mentions = lit_code.matches("throws").count()
+        + lit_code.matches("may throw").count()
+        + lit_code.matches("always throws").count();
+    assert!(
+        lit_throw_mentions <= 1,
+        "duplicate/contradictory throw info on JSON.parse('{{}}'):\n{}",
+        h_lit.contents
+    );
+    assert!(
+        lit_code.contains("// throws: never") || lit_throw_mentions == 0,
+        "unexpected throw info on JSON.parse('{{}}'):\n{}",
+        h_lit.contents
+    );
+
+    let dyn_off = src.find("parse(dynamicStr)").unwrap() as u32 + 1;
+    let h_dyn = hover(&db, file, dyn_off).expect("hover on JSON.parse(dynamicStr)");
+    let dyn_code = code_block(&h_dyn.contents);
+    let dyn_throw_mentions = dyn_code.matches("throws").count()
+        + dyn_code.matches("may throw").count()
+        + dyn_code.matches("always throws").count();
+    assert!(
+        dyn_throw_mentions <= 1,
+        "duplicate throw info on JSON.parse(dynamicStr):\n{}",
+        h_dyn.contents
+    );
+
+    let sink_off = src.find("setSinkId").unwrap() as u32 + 1;
+    let h_sink = hover(&db, file, sink_off).expect("hover on ctx.setSinkId");
+    let sink_code = code_block(&h_sink.contents);
+    let sink_reject_mentions =
+        sink_code.matches("rejects").count() + sink_code.matches("may reject").count();
+    assert!(
+        sink_reject_mentions <= 1,
+        "duplicate reject info on ctx.setSinkId:\n{}",
+        h_sink.contents
+    );
+}
+
+#[test]
+fn rename_local_object_property_and_method() {
+    let src = "const o = { foo() { return 1; }, val: 2 };\nconst a = o.foo();\nconst b = o.val;\nvoid a; void b;\n";
+    let db = RootDatabase::new();
+    let path = PathBuf::from("/local_obj_rename.js");
+    let file = SourceFile::new(&db, path.clone(), FileKind::Js, src.into());
+
+    let foo_key_off = src.find("foo()").unwrap() as u32 + 1;
+    let prep =
+        crate::prepare_rename(&db, file, foo_key_off).expect("prepare_rename on object method");
+    assert_eq!(prep.placeholder, "foo");
+    let edits = rename(&db, file, foo_key_off, "bar").expect("rename object method foo -> bar");
+    let patched = apply_edits(src, edits.get(&path).expect("edits for file"));
+    assert!(
+        patched.contains("bar() { return 1; }") && patched.contains("o.bar()"),
+        "{patched}"
+    );
+
+    let val_use_off = src.find("o.val").unwrap() as u32 + 3;
+    let val_edits = rename(&db, file, val_use_off, "count").expect("rename o.val -> o.count");
+    let val_patched = apply_edits(src, val_edits.get(&path).expect("edits for file"));
+    assert!(
+        val_patched.contains("count: 2") && val_patched.contains("o.count"),
+        "{val_patched}"
+    );
 }

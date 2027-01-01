@@ -220,7 +220,16 @@ impl TypeStore {
             }
             Ty::Object(obj) => {
                 if let Some(nom) = obj.nominal {
-                    return self.nominal_name(nom).to_string();
+                    let nom_name = self.nominal_name(nom);
+                    if nom_name == "ReadonlyArray"
+                        && let Some(elem) = obj.number_index
+                    {
+                        return format!(
+                            "ReadonlyArray<{}>",
+                            self.display_inner(elem, depth + 1, active, jsdoc)
+                        );
+                    }
+                    return nom_name.to_string();
                 }
                 if obj.string_index.is_none()
                     && obj.number_index.is_none()

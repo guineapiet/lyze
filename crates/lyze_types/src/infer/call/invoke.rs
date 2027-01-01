@@ -81,7 +81,65 @@ impl<'a> InferCtx<'a> {
             params: hydrated_params,
             ..sig.clone()
         };
-        let is_generic = self.store.sig_has_type_param(sig);
+        let has_tp = self.store.sig_has_type_param(sig);
+        let callee_is_param =
+            match &self.hir.exprs[callee.0 as usize] {
+                Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                    .resolved
+                    .is_some_and(|b| {
+                        let bkind = self.hir.bindings[b.0 as usize].kind;
+                        bkind == lyze_hir::BindingKind::Param
+                            || (matches!(
+                                bkind,
+                                lyze_hir::BindingKind::Const
+                                    | lyze_hir::BindingKind::Let
+                                    | lyze_hir::BindingKind::Var
+                            ) && self.hir.stmts.iter().any(|st| {
+                                if let lyze_hir::Stmt::VarDecl { declarators, .. } = st {
+                                    declarators.iter().any(|d| {
+                                        matches!(d.pattern, lyze_hir::Pattern::Ident(db) if db == b)
+                                        && d.init.is_some_and(|init| {
+                                            match &self.hir.exprs[init.0 as usize] {
+                                                Expr::Ident { ref_id: r2 } => self.hir.references
+                                                    [r2.0 as usize]
+                                                    .resolved
+                                                    .is_some_and(|b2| {
+                                                        self.hir.bindings[b2.0 as usize].kind
+                                                            == lyze_hir::BindingKind::Param
+                                                    }),
+                                                Expr::Member { object, .. } => matches!(
+                                                    &self.hir.exprs[object.0 as usize],
+                                                    Expr::Ident { ref_id: r2 }
+                                                        if self.hir.references[r2.0 as usize]
+                                                            .resolved
+                                                            .is_some_and(|b2| {
+                                                                self.hir.bindings[b2.0 as usize]
+                                                                    .kind
+                                                                    == lyze_hir::BindingKind::Param
+                                                            })
+                                                ),
+                                                _ => false,
+                                            }
+                                        })
+                                    })
+                                } else {
+                                    false
+                                }
+                            }))
+                    }),
+                Expr::Member { object, .. } => matches!(
+                    &self.hir.exprs[object.0 as usize],
+                    Expr::Ident { ref_id }
+                        if self.hir.references[ref_id.0 as usize]
+                            .resolved
+                            .is_some_and(|b| {
+                                self.hir.bindings[b.0 as usize].kind == lyze_hir::BindingKind::Param
+                            })
+                ),
+                _ => false,
+            };
+        let is_generic =
+            has_tp && (sig.tp_count > 0 || self.poly_tp_offset == 0 || !callee_is_param);
         let mut subst: Vec<Option<TypeId>> = Vec::new();
         let arg_tys: Vec<TypeId> = if is_generic {
             if let Some(ctx_ty) = contextual
@@ -116,7 +174,39 @@ impl<'a> InferCtx<'a> {
                 let ctx = pat.and_then(|p| self.store.contextual_generic_param_hint(p, &subst, 0));
                 let at = self.infer_call_arg_expr(callee, args, i, a, env, ctx);
                 if let Some(p_ty) = pat {
-                    self.store.unify_type_param_widen(p_ty, at, &mut subst);
+                    let unify_at = if let Ty::Callable(mut c) = self.store.get(at).clone()
+                        && c.call_sigs.len() == 1
+                        && c.call_sigs[0].tp_count > 0
+                    {
+                        let s0 = &c.call_sigs[0];
+                        let fresh_base = sig
+                            .tp_base
+                            .saturating_add(sig.tp_count)
+                            .max(subst.len() as u8);
+                        if fresh_base < 200 {
+                            let max_tp = s0.tp_base.saturating_add(s0.tp_count) as usize;
+                            let mut shift: Vec<Option<TypeId>> = (0..max_tp)
+                                .map(|idx| Some(self.store.intern(Ty::TypeParam(idx as u8))))
+                                .collect();
+                            for off in 0..s0.tp_count {
+                                let src = s0.tp_base.saturating_add(off) as usize;
+                                let dst = fresh_base.saturating_add(off);
+                                if src < shift.len() {
+                                    shift[src] = Some(self.store.intern(Ty::TypeParam(dst)));
+                                }
+                            }
+                            let shifted = self.store.substitute_fn_sig(s0, &shift);
+                            c.call_sigs[0] = shifted;
+                            c.call_sigs[0].tp_base = fresh_base;
+                            self.store.callable(c)
+                        } else {
+                            at
+                        }
+                    } else {
+                        at
+                    };
+                    self.store
+                        .unify_type_param_widen(p_ty, unify_at, &mut subst);
                 }
                 results[i] = at;
             }
@@ -140,14 +230,33 @@ impl<'a> InferCtx<'a> {
                         .is_some_and(|s| self.store.contains_type_param(s.ret)),
                     _ => false,
                 });
+                let pat_has_unbound_tp_param = pat.is_some_and(|p| match self.store.get(p) {
+                    Ty::Callable(c) => c.call_sigs.first().is_some_and(|s| {
+                        s.params.iter().any(|sp| {
+                            matches!(
+                                self.store.get(sp.ty),
+                                Ty::TypeParam(idx)
+                                    if subst
+                                        .get(*idx as usize)
+                                        .and_then(|v| *v)
+                                        .is_none_or(|t| matches!(self.store.get(t), Ty::TypeParam(_)))
+                            )
+                        })
+                    }),
+                    _ => false,
+                });
                 let at = if is_deferred_call
                     && !callee_is_sync_param
                     && !pat_has_tp_ret
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
-                    let ctx_sig = ctx.and_then(|c| {
-                        super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
-                    });
+                    let ctx_sig = if pat_has_unbound_tp_param {
+                        None
+                    } else {
+                        ctx.and_then(|c| {
+                            super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
+                        })
+                    };
                     let ty = self.infer_deferred_callback(
                         a,
                         &func,
@@ -159,16 +268,52 @@ impl<'a> InferCtx<'a> {
                 } else if (callee_is_sync_param || pat_has_tp_ret)
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
-                    let ctx_sig = ctx.and_then(|c| {
-                        super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
-                    });
+                    let ctx_sig = if pat_has_unbound_tp_param {
+                        None
+                    } else {
+                        ctx.and_then(|c| {
+                            super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
+                        })
+                    };
                     let ty = self.infer_sync_callback(&func, env, ctx_sig.as_ref());
                     self.record_expr(a, ty)
                 } else {
                     self.infer_call_arg_expr(callee, args, i, a, env, ctx)
                 };
                 if let Some(p_ty) = pat {
-                    self.store.unify_type_param_widen(p_ty, at, &mut subst);
+                    let unify_at = if let Ty::Callable(mut c) = self.store.get(at).clone()
+                        && c.call_sigs.len() == 1
+                        && c.call_sigs[0].tp_count > 0
+                    {
+                        let s0 = &c.call_sigs[0];
+                        let fresh_base = sig
+                            .tp_base
+                            .saturating_add(sig.tp_count)
+                            .max(subst.len() as u8);
+                        if fresh_base < 200 {
+                            let max_tp = s0.tp_base.saturating_add(s0.tp_count) as usize;
+                            let mut shift: Vec<Option<TypeId>> = (0..max_tp)
+                                .map(|idx| Some(self.store.intern(Ty::TypeParam(idx as u8))))
+                                .collect();
+                            for off in 0..s0.tp_count {
+                                let src = s0.tp_base.saturating_add(off) as usize;
+                                let dst = fresh_base.saturating_add(off);
+                                if src < shift.len() {
+                                    shift[src] = Some(self.store.intern(Ty::TypeParam(dst)));
+                                }
+                            }
+                            let shifted = self.store.substitute_fn_sig(s0, &shift);
+                            c.call_sigs[0] = shifted;
+                            c.call_sigs[0].tp_base = fresh_base;
+                            self.store.callable(c)
+                        } else {
+                            at
+                        }
+                    } else {
+                        at
+                    };
+                    self.store
+                        .unify_type_param_widen(p_ty, unify_at, &mut subst);
                 }
                 results[i] = at;
             }
@@ -218,6 +363,58 @@ impl<'a> InferCtx<'a> {
         };
         self.in_expected_throw = prev_exp;
         let inst_sig = if is_generic {
+            let hi_bound = if sig.tp_count > 0 {
+                sig.tp_base.saturating_add(sig.tp_count) as usize
+            } else {
+                subst.len()
+            };
+            if subst.len() > hi_bound {
+                for _ in 0..3 {
+                    let snap = subst.clone();
+                    for (slot_idx, slot) in subst.iter_mut().enumerate() {
+                        if let Some(t) = *slot
+                            && self.store.contains_type_param(t)
+                        {
+                            let flat: Vec<Option<TypeId>> = (0..snap.len())
+                                .map(|idx| {
+                                    if idx == slot_idx {
+                                        Some(self.store.intern(Ty::TypeParam(idx as u8)))
+                                    } else {
+                                        snap[idx].or_else(|| {
+                                            Some(self.store.intern(Ty::TypeParam(idx as u8)))
+                                        })
+                                    }
+                                })
+                                .collect();
+                            let next = self.store.substitute_type_params(t, &flat);
+                            if next != t {
+                                *slot = Some(next);
+                            }
+                        }
+                    }
+                }
+            }
+            if sig.tp_count > 0 {
+                let lo = sig.tp_base as usize;
+                let hi = (sig.tp_base.saturating_add(sig.tp_count)) as usize;
+                for (i, slot) in subst.iter_mut().enumerate() {
+                    if i < lo || i >= hi {
+                        *slot = None;
+                    }
+                }
+                if subst.len() < hi {
+                    subst.resize(hi, None);
+                }
+                for slot in subst.iter_mut().take(hi).skip(lo) {
+                    if slot.is_none() {
+                        *slot = Some(if self.options.strict {
+                            TypeStore::UNKNOWN
+                        } else {
+                            TypeStore::DYNAMIC_UNRESOLVED
+                        });
+                    }
+                }
+            }
             self.store.substitute_fn_sig(sig, &subst)
         } else {
             sig.clone()
@@ -306,11 +503,16 @@ impl<'a> InferCtx<'a> {
         if let Some(ret) = outcome.ret
             && !self.store.has_free_type_param(ret)
             && (!is_generic || !matches!(self.store.get(ret), Ty::Unknown | Ty::Dynamic(_)))
+            && !(matches!(self.store.get(inst_sig.ret), Ty::Promise(_))
+                && !matches!(self.store.get(ret), Ty::Promise(_)))
         {
             return ret;
         }
-        if is_generic {
+        if is_generic || matches!(self.store.get(inst_sig.ret), Ty::Promise(_)) {
             return inst_sig.ret;
+        }
+        if has_tp && sig.tp_count == 0 && self.poly_tp_offset > 0 {
+            return sig.ret;
         }
         self.instantiate_sig_ret(sig, &arg_tys)
     }

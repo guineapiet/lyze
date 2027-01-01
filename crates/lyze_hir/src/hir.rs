@@ -370,6 +370,7 @@ pub enum Expr {
     Function(FunctionData),
     Class(ClassData),
     JsxElement,
+    ImportMeta,
     Other,
 }
 

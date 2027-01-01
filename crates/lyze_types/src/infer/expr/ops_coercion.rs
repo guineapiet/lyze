@@ -162,10 +162,13 @@ impl<'a> InferCtx<'a> {
                     return false;
                 };
                 let obj_ty = self.expr_types[object.0 as usize];
-                if prop.as_ref() == "get" && matches!(self.store.get(obj_ty), Ty::Map(_, _)) {
+                if prop.as_ref() == "get"
+                    && (matches!(self.store.get(obj_ty), Ty::Map(_, _))
+                        || matches!(self.store.get(obj_ty), Ty::Object(o) if o.nominal.is_some_and(|n| self.store.nominal_name(n) == "WeakMap")))
+                {
                     return true;
                 }
-                if !matches!(prop.as_ref(), "pop" | "shift" | "at") {
+                if !matches!(prop.as_ref(), "pop" | "shift" | "at" | "find" | "findLast") {
                     return false;
                 }
                 self.is_array_like_ty(obj_ty)
@@ -181,9 +184,9 @@ impl<'a> InferCtx<'a> {
         right: ExprId,
         r_ty: TypeId,
     ) -> bool {
-        let target = if matches!(self.store.get(r_ty), Ty::Undefined) {
+        let target = if matches!(self.store.get(r_ty), Ty::Undefined | Ty::Null) {
             Some(left)
-        } else if matches!(self.store.get(l_ty), Ty::Undefined) {
+        } else if matches!(self.store.get(l_ty), Ty::Undefined | Ty::Null) {
             Some(right)
         } else {
             None

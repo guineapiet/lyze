@@ -10,6 +10,8 @@ mod param_loop_demands;
 mod param_row_demands;
 mod params;
 mod poly_generalize;
+mod poly_hof;
+mod poly_tp_remap;
 mod seed;
 
 pub(crate) use param_demands::ParamDemandFrame;
@@ -380,6 +382,11 @@ impl<'a> InferCtx<'a> {
         let my_poly_base = (outer_base_tp + self.poly_tp_offset as usize).min(200) as u8;
         let prev_poly_offset = self.poly_tp_offset;
         let mut reserved_prov: Vec<(lyze_hir::BindingId, usize, u8)> = Vec::new();
+        if !fn_templates.is_empty() {
+            self.poly_tp_offset = self
+                .poly_tp_offset
+                .saturating_add(fn_templates.len().min(64) as u8);
+        }
         if !self.options.strict
             && body_expected_ret.is_none()
             && fn_templates.is_empty()

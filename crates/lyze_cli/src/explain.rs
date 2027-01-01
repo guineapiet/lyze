@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use lyze_check::{CheckOptions, EpistemicStats, ExplainReport, explain_file};
-use lyze_db::{Durability, FileKind, RootDatabase};
+use lyze_check::{CheckOptions, EpistemicStats, ExplainReport, explain_file, infer_file_units};
+use lyze_db::{Durability, FileKind, PositionEncoding, RootDatabase, SourceFile, line_index};
+use lyze_types::{ExportedTy, FnSig, ThrowKind, Ty, TypeId, TypeStore};
 
 use crate::{EXIT_CLEAN, EXIT_FATAL, OutputFormat, detect_workspace_root};
 
@@ -108,7 +109,8 @@ pub(crate) fn run_explain(args: &ExplainArgs) -> u8 {
         strict_throws: args.strict_throws,
         verify_invariants: false,
     };
-    let report = explain_file(&db.snapshot(), file, loc, options);
+    let mut report = explain_file(&db.snapshot(), file, loc, options);
+    enrich_explain_report(&db.snapshot(), file, options, &mut report);
 
     let as_json = args.json || matches!(args.format, OutputFormat::Json);
     let res = if as_json {
@@ -243,6 +245,213 @@ fn render_explain_human(report: &ExplainReport) -> std::io::Result<()> {
 
     writeln!(out, "  {}", format_epistemic_line(&report.stats))?;
     Ok(())
+}
+
+fn enrich_explain_report(
+    db: &dyn lyze_db::Db,
+    file: SourceFile,
+    options: CheckOptions,
+    report: &mut ExplainReport,
+) {
+    let units = infer_file_units(db, file, options);
+    let text = file.text(db);
+    let idx = line_index(db, file);
+
+    if let Some(pt) = &mut report.point {
+        for unit in &units {
+            let store = &unit.inference.store;
+            let mut matched = false;
+            for (bidx, &raw_span) in unit.source_map.binding_spans.iter().enumerate() {
+                let span = raw_span.offset_by(unit.base_offset);
+                let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+                let e = idx.line_col(span.end, PositionEncoding::Utf16, text);
+                if s.line + 1 == pt.span_line
+                    && s.col + 1 == pt.span_col
+                    && e.line + 1 == pt.span_end_line
+                    && e.col + 1 == pt.span_end_col
+                {
+                    if let Some(&init_id) = unit.inference.binding_init_types.get(bidx) {
+                        pt.init_type = Some(format_ty_for_explain(store, init_id));
+                    }
+                    if let Some(&life_id) = unit.inference.binding_types.get(bidx) {
+                        let formatted = format_ty_for_explain(store, life_id);
+                        pt.lifecycle_type = Some(formatted.clone());
+                        if pt.hir_kind == "binding" {
+                            pt.flow_type = formatted;
+                        }
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+            if matched {
+                break;
+            }
+            for (eidx, &raw_span) in unit.source_map.expr_spans.iter().enumerate() {
+                let span = raw_span.offset_by(unit.base_offset);
+                let s = idx.line_col(span.start, PositionEncoding::Utf16, text);
+                let e = idx.line_col(span.end, PositionEncoding::Utf16, text);
+                if s.line + 1 == pt.span_line
+                    && s.col + 1 == pt.span_col
+                    && e.line + 1 == pt.span_end_line
+                    && e.col + 1 == pt.span_end_col
+                    && let Some(&ty_id) = unit.inference.expr_types.get(eidx)
+                {
+                    pt.flow_type = format_ty_for_explain(store, ty_id);
+                    break;
+                }
+            }
+        }
+        return;
+    }
+
+    let mut binding_idx = 0usize;
+    for unit in &units {
+        let store = &unit.inference.store;
+        for decl in &unit.hir.top_level_decls {
+            let Some(summary) = report.file_bindings.get_mut(binding_idx) else {
+                break;
+            };
+            binding_idx += 1;
+            let bidx = decl.binding.0 as usize;
+            if let Some(&init_id) = unit.inference.binding_init_types.get(bidx) {
+                summary.init_type = format_ty_for_explain(store, init_id);
+            }
+            if let Some(&life_id) = unit.inference.binding_types.get(bidx) {
+                summary.lifecycle_type = format_ty_for_explain(store, life_id);
+            }
+        }
+    }
+}
+
+fn format_ty_for_explain(store: &TypeStore, ty: TypeId) -> String {
+    if let Ty::Callable(c) = store.get(ty) {
+        if !c.call_sigs.is_empty() {
+            let first = format_fn_sig_for_explain(store, &c.call_sigs[0]);
+            if c.call_sigs.len() == 1 {
+                return first;
+            }
+            return format!("{first} (+{} overloads)", c.call_sigs.len() - 1);
+        }
+        if !c.ctor_sigs.is_empty() {
+            let first = format_fn_sig_for_explain(store, &c.ctor_sigs[0]);
+            if c.ctor_sigs.len() == 1 {
+                return first;
+            }
+            return format!("{first} (+{} overloads)", c.ctor_sigs.len() - 1);
+        }
+    }
+    store.display(ty)
+}
+
+fn format_fn_sig_for_explain(store: &TypeStore, sig: &FnSig) -> String {
+    let mut parts: Vec<String> = sig
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let opt = if p.optional { "?" } else { "" };
+            let pty = format_explain_param_ty(store, sig, i, p.ty);
+            format!("{}{opt}: {pty}", p.name)
+        })
+        .collect();
+    if let Some(rest) = sig.rest_param {
+        parts.push(format!("...rest: {}[]", store.display(rest)));
+    }
+    let mut out = format!("({}) => {}", parts.join(", "), store.display(sig.ret));
+    let throw_names = explain_throw_names(store, sig);
+    if !throw_names.is_empty() {
+        out.push_str(" throws ");
+        out.push_str(&throw_names.join(" | "));
+    }
+    let reject_names = explain_reject_names(store, sig);
+    if !reject_names.is_empty() {
+        out.push_str(" rejects ");
+        out.push_str(&reject_names.join(" | "));
+    }
+    out
+}
+
+fn format_explain_param_ty(store: &TypeStore, sig: &FnSig, idx: usize, ty: TypeId) -> String {
+    if let Some(summary) = &sig.summary
+        && let Some(Some(exp)) = summary.inferred_params.get(idx)
+        && (matches!(store.get(ty), Ty::Dynamic(_))
+            || matches!(
+                (store.get(ty), exp),
+                (Ty::Number, ExportedTy::RefinedNumber(_))
+                    | (Ty::String, ExportedTy::RefinedString(_))
+                    | (Ty::BigInt, ExportedTy::RefinedBigInt(_))
+            ))
+    {
+        return match exp {
+            ExportedTy::String => "string".to_string(),
+            ExportedTy::Number => "number".to_string(),
+            ExportedTy::Boolean => "boolean".to_string(),
+            ExportedTy::BigInt => "bigint".to_string(),
+            ExportedTy::Symbol => "symbol".to_string(),
+            ExportedTy::Undefined => "undefined".to_string(),
+            ExportedTy::Null => "null".to_string(),
+            ExportedTy::RefinedNumber(nd) => nd.display(false),
+            ExportedTy::RefinedString(sd) => sd.display(),
+            ExportedTy::RefinedBigInt(bd) => bd.display(),
+            _ => {
+                let mut tmp = store.clone();
+                let id = lyze_types::import_ty(&mut tmp, exp);
+                tmp.display(id)
+            }
+        };
+    }
+    store.display(ty)
+}
+
+fn explain_throw_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {
+    if let Some(summary) = &sig.summary {
+        let mut names: Vec<String> = summary
+            .throws
+            .iter()
+            .filter(|gt| matches!(gt.kind, ThrowKind::DomainFailure))
+            .map(|gt| gt.err_shape.display_name().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    let mut names: Vec<String> = sig
+        .throws
+        .iter()
+        .chain(sig.ambient_throws.iter())
+        .map(|&t| {
+            if let Ty::Object(obj) = store.get(t)
+                && let Some(nom) = obj.nominal
+            {
+                return store.nominal_name(nom).to_string();
+            }
+            store.display(t)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn explain_reject_names(store: &TypeStore, sig: &FnSig) -> Vec<String> {
+    let mut names: Vec<String> = sig
+        .rejects
+        .iter()
+        .map(|&t| {
+            if let Ty::Object(obj) = store.get(t)
+                && let Some(nom) = obj.nominal
+            {
+                return store.nominal_name(nom).to_string();
+            }
+            store.display(t)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 pub(crate) fn format_epistemic_line(stats: &EpistemicStats) -> String {

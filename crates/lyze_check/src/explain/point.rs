@@ -751,6 +751,7 @@ fn expr_kind_name(expr: &Expr) -> &'static str {
         Expr::Await(_) => "Await",
         Expr::Yield { .. } => "Yield",
         Expr::JsxElement => "JsxElement",
+        Expr::ImportMeta => "ImportMeta",
         Expr::Other => "Other",
     }
 }

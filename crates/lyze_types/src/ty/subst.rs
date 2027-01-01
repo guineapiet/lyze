@@ -159,7 +159,39 @@ impl TypeStore {
                 subst[idx] = match subst[idx] {
                     None => Some(bound),
                     Some(prev) if prev == bound => Some(prev),
-                    Some(prev) => Some(self.union([prev, bound])),
+                    Some(prev) => {
+                        if let Ty::TypeParam(prev_i) = self.get(prev).clone()
+                            && prev_i != i
+                            && !matches!(actual_ty, Ty::TypeParam(_))
+                        {
+                            let p_idx = prev_i as usize;
+                            if subst.len() <= p_idx {
+                                subst.resize(p_idx + 1, None);
+                            }
+                            subst[p_idx] = match subst[p_idx] {
+                                None => Some(bound),
+                                Some(pp) if pp == bound => Some(pp),
+                                Some(pp) => Some(self.union([pp, bound])),
+                            };
+                            Some(prev)
+                        } else if let Ty::TypeParam(act_i) = actual_ty
+                            && act_i != i
+                            && !matches!(self.get(prev), Ty::TypeParam(_))
+                        {
+                            let a_idx = act_i as usize;
+                            if subst.len() <= a_idx {
+                                subst.resize(a_idx + 1, None);
+                            }
+                            subst[a_idx] = match subst[a_idx] {
+                                None => Some(prev),
+                                Some(ap) if ap == prev => Some(ap),
+                                Some(ap) => Some(self.union([ap, prev])),
+                            };
+                            Some(prev)
+                        } else {
+                            Some(self.union([prev, bound]))
+                        }
+                    }
                 };
             }
             (Ty::Array(pe), Ty::Array(ae)) => {

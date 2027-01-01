@@ -9,6 +9,7 @@ mod json;
 mod member;
 mod object_builtins;
 mod overload;
+mod promisify;
 mod regex;
 mod sig;
 mod special;
@@ -32,6 +33,9 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
         contextual: Option<TypeId>,
     ) -> TypeId {
+        if let Some(prom_ret) = self.try_infer_util_promisify(callee, args, env) {
+            return prom_ret;
+        }
         if matches!(self.hir.exprs[callee.0 as usize], Expr::Super) {
             for &arg in args {
                 let _ = self.infer_expr(arg.expr_id(), env, None);

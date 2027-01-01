@@ -76,9 +76,10 @@ fn convert_fn_sig_inner(
     let mut params = Vec::with_capacity(sig.params.len());
     let mut rest_param = None;
     for p in &sig.params {
-        let ty = if matches!(p.ty, StdlibType::Any) {
+        let ty = if !is_nested_fn && matches!(p.ty, StdlibType::Any) {
             TypeStore::UNKNOWN
-        } else if p.is_rest
+        } else if !is_nested_fn
+            && p.is_rest
             && matches!(p.ty, StdlibType::Array(ref inner) if matches!(inner.as_ref(), StdlibType::Any))
         {
             store.array(TypeStore::UNKNOWN)

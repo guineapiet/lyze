@@ -1089,6 +1089,261 @@ function runM7(lyzeBin, iterations, baseSeed) {
   return { tested, violations };
 }
 
+function makeM8Case(rng, idx) {
+  const s = pick(rng, ['"alpha"', '"beta"', '"gamma"']);
+  const n = pick(rng, ["10", "42", "99"]);
+  switch (idx % 6) {
+    case 0:
+      return {
+        name: `m8-template-empty-arr-${idx}`,
+        expectError: true,
+        tags: ["@template T", "@param {T} x", "@returns {T}"],
+        body: `export function badArr(x) { void x; return []; }\n`,
+      };
+    case 1:
+      return {
+        name: `m8-template-empty-obj-${idx}`,
+        expectError: true,
+        tags: ["@template T", "@param {T} x", "@returns {T}"],
+        body: `export function badObj(x) { void x; return {}; }\n`,
+      };
+    case 2:
+      return {
+        name: `m8-skolem-rigid-cb-${idx}`,
+        expectError: true,
+        tags: ["@template T", "@param {(x: T) => T} fn", "@returns {T}"],
+        body: `export function badSkolem(fn) { return fn(${n}); }\n`,
+      };
+    case 3:
+      return {
+        name: `m8-gen-two-params-bad-${idx}`,
+        expectError: true,
+        tags: ["@param {string} a", "@param {string} b"],
+        body: `function* strGen(a, b) { yield a; yield b; }\nexport const out = strGen(${s}, "ok").map((v) => v.toFixed()).toArray();\n`,
+      };
+    case 4:
+      return {
+        name: `m8-skolem-optional-prev-ok-${idx}`,
+        expectError: false,
+        tags: ["@template T", "@param {(prev?: T) => T} fn", "@returns {T}"],
+        body: `export function runOnce(fn) { let v = undefined; const next = fn(v); return next; }\nexport const ok = runOnce(() => ${s}).toUpperCase();\n`,
+      };
+    default:
+      return {
+        name: `m8-required-param-arity-${idx}`,
+        expectError: true,
+        tags: ["@param {(err: unknown) => unknown} onError", "@returns {() => void}"],
+        body: `function guard(onError) { return typeof onError === "function" ? () => { onError(null); } : () => {}; }\nguard();\n`,
+      };
+  }
+}
+
+function runM8(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x88884321) >>> 0);
+  const violations = [];
+  let tested = 0;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m8-"));
+  try {
+    const cases = [];
+    const filePaths = [];
+    for (let i = 0; i < iterations; i++) {
+      const c = makeM8Case(rng, i);
+      const multiDoc = `/**\n${c.tags.map((t) => ` * ${t}`).join("\n")}\n */\n${c.body}`;
+      const singleDoc = `/** ${c.tags.join(" ")} */\n${c.body}`;
+      const fMulti = path.join(tmpDir, `m_${i}.mjs`);
+      const fSingle = path.join(tmpDir, `s_${i}.mjs`);
+      fs.writeFileSync(fMulti, multiDoc, "utf8");
+      fs.writeFileSync(fSingle, singleDoc, "utf8");
+      cases.push({ ...c, multiDoc, singleDoc, fMulti, fSingle });
+      filePaths.push(fMulti, fSingle);
+    }
+    const res = spawnSync(
+      lyzeBin,
+      ["check", "--verify-invariants", "--format=json", ...filePaths],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+    );
+    if (res.status !== 0 && res.status !== 1) {
+      violations.push({
+        law: "M8",
+        name: "batch-crash",
+        detail: `CRASH (${res.status}): ${res.stderr}`,
+      });
+      return { tested: iterations, violations };
+    }
+    const diags = JSON.parse(res.stdout);
+    const byFile = new Map();
+    for (const d of diags) {
+      if (d.severity !== "error") continue;
+      const base = path.basename(d.path || d.file || "");
+      const arr = byFile.get(base) || [];
+      arr.push(d.code);
+      byFile.set(base, arr);
+    }
+    for (let i = 0; i < cases.length; i++) {
+      tested++;
+      const c = cases[i];
+      const mCodes = (byFile.get(`m_${i}.mjs`) || []).slice().sort();
+      const sCodes = (byFile.get(`s_${i}.mjs`) || []).slice().sort();
+      if (mCodes.join(",") !== sCodes.join(",")) {
+        violations.push({
+          law: "M8",
+          name: c.name,
+          detail: `Multi-line JSDoc codes [${mCodes}] != single-line JSDoc codes [${sCodes}]`,
+          code: c.singleDoc,
+        });
+      } else if (c.expectError && sCodes.length === 0) {
+        violations.push({
+          law: "M8",
+          name: c.name,
+          detail: `Expected error on invalid JSDoc contract, got 0 errors`,
+          code: c.singleDoc,
+        });
+      } else if (!c.expectError && sCodes.length > 0) {
+        violations.push({
+          law: "M8",
+          name: c.name,
+          detail: `Unexpected error [${sCodes}] on valid JSDoc program`,
+          code: c.singleDoc,
+        });
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return { tested, violations };
+}
+
+function makeM9Case(rng, idx) {
+  const s = pick(rng, ['"hello"', '"world"', '"lyze"']);
+  const n = pick(rng, ["7", "21", "42"]);
+  switch (idx % 6) {
+    case 0:
+      return {
+        name: `m9-hof-compose-${idx}`,
+        good: `function compose(f, g) { return (x) => g(f(x)); }\nconst fn = compose((s) => s.length, (k) => k * 2);\nexport const r = fn(${s}).toFixed(1);\n`,
+        bad: `function compose(f, g) { return (x) => g(f(x)); }\nconst fn = compose((s) => s.length, (k) => k.toUpperCase());\nexport const r = fn(${s});\n`,
+      };
+    case 1:
+      return {
+        name: `m9-hof-mappair-${idx}`,
+        good: `export function mapPair(p, fn) { return { first: fn(p.first), second: p.second }; }\nconst out = mapPair({ first: ${n}, second: ${s} }, (x) => x * 2);\nexport const ok = out.first.toFixed(0);\n`,
+        bad: `export function mapPair(p, fn) { return { first: fn(p.first), second: p.second }; }\nexport const bad = mapPair({ first: ${n}, second: ${s} }, (x) => x.toUpperCase());\n`,
+      };
+    case 2:
+      return {
+        name: `m9-weakmap-inside-template-${idx}`,
+        good: `const wm = new WeakMap();\n/** @template T @param {T} target */\nexport function attach(target) {\n  const list = [];\n  if (target && typeof target === "object") { wm.set(target, list); }\n  return target;\n}\nexport const r = attach({ ok: true }).ok;\n`,
+        bad: `const wm = new WeakMap();\nwm.set("primitive-key", 1);\n`,
+      };
+    case 3:
+      return {
+        name: `m9-generator-iterator-chain-${idx}`,
+        good: `function* gen(a, b) { for (let i = a; i < b; i += 1) yield i; }\nexport function top(n) {\n  if (n < 0 || Number.isNaN(n)) return [];\n  return gen(0, 8).filter((x) => x % 2 === 0).map((x) => x * x).drop(1).take(n).toArray().toSorted((a, b) => b - a);\n}\nexport const r = top(2);\n`,
+        bad: `function* gen() { yield ${s}; }\nexport const r = gen().map((x) => x.toFixed()).toArray();\n`,
+      };
+    case 4:
+      return {
+        name: `m9-promisify-multi-overload-${idx}`,
+        good: `import { promisify, styleText } from "node:util";\nimport { execFile } from "node:child_process";\nimport { DatabaseSync } from "node:sqlite";\nconst execFileAsync = promisify(execFile);\nexport async function probe() {\n  const db = new DatabaseSync(":memory:");\n  db.exec("SELECT 1");\n  const { stdout } = await execFileAsync("node", ["-v"], { timeout: 1000 });\n  const u = new URL("./x.mjs", import.meta.url);\n  return styleText(["bold", "green"], stdout.trim() + u.pathname);\n}\n`,
+        bad: `import { promisify, styleText } from "node:util";\nimport { execFile } from "node:child_process";\nconst execFileAsync = promisify(execFile);\nvoid execFileAsync(12345);\nvoid styleText("not-a-valid-color", "x");\n`,
+      };
+    default:
+      return {
+        name: `m9-optional-prop-and-array-row-${idx}`,
+        good: `export function encode(frame) { const flags = frame.flags ?? 0; return { id: frame.id + 1, flags }; }\nexport function summarize(items) {\n  let c = 0;\n  for (const _ of items) c += 1;\n  const ok = items.values().filter((x) => x.ok).toArray();\n  return { c, ok };\n}\nexport const a = encode({ id: ${n} });\nexport const b = summarize([{ ok: true }]);\n`,
+        bad: `/** @param {ReadonlyArray<{ tag: string }>} xs */\nexport function badMut(xs) { xs.push({ tag: "no" }); }\n`,
+      };
+  }
+}
+
+function runM9(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x99995678) >>> 0);
+  const violations = [];
+  let tested = 0;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m9-"));
+  try {
+    const cases = [];
+    const goodFiles = [];
+    const badFiles = [];
+    for (let i = 0; i < iterations; i++) {
+      const c = makeM9Case(rng, i);
+      const fg = path.join(tmpDir, `g_${i}.mjs`);
+      const fb = path.join(tmpDir, `b_${i}.mjs`);
+      fs.writeFileSync(fg, c.good, "utf8");
+      fs.writeFileSync(fb, c.bad, "utf8");
+      cases.push({ ...c, fg, fb });
+      goodFiles.push(fg);
+      badFiles.push(fb);
+    }
+    const resGood = spawnSync(
+      lyzeBin,
+      ["check", "--verify-invariants", "--stats", "--format=json", ...goodFiles],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+    );
+    const resBad = spawnSync(
+      lyzeBin,
+      ["check", "--verify-invariants", "--format=json", ...badFiles],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+    );
+    if ((resGood.status !== 0 && resGood.status !== 1) || (resBad.status !== 0 && resBad.status !== 1)) {
+      violations.push({
+        law: "M9",
+        name: "batch-crash",
+        detail: `CRASH good=${resGood.status} bad=${resBad.status} ${resGood.stderr} ${resBad.stderr}`,
+      });
+      return { tested: iterations, violations };
+    }
+    const parsedGood = JSON.parse(resGood.stdout);
+    const goodDiags = parsedGood.diagnostics ?? [];
+    const goodAny = parsedGood.epistemic_stats?.any ?? 0;
+    if (goodAny > 0) {
+      violations.push({
+        law: "M9",
+        name: "epistemic-any-leak",
+        detail: `stats.any=${goodAny} across M9 good corpus (expected 0)`,
+      });
+    }
+    const badDiags = JSON.parse(resBad.stdout);
+    const goodByFile = new Map();
+    for (const d of goodDiags) {
+      if (d.severity !== "error") continue;
+      const b = path.basename(d.path || d.file || "");
+      goodByFile.set(b, (goodByFile.get(b) || 0) + 1);
+    }
+    const badByFile = new Map();
+    for (const d of badDiags) {
+      if (d.severity !== "error") continue;
+      const b = path.basename(d.path || d.file || "");
+      badByFile.set(b, (badByFile.get(b) || 0) + 1);
+    }
+    for (let i = 0; i < cases.length; i++) {
+      tested++;
+      const c = cases[i];
+      const gErr = goodByFile.get(`g_${i}.mjs`) || 0;
+      const bErr = badByFile.get(`b_${i}.mjs`) || 0;
+      if (gErr > 0) {
+        violations.push({
+          law: "M9",
+          name: c.name,
+          detail: `False positive (${gErr} error(s)) on valid feature-interaction program`,
+          code: c.good,
+        });
+      }
+      if (bErr === 0) {
+        violations.push({
+          law: "M9",
+          name: c.name,
+          detail: `Silent regression: 0 errors emitted on broken feature-interaction probe`,
+          code: c.bad,
+        });
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return { tested, violations };
+}
+
   const start = Date.now();
   const m1 = runM1(lyzeBin, opts.iterations, opts.seed);
   const m2 = runM2(lyzeBin, opts.iterations, opts.seed);
@@ -1097,6 +1352,8 @@ function runM7(lyzeBin, iterations, baseSeed) {
   const m5 = runM5(lyzeBin, opts.iterations, opts.seed);
   const m6 = runM6(lyzeBin, opts.iterations, opts.seed);
   const m7 = runM7(lyzeBin, opts.iterations, opts.seed);
+  const m8 = runM8(lyzeBin, opts.iterations, opts.seed);
+  const m9 = runM9(lyzeBin, opts.iterations, opts.seed);
   const elapsedMs = Date.now() - start;
 
   const dedupe = (arr) => {
@@ -1120,6 +1377,8 @@ function runM7(lyzeBin, iterations, baseSeed) {
     ...dedupe(m5.violations),
     ...dedupe(m6.violations),
     ...dedupe(m7.violations),
+    ...dedupe(m8.violations),
+    ...dedupe(m9.violations),
   ];
   console.log(
     `[fuzz_metamorphic] iterations=${opts.iterations} seed=${formatSeed(opts.seed)} elapsed=${elapsedMs}ms`
@@ -1145,6 +1404,12 @@ function runM7(lyzeBin, iterations, baseSeed) {
   console.log(
     `[fuzz_metamorphic] M7: tested=${m7.tested} violations=${m7.violations.length}`
   );
+  console.log(
+    `[fuzz_metamorphic] M8: tested=${m8.tested} violations=${m8.violations.length}`
+  );
+  console.log(
+    `[fuzz_metamorphic] M9: tested=${m9.tested} violations=${m9.violations.length}`
+  );
 
   for (let i = 0; i < allVios.length; i++) {
     const v = allVios[i];
@@ -1164,7 +1429,9 @@ function runM7(lyzeBin, iterations, baseSeed) {
       m4.violations.length +
       m5.violations.length +
       m6.violations.length +
-      m7.violations.length >
+      m7.violations.length +
+      m8.violations.length +
+      m9.violations.length >
       0
       ? 1
       : 0

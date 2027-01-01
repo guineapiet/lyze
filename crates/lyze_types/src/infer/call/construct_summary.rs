@@ -1,4 +1,4 @@
-use lyze_hir::ExprId;
+use lyze_hir::{Expr, ExprId};
 
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
@@ -96,12 +96,111 @@ impl<'a> InferCtx<'a> {
         if names.is_empty() {
             return;
         }
+        let target_expr = self.pinpoint_may_throw_span(expr_id);
         self.emit(
             TypeDiagCode::MayThrow,
-            expr_id,
+            target_expr,
             format!("Call may throw `{}`", names.join(" | ")),
             Some("Guard the arguments before calling or wrap in `try { ... } catch`".to_string()),
         );
+    }
+
+    fn pinpoint_may_throw_span(&self, expr_id: ExprId) -> ExprId {
+        let Expr::Call { callee, args, .. } = &self.hir.exprs[expr_id.0 as usize] else {
+            return expr_id;
+        };
+        let is_test_wrapper = matches!(
+            &self.hir.exprs[callee.0 as usize],
+            Expr::Ident { ref_id }
+                if matches!(
+                    self.hir.references[ref_id.0 as usize].name.as_ref(),
+                    "test" | "it" | "describe" | "before" | "after" | "beforeEach" | "afterEach"
+                )
+        );
+        if !is_test_wrapper {
+            return expr_id;
+        }
+        for arg in args {
+            let aid = arg.expr_id();
+            if let Expr::Function(func) = &self.hir.exprs[aid.0 as usize]
+                && let Some(inner) = self.find_first_throwing_expr_in_stmts(&func.body)
+            {
+                return inner;
+            }
+        }
+        *callee
+    }
+
+    fn find_first_throwing_expr_in_stmts(&self, stmts: &[lyze_hir::StmtId]) -> Option<ExprId> {
+        for &sid in stmts {
+            match &self.hir.stmts[sid.0 as usize] {
+                lyze_hir::Stmt::Expr(e) | lyze_hir::Stmt::Return(Some(e)) => {
+                    if let Some(found) = self.find_first_throwing_expr(*e) {
+                        return Some(found);
+                    }
+                }
+                lyze_hir::Stmt::VarDecl { declarators, .. } => {
+                    for d in declarators {
+                        if let Some(e) = d.init
+                            && let Some(found) = self.find_first_throwing_expr(e)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+                lyze_hir::Stmt::Block(ss) => {
+                    if let Some(found) = self.find_first_throwing_expr_in_stmts(ss) {
+                        return Some(found);
+                    }
+                }
+                lyze_hir::Stmt::If {
+                    test,
+                    consequent,
+                    alternate,
+                } => {
+                    if let Some(found) = self.find_first_throwing_expr(*test) {
+                        return Some(found);
+                    }
+                    if let Some(found) = self.find_first_throwing_expr_in_stmts(&[*consequent]) {
+                        return Some(found);
+                    }
+                    if let Some(eb) = alternate
+                        && let Some(found) = self.find_first_throwing_expr_in_stmts(&[*eb])
+                    {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn find_first_throwing_expr(&self, eid: ExprId) -> Option<ExprId> {
+        if matches!(
+            self.call_throws.get(&eid),
+            Some(CallThrowInfo::May(_) | CallThrowInfo::Always(_))
+        ) {
+            return Some(eid);
+        }
+        match &self.hir.exprs[eid.0 as usize] {
+            Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+                if let Some(f) = self.find_first_throwing_expr(*callee) {
+                    return Some(f);
+                }
+                for a in args {
+                    if let Some(f) = self.find_first_throwing_expr(a.expr_id()) {
+                        return Some(f);
+                    }
+                }
+            }
+            Expr::Await(inner) | Expr::Unary { arg: inner, .. } => {
+                return self.find_first_throwing_expr(*inner);
+            }
+            Expr::Assign { value, .. } => return self.find_first_throwing_expr(*value),
+            _ => {}
+        }
+        None
     }
 
     pub(super) fn apply_param_field_deltas(

@@ -442,7 +442,12 @@ fn mdn_exceptions_surface_in_ide_hover_and_dom_pack_materializes() {
             13u32,
             "QuotaExceededError",
         ),
-        ("(1.5).toExponential(2);", 6u32, "RangeError"),
+        (
+            "function g(n) { (1.5).toExponential(n); }",
+            22u32,
+            "RangeError",
+        ),
+        ("(1.5).toExponential(2);", 6u32, "throws: never"),
     ];
     for (src, offset, expected_sub) in cases {
         let mut db = RootDatabase::default();

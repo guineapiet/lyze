@@ -843,6 +843,7 @@ dependencies = [
  "lyze_hir",
  "lyze_resolve",
  "lyze_server",
+ "lyze_types",
  "miette",
  "mimalloc",
  "notify",

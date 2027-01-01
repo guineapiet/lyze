@@ -1092,6 +1092,51 @@ fn lsp_push_diagnostics_alongside_pull_and_rename() {
     let edits = rename_val["changes"][uri].as_array().unwrap().clone();
     assert_eq!(edits.len(), 2);
 
+    let short_uri = "file:///proj/short.js";
+    client
+        .sender
+        .send(Message::Notification(Notification::new(
+            "textDocument/didOpen".to_string(),
+            json!({
+                "textDocument": {
+                    "uri": short_uri,
+                    "languageId": "javascript",
+                    "version": 1,
+                    "text": "export function make(foo) { const obj = { foo }; const { foo: bar } = obj; return { foo, bar }; }\n"
+                }
+            }),
+        )))
+        .unwrap();
+    let _ = client.receiver.recv().unwrap();
+    let short_rename_req = Request::new(
+        RequestId::from(4),
+        "textDocument/rename".to_string(),
+        json!({
+            "textDocument": { "uri": short_uri },
+            "position": { "line": 0, "character": 21 },
+            "newName": "value"
+        }),
+    );
+    client
+        .sender
+        .send(Message::Request(short_rename_req))
+        .unwrap();
+    let short_rename_resp = match client.receiver.recv().unwrap() {
+        Message::Response(r) => r,
+        other => panic!("expected rename response, got {other:?}"),
+    };
+    let short_val = match short_rename_resp.response_result {
+        Ok(v) => v,
+        other => panic!("expected rename result, got {other:?}"),
+    };
+    let short_edits = short_val["changes"][short_uri].as_array().unwrap();
+    assert!(
+        short_edits
+            .iter()
+            .any(|e| e["newText"] == json!("foo: value")),
+        "expected shorthand expansion edit, got {short_edits:?}"
+    );
+
     client
         .sender
         .send(Message::Notification(Notification::new(

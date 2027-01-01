@@ -70,11 +70,21 @@ fn fn_throw_suffix(store: &TypeStore, ty: TypeId) -> Option<String> {
 }
 
 fn display_ty_for_hover(store: &TypeStore, ty: TypeId) -> String {
-    if let Ty::Callable(c) = store.get(ty)
-        && c.call_sigs.len() == 1
-        && c.static_props.is_empty()
-    {
-        return format_fn_display(store, &c.call_sigs[0]);
+    if let Ty::Callable(c) = store.get(ty) {
+        if !c.call_sigs.is_empty() {
+            let first = format_fn_display(store, &c.call_sigs[0]);
+            if c.call_sigs.len() == 1 {
+                return first;
+            }
+            return format!("{first} (+{} overloads)", c.call_sigs.len() - 1);
+        }
+        if !c.ctor_sigs.is_empty() {
+            let first = format_fn_display(store, &c.ctor_sigs[0]);
+            if c.ctor_sigs.len() == 1 {
+                return first;
+            }
+            return format!("{first} (+{} overloads)", c.ctor_sigs.len() - 1);
+        }
     }
     store.display(ty)
 }
@@ -275,7 +285,7 @@ fn hover_in_unit(
         if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
             && let Some(&ty) = unit.inference.expr_types.get(idx)
         {
-            let display = unit.inference.store.display(ty);
+            let display = display_ty_for_hover(&unit.inference.store, ty);
             let throw_line = unit
                 .inference
                 .call_throws
@@ -293,8 +303,7 @@ fn hover_in_unit(
                     }
                     let declared_has_throws = fn_throw_suffix(&unit.inference.store, ty).is_some();
                     call_site_throw_line(unit, idx, declared_has_throws)
-                        .flatten()
-                        .or_else(|| fn_throw_suffix(&unit.inference.store, ty))
+                        .unwrap_or_else(|| fn_throw_suffix(&unit.inference.store, ty))
                         .map(|s| format!("\n{s}"))
                 })
                 .unwrap_or_default();

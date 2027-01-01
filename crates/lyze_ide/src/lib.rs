@@ -9,6 +9,8 @@ mod html_ide;
 mod inlay_hints;
 mod references;
 mod rename;
+mod rename_cross;
+mod rename_obj;
 mod signature_help;
 mod stdlib_ide;
 #[cfg(test)]

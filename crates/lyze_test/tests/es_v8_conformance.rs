@@ -472,10 +472,10 @@ fn redteam_round1_all_11_fixes_regression() {
     let file = db.set_file(
         PathBuf::from("/rt1_hover.js"),
         FileKind::Js,
-        "const it = [1, 2].values(); it.take(1);",
+        "function g(n) { const it = [1, 2].values(); it.take(n); }",
         Durability::LOW,
     );
-    let hov = lyze_ide::hover(&db, file, 31).expect("hover on take");
+    let hov = lyze_ide::hover(&db, file, 48).expect("hover on take");
     assert!(
         hov.contents.contains("RangeError"),
         "Gap #2 hover RangeError missing: {}",

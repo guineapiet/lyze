@@ -4,9 +4,9 @@ pub(crate) mod syntax;
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
 
 pub(crate) use self::range::{
-    check_bigint_arg, check_bigint_as_n, check_buffer_len, check_from_code_point,
-    check_iterator_limit, check_new_array_len, check_number_range_method, check_string_repeat,
-    check_with_index,
+    check_abort_timeout, check_bigint_arg, check_bigint_as_n, check_buffer_len,
+    check_from_code_point, check_iterator_limit, check_new_array_len, check_number_range_method,
+    check_string_repeat, check_with_index,
 };
 pub(crate) use self::syntax::{
     check_base64_literal, check_btoa_literal, check_hex_literal, check_intl_locale_literal,

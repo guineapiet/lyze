@@ -387,29 +387,9 @@ impl<'a> InferCtx<'a> {
                 if self.check_builtin_ctor_preconditions(expr_id, &name, &arg_tys) {
                     return TypeStore::NEVER;
                 }
-                if let Some(sig) = inst_sig_opt {
-                    if !emitted_weak_or_proxy
-                        && !matches!(
-                            name.as_ref(),
-                            "Array"
-                                | "Map"
-                                | "Set"
-                                | "WeakMap"
-                                | "WeakSet"
-                                | "RegExp"
-                                | "Date"
-                                | "URL"
-                                | "Error"
-                                | "TypeError"
-                                | "RangeError"
-                                | "SyntaxError"
-                                | "ReferenceError"
-                                | "URIError"
-                                | "EvalError"
-                                | "AggregateError"
-                        )
-                    {
-                        self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
+                if let Some(sig) = inst_sig_opt.as_ref() {
+                    if !emitted_weak_or_proxy && !self.is_builtin_ctor_skip_check(&name) {
+                        self.check_call_sig(expr_id, sig, raw_args, &arg_tys, env);
                     }
                     if !sig.throws.is_empty()
                         && !matches!(
@@ -419,14 +399,19 @@ impl<'a> InferCtx<'a> {
                     {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
-                    if !matches!(name.as_ref(), "Map" | "Set")
+                    if !matches!(name.as_ref(), "Map" | "Set" | "WeakMap" | "WeakSet")
                         && self.store.contains_type_param(sig.ret)
                     {
-                        return self.instantiate_sig_ret(&sig, &arg_tys);
+                        return self.instantiate_sig_ret(sig, &arg_tys);
                     }
                 }
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
                     self.pending_expr_fact = Some((expr_id, fact));
+                }
+                if let Some(wty) =
+                    self.try_default_weak_ctor(&name, args, expected, inst_sig_opt.as_ref())
+                {
+                    return wty;
                 }
                 if name.as_ref() == "Set" {
                     if let Some(&arg0_ty) = arg_tys.first()
@@ -505,9 +490,9 @@ impl<'a> InferCtx<'a> {
                 if self.check_builtin_ctor_preconditions(expr_id, &name, &arg_tys) {
                     return TypeStore::NEVER;
                 }
-                if let Some(sig) = inst_sig_opt {
+                if let Some(sig) = inst_sig_opt.as_ref() {
                     if !emitted_weak_or_proxy {
-                        self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
+                        self.check_call_sig(expr_id, sig, raw_args, &arg_tys, env);
                     }
                     if !sig.throws.is_empty()
                         && !matches!(
@@ -517,11 +502,16 @@ impl<'a> InferCtx<'a> {
                     {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
-                    if !matches!(name.as_ref(), "Map" | "Set")
+                    if !matches!(name.as_ref(), "Map" | "Set" | "WeakMap" | "WeakSet")
                         && self.store.contains_type_param(sig.ret)
                     {
-                        return self.instantiate_sig_ret(&sig, &arg_tys);
+                        return self.instantiate_sig_ret(sig, &arg_tys);
                     }
+                }
+                if let Some(wty) =
+                    self.try_default_weak_ctor(&name, args, expected, inst_sig_opt.as_ref())
+                {
+                    return wty;
                 }
                 return inst;
             }

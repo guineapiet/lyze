@@ -1,22 +1,15 @@
 use lyze_hir::{BindingId, Expr, ExprId, FunctionData, Pattern, Stmt};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::summary::{ExportedFnSummary, SymNode, eval_fn_summary};
+use crate::summary::{ExportedFnSummary, eval_fn_summary};
 use crate::ty::{ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
 use super::super::InferCtx;
 use super::param_demands::ParamDemandEntry;
-
-fn tp_bound_mask(base: u8, count: u8) -> u64 {
-    let mut mask = 0u64;
-    for offset in 0..count {
-        let idx = base.saturating_add(offset);
-        if idx < 64 {
-            mask |= 1u64 << idx;
-        }
-    }
-    mask
-}
+use super::poly_hof::{
+    collect_accessed_object_props, generalize_demanded_object_fields, generalize_hof_callables,
+};
+use super::poly_tp_remap::{collect_tp_order, remap_tp};
 
 impl<'a> InferCtx<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -40,7 +33,13 @@ impl<'a> InferCtx<'a> {
         {
             return (0, 0);
         }
-        let mut next_tp = base_tp;
+        let mut next_tp = reserved_prov
+            .iter()
+            .map(|&(_, _, tp)| tp.saturating_add(1))
+            .max()
+            .unwrap_or(base_tp)
+            .max(base_tp)
+            .max(max_tp_in_ty(&self.store, *ret, 0).map_or(base_tp, |m| m.saturating_add(1)));
         let mut alloc_tp = |store: &mut TypeStore| -> Option<TypeId> {
             if next_tp >= 250 {
                 return None;
@@ -53,6 +52,7 @@ impl<'a> InferCtx<'a> {
         let mut any_allocated = false;
         let mut eval_args: Vec<TypeId> = params.iter().map(|p| p.ty).collect();
         let mut hof_callable_indices: Vec<usize> = Vec::new();
+        let mut hof_object_candidates: Vec<(usize, BindingId, TypeId)> = Vec::new();
         let mut generalized_bindings: Vec<(BindingId, TypeId)> = Vec::new();
         let mut prov_subst: FxHashMap<u8, TypeId> = FxHashMap::default();
 
@@ -133,66 +133,93 @@ impl<'a> InferCtx<'a> {
                 && !entry.has_unguarded_dynamic_use
             {
                 hof_callable_indices.push(i);
+                continue;
+            }
+            if matches!(self.store.get(p_ty), Ty::Object(_))
+                && let Some(b) = p.binding
+                && let Some(entry) = entries.iter().find(|e| e.binding == b)
+                && !entry.has_unguarded_dynamic_use
+            {
+                hof_object_candidates.push((i, b, p_ty));
             }
         }
 
-        if !hof_callable_indices.is_empty()
-            && let Some(sum) = summary.as_deref()
-        {
-            let mut sym_tys: Vec<TypeId> = vec![TypeStore::UNKNOWN; sum.nodes.len()];
-            let mut hof_ret_tps: FxHashMap<usize, TypeId> = FxHashMap::default();
-            for (nidx, node) in sum.nodes.iter().enumerate() {
-                match node {
-                    SymNode::Param(pidx) => {
-                        if let Some(&ty) = eval_args.get(*pidx as usize) {
-                            sym_tys[nidx] = ty;
-                        }
+        if !hof_callable_indices.is_empty() {
+            for (i, b, p_ty) in hof_object_candidates {
+                let extra = collect_accessed_object_props(self.hir, func, b);
+                if let Some(gen_obj) =
+                    generalize_demanded_object_fields(&mut self.store, p_ty, &mut alloc_tp, &extra)
+                {
+                    any_allocated = true;
+                    params[i].ty = gen_obj;
+                    eval_args[i] = gen_obj;
+                    generalized_bindings.push((b, gen_obj));
+                    if let Some(&(_, _, prov_tp)) = reserved_prov.iter().find(|(rb, _, _)| *rb == b)
+                    {
+                        prov_subst.insert(prov_tp, gen_obj);
                     }
-                    SymNode::CallCallee {
-                        callee_param: Some(cp),
-                        args,
-                        ..
-                    } if hof_callable_indices.contains(&(*cp as usize)) => {
-                        let cp_idx = *cp as usize;
-                        if let Ty::Callable(mut c) = self.store.get(params[cp_idx].ty).clone()
-                            && c.call_sigs.len() == 1
+                }
+            }
+            generalize_hof_callables(
+                self.hir,
+                func,
+                &mut self.store,
+                params,
+                &mut eval_args,
+                ret,
+                &hof_callable_indices,
+                summary.as_deref(),
+                &mut alloc_tp,
+                &mut any_allocated,
+            );
+        } else if !hof_object_candidates.is_empty()
+            && let Some(sum) = summary.as_deref()
+            && !sum.has_opaque_return
+        {
+            let mut trial_eval_args = eval_args.clone();
+            let mut trials: Vec<(usize, BindingId, TypeId, TypeId)> = Vec::new();
+            for (i, b, p_ty) in hof_object_candidates {
+                if let Some(gen_obj) =
+                    generalize_demanded_object_fields(&mut self.store, p_ty, &mut alloc_tp, &[])
+                {
+                    trial_eval_args[i] = gen_obj;
+                    trials.push((i, b, p_ty, gen_obj));
+                }
+            }
+            if !trials.is_empty() {
+                let trial_res = eval_fn_summary(&mut self.store, sum, &trial_eval_args, 0);
+                if self.store.contains_type_param(trial_res.ret) {
+                    let mut ret_tps = FxHashSet::default();
+                    collect_tp_ids(&self.store, trial_res.ret, &mut ret_tps, 0);
+                    for (i, b, orig_ty, gen_ty) in trials {
+                        if let Ty::Object(mut obj) = self.store.get(gen_ty).clone()
+                            && let Ty::Object(orig_obj) = self.store.get(orig_ty).clone()
                         {
-                            let mut sig = c.call_sigs[0].clone();
-                            let mut sig_changed = false;
-                            for (ai, arg_sym) in args.iter().enumerate() {
-                                let arg_ty = sym_tys
-                                    .get(arg_sym.0 as usize)
-                                    .copied()
-                                    .unwrap_or(TypeStore::UNKNOWN);
-                                if let Some(sp) = sig.params.get_mut(ai)
-                                    && matches!(self.store.get(sp.ty), Ty::Never)
-                                    && !matches!(self.store.get(arg_ty), Ty::Unknown | Ty::Never)
+                            let mut kept_any = false;
+                            for (p, op) in obj.properties.iter_mut().zip(orig_obj.properties.iter())
+                            {
+                                if let Ty::TypeParam(idx) = self.store.get(p.ty)
+                                    && ret_tps.contains(idx)
                                 {
-                                    sp.ty = arg_ty;
-                                    sig_changed = true;
+                                    kept_any = true;
+                                } else {
+                                    p.ty = op.ty;
                                 }
                             }
-                            let ret_tp = if let Some(&existing) = hof_ret_tps.get(&cp_idx) {
-                                existing
-                            } else if let Some(tp) = alloc_tp(&mut self.store) {
+                            if kept_any {
+                                let final_obj = self.store.intern(Ty::Object(obj));
                                 any_allocated = true;
-                                hof_ret_tps.insert(cp_idx, tp);
-                                sig.ret = tp;
-                                sig_changed = true;
-                                tp
-                            } else {
-                                TypeStore::UNKNOWN
-                            };
-                            sym_tys[nidx] = ret_tp;
-                            if sig_changed {
-                                c.call_sigs[0] = sig;
-                                let updated = self.store.callable(c);
-                                params[cp_idx].ty = updated;
-                                eval_args[cp_idx] = updated;
+                                params[i].ty = final_obj;
+                                eval_args[i] = final_obj;
+                                generalized_bindings.push((b, final_obj));
+                                if let Some(&(_, _, prov_tp)) =
+                                    reserved_prov.iter().find(|(rb, _, _)| *rb == b)
+                                {
+                                    prov_subst.insert(prov_tp, final_obj);
+                                }
                             }
                         }
                     }
-                    _ => {}
                 }
             }
         }
@@ -205,15 +232,17 @@ impl<'a> InferCtx<'a> {
             }
         }
         if !prov_subst.is_empty() {
-            let mut max_idx = 0usize;
-            for &k in prov_subst.keys() {
-                max_idx = max_idx.max(k as usize + 1);
-            }
-            let mut subst = vec![None; max_idx];
+            let max_idx = prov_subst.keys().copied().max().unwrap_or(0).max(next_tp) as usize + 1;
+            let mut subst: Vec<Option<TypeId>> = (0..max_idx)
+                .map(|i| Some(self.store.intern(Ty::TypeParam(i as u8))))
+                .collect();
             for (&k, &v) in &prov_subst {
                 subst[k as usize] = Some(v);
             }
-            if self.store.contains_type_param(*ret) {
+            if self.store.contains_type_param(*ret)
+                && !(!hof_callable_indices.is_empty()
+                    && matches!(self.store.get(*ret), Ty::Callable(_)))
+            {
                 *ret = self.store.substitute_type_params(*ret, &subst);
             }
             if let Some(sum) = summary.as_deref()
@@ -230,6 +259,8 @@ impl<'a> InferCtx<'a> {
 
         if let Some(sum) = summary.as_deref()
             && !sum.has_opaque_return
+            && !(matches!(self.store.get(*ret), Ty::Callable(_))
+                && self.store.contains_type_param(*ret))
         {
             let eval_res = eval_fn_summary(&mut self.store, sum, &eval_args, 0);
             if !matches!(self.store.get(eval_res.ret), Ty::Unknown | Ty::Never)
@@ -574,6 +605,83 @@ fn generalize_nested_pattern(
     }
 }
 
+fn collect_tp_ids(store: &TypeStore, ty: TypeId, out: &mut FxHashSet<u8>, depth: u8) {
+    if depth > 6 {
+        return;
+    }
+    match store.get(ty) {
+        Ty::TypeParam(idx) => {
+            out.insert(*idx);
+        }
+        Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => collect_tp_ids(store, *e, out, depth + 1),
+        Ty::Map(k, v) => {
+            collect_tp_ids(store, *k, out, depth + 1);
+            collect_tp_ids(store, *v, out, depth + 1);
+        }
+        Ty::Tuple(ts) | Ty::Union(ts) => {
+            for &t in ts {
+                collect_tp_ids(store, t, out, depth + 1);
+            }
+        }
+        Ty::Object(o) => {
+            for p in &o.properties {
+                collect_tp_ids(store, p.ty, out, depth + 1);
+            }
+        }
+        Ty::Callable(c) => {
+            for s in &c.call_sigs {
+                for p in &s.params {
+                    collect_tp_ids(store, p.ty, out, depth + 1);
+                }
+                if let Some(r) = s.rest_param {
+                    collect_tp_ids(store, r, out, depth + 1);
+                }
+                collect_tp_ids(store, s.ret, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn max_tp_in_ty(store: &TypeStore, ty: TypeId, depth: u8) -> Option<u8> {
+    if depth > 6 {
+        return None;
+    }
+    match store.get(ty) {
+        Ty::TypeParam(idx) => Some(*idx),
+        Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => max_tp_in_ty(store, *e, depth + 1),
+        Ty::Map(k, v) => match (
+            max_tp_in_ty(store, *k, depth + 1),
+            max_tp_in_ty(store, *v, depth + 1),
+        ) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        },
+        Ty::Tuple(ts) | Ty::Union(ts) => ts
+            .iter()
+            .filter_map(|&t| max_tp_in_ty(store, t, depth + 1))
+            .max(),
+        Ty::Object(o) => o
+            .properties
+            .iter()
+            .filter_map(|p| max_tp_in_ty(store, p.ty, depth + 1))
+            .max(),
+        Ty::Callable(c) => c
+            .call_sigs
+            .iter()
+            .flat_map(|s| {
+                s.params
+                    .iter()
+                    .map(|p| p.ty)
+                    .chain(s.rest_param)
+                    .chain(std::iter::once(s.ret))
+            })
+            .filter_map(|t| max_tp_in_ty(store, t, depth + 1))
+            .max(),
+        _ => None,
+    }
+}
+
 fn is_dyn_param_or_opt(store: &TypeStore, ty: TypeId) -> bool {
     if ty == TypeStore::DYNAMIC_PARAM {
         return true;
@@ -585,205 +693,4 @@ fn is_dyn_param_or_opt(store: &TypeStore, ty: TypeId) -> bool {
                 && ms.contains(&TypeStore::DYNAMIC_PARAM)
                 && ms.contains(&TypeStore::UNDEFINED)
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_tp_order(
-    store: &TypeStore,
-    ty: TypeId,
-    base_tp: u8,
-    bound_mask: u64,
-    remap: &mut FxHashMap<u8, u8>,
-    seen: &mut FxHashSet<TypeId>,
-    next: &mut u8,
-    depth: u8,
-) {
-    if depth > 6 || !seen.insert(ty) {
-        return;
-    }
-    match store.get(ty) {
-        Ty::TypeParam(idx)
-            if *idx >= base_tp && !(*idx < 64 && (bound_mask & (1u64 << idx)) != 0) =>
-        {
-            if !remap.contains_key(idx) {
-                remap.insert(*idx, *next);
-                *next += 1;
-            }
-        }
-        Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => {
-            collect_tp_order(store, *e, base_tp, bound_mask, remap, seen, next, depth + 1);
-        }
-        Ty::Map(k, v) => {
-            collect_tp_order(store, *k, base_tp, bound_mask, remap, seen, next, depth + 1);
-            collect_tp_order(store, *v, base_tp, bound_mask, remap, seen, next, depth + 1);
-        }
-        Ty::Tuple(ts) | Ty::Union(ts) => {
-            for &t in ts {
-                collect_tp_order(store, t, base_tp, bound_mask, remap, seen, next, depth + 1);
-            }
-        }
-        Ty::Object(o) => {
-            if o.nominal.is_some_and(|n| {
-                store.is_stdlib_nominal(n) && store.nominal_name(n) != "ReadonlyArray"
-            }) {
-                return;
-            }
-            for p in &o.properties {
-                collect_tp_order(
-                    store,
-                    p.ty,
-                    base_tp,
-                    bound_mask,
-                    remap,
-                    seen,
-                    next,
-                    depth + 1,
-                );
-            }
-        }
-        Ty::Callable(c) => {
-            for s in &c.call_sigs {
-                let inner_mask = bound_mask | tp_bound_mask(s.tp_base, s.tp_count);
-                for p in &s.params {
-                    collect_tp_order(
-                        store,
-                        p.ty,
-                        base_tp,
-                        inner_mask,
-                        remap,
-                        seen,
-                        next,
-                        depth + 1,
-                    );
-                }
-                if let Some(r) = s.rest_param {
-                    collect_tp_order(store, r, base_tp, inner_mask, remap, seen, next, depth + 1);
-                }
-                collect_tp_order(
-                    store,
-                    s.ret,
-                    base_tp,
-                    inner_mask,
-                    remap,
-                    seen,
-                    next,
-                    depth + 1,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-fn remap_tp(
-    store: &mut TypeStore,
-    ty: TypeId,
-    remap: &FxHashMap<u8, u8>,
-    bound_mask: u64,
-    depth: u8,
-) -> TypeId {
-    if depth > 6 || remap.is_empty() || !store.contains_type_param(ty) {
-        return ty;
-    }
-    match store.get(ty).clone() {
-        Ty::TypeParam(idx) => {
-            if idx < 64 && (bound_mask & (1u64 << idx)) != 0 {
-                ty
-            } else if let Some(&new_idx) = remap.get(&idx) {
-                store.intern(Ty::TypeParam(new_idx))
-            } else {
-                ty
-            }
-        }
-        Ty::Array(e) => {
-            let ne = remap_tp(store, e, remap, bound_mask, depth + 1);
-            if ne == e { ty } else { store.array(ne) }
-        }
-        Ty::Promise(e) => {
-            let ne = remap_tp(store, e, remap, bound_mask, depth + 1);
-            if ne == e { ty } else { store.promise(ne) }
-        }
-        Ty::Set(e) => {
-            let ne = remap_tp(store, e, remap, bound_mask, depth + 1);
-            if ne == e {
-                ty
-            } else {
-                store.intern(Ty::Set(ne))
-            }
-        }
-        Ty::Map(k, v) => {
-            let nk = remap_tp(store, k, remap, bound_mask, depth + 1);
-            let nv = remap_tp(store, v, remap, bound_mask, depth + 1);
-            if nk == k && nv == v {
-                ty
-            } else {
-                store.intern(Ty::Map(nk, nv))
-            }
-        }
-        Ty::Tuple(ts) => {
-            let nts: Vec<TypeId> = ts
-                .iter()
-                .map(|&t| remap_tp(store, t, remap, bound_mask, depth + 1))
-                .collect();
-            if nts == ts {
-                ty
-            } else {
-                store.intern(Ty::Tuple(nts))
-            }
-        }
-        Ty::Union(ts) => {
-            let nts: Vec<TypeId> = ts
-                .iter()
-                .map(|&t| remap_tp(store, t, remap, bound_mask, depth + 1))
-                .collect();
-            if nts == ts { ty } else { store.union(nts) }
-        }
-        Ty::Object(mut o) => {
-            if o.nominal.is_some_and(|n| {
-                store.is_stdlib_nominal(n) && store.nominal_name(n) != "ReadonlyArray"
-            }) {
-                return ty;
-            }
-            let mut changed = false;
-            for p in &mut o.properties {
-                let np = remap_tp(store, p.ty, remap, bound_mask, depth + 1);
-                if np != p.ty {
-                    p.ty = np;
-                    changed = true;
-                }
-            }
-            if changed {
-                store.intern(Ty::Object(o))
-            } else {
-                ty
-            }
-        }
-        Ty::Callable(mut c) => {
-            let mut changed = false;
-            for s in &mut c.call_sigs {
-                let inner_mask = bound_mask | tp_bound_mask(s.tp_base, s.tp_count);
-                for p in &mut s.params {
-                    let np = remap_tp(store, p.ty, remap, inner_mask, depth + 1);
-                    if np != p.ty {
-                        p.ty = np;
-                        changed = true;
-                    }
-                }
-                if let Some(r) = s.rest_param.as_mut() {
-                    let nr = remap_tp(store, *r, remap, inner_mask, depth + 1);
-                    if nr != *r {
-                        *r = nr;
-                        changed = true;
-                    }
-                }
-                let nr = remap_tp(store, s.ret, remap, inner_mask, depth + 1);
-                if nr != s.ret {
-                    s.ret = nr;
-                    changed = true;
-                }
-            }
-            if changed { store.callable(c) } else { ty }
-        }
-        _ => ty,
-    }
 }

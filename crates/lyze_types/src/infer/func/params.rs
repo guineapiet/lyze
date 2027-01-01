@@ -293,43 +293,11 @@ impl<'a> InferCtx<'a> {
                 .collect();
             self.store.union(widened)
         };
-        let iter_res = self.store.open_object(
-            vec![
-                crate::ty::PropTy {
-                    name: "value".into(),
-                    ty: yield_elem,
-                    optional: false,
-                    readonly: false,
-                    visibility: crate::ty::PropVisibility::Public,
-                },
-                crate::ty::PropTy {
-                    name: "done".into(),
-                    ty: TypeStore::BOOLEAN,
-                    optional: false,
-                    readonly: false,
-                    visibility: crate::ty::PropVisibility::Public,
-                },
-            ],
-            None,
-            None,
-        );
-        let next_ret = if is_async {
-            self.store.promise(iter_res)
+        if is_async {
+            self.store.make_async_iterable_iterator(yield_elem)
         } else {
-            iter_res
-        };
-        let next_fn = self.store.function(FnSig::simple(vec![], None, next_ret));
-        self.store.open_object(
-            vec![crate::ty::PropTy {
-                name: "next".into(),
-                ty: next_fn,
-                optional: false,
-                readonly: false,
-                visibility: crate::ty::PropVisibility::Public,
-            }],
-            None,
-            None,
-        )
+            self.store.make_iterable_iterator(yield_elem)
+        }
     }
 
     fn extract_entry_throw_guard_ty(

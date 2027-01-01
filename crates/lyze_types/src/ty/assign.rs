@@ -485,6 +485,24 @@ impl TypeStore {
             (Ty::Tuple(se), Ty::Array(de)) => se
                 .iter()
                 .all(|&a| self.is_assignable_inner(a, *de, visited, depth + 1)),
+            (Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_), Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && do_.number_index.is_none()
+                    && !do_.properties.is_empty()
+                    && do_.properties.iter().all(|dp| {
+                        dp.optional
+                            || (dp.name.as_ref() == "length"
+                                && self.is_assignable_inner(
+                                    TypeStore::NUMBER,
+                                    dp.ty,
+                                    visited,
+                                    depth + 1,
+                                ))
+                    }) =>
+            {
+                true
+            }
             (
                 Ty::Array(_)
                 | Ty::Tuple(_)
@@ -615,6 +633,54 @@ impl TypeStore {
                     return self.is_object_assignable_to_object(so, do_, visited, depth + 1);
                 }
                 false
+            }
+            (src_ty, Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && do_.number_index.is_none()
+                    && !do_.properties.is_empty()
+                    && (matches!(src_ty, Ty::Array(_))
+                        || matches!(src_ty, Ty::Object(so) if so.nominal.is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")))
+                    && do_.properties.iter().all(|dp| {
+                        let n = dp.name.as_ref();
+                        dp.optional
+                            || n == crate::ty::iter::ITERATOR_SYM_PROP
+                            || matches!(
+                                n,
+                                "length"
+                                    | "values"
+                                    | "keys"
+                                    | "entries"
+                                    | "at"
+                                    | "map"
+                                    | "filter"
+                                    | "flatMap"
+                                    | "flat"
+                                    | "reduce"
+                                    | "reduceRight"
+                                    | "forEach"
+                                    | "some"
+                                    | "every"
+                                    | "find"
+                                    | "findIndex"
+                                    | "findLast"
+                                    | "findLastIndex"
+                                    | "includes"
+                                    | "indexOf"
+                                    | "lastIndexOf"
+                                    | "slice"
+                                    | "concat"
+                                    | "join"
+                                    | "toReversed"
+                                    | "toSorted"
+                                    | "toSpliced"
+                                    | "with"
+                                    | "toString"
+                                    | "toLocaleString"
+                            )
+                    }) =>
+            {
+                true
             }
             (Ty::Object(so), Ty::Object(do_)) => {
                 self.is_object_assignable_to_object(so, do_, visited, depth)

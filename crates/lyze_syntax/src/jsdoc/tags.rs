@@ -100,7 +100,7 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
             handled_tag = true;
             seen_tag = true;
             let (tag, after_tag) = split_tag(tag_rest);
-            let mut next_cur: Option<&str> = None;
+            let mut next_cur: Option<&str> = find_next_inline_tag(after_tag);
             match tag {
                 "type" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
@@ -348,6 +348,7 @@ fn parse_template_decls(s: &str) -> Vec<super::JsDocTemplateDecl> {
     let mut out = Vec::new();
     for raw_tok in rest.split(',') {
         let tok = raw_tok.trim();
+        let tok = tok.find(" @").map(|p| tok[..p].trim()).unwrap_or(tok);
         if tok.is_empty() {
             continue;
         }
@@ -379,6 +380,60 @@ fn parse_template_decls(s: &str) -> Vec<super::JsDocTemplateDecl> {
         }
     }
     out
+}
+
+fn find_next_inline_tag(s: &str) -> Option<&str> {
+    let mut brace_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
+    let mut prev_ws = false;
+    let bytes = s.as_bytes();
+    for (idx, ch) in s.char_indices() {
+        if let Some(q) = in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
+            prev_ws = false;
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                in_str = Some(ch);
+                prev_ws = false;
+            }
+            '{' => {
+                brace_depth += 1;
+                prev_ws = false;
+            }
+            '}' => {
+                brace_depth = brace_depth.saturating_sub(1);
+                prev_ws = false;
+            }
+            '[' => {
+                bracket_depth += 1;
+                prev_ws = false;
+            }
+            ']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                prev_ws = false;
+            }
+            '@' if prev_ws && brace_depth == 0 && bracket_depth == 0 => {
+                if let Some(&b) = bytes.get(idx + 1)
+                    && b.is_ascii_alphabetic()
+                {
+                    return Some(&s[idx..]);
+                }
+                prev_ws = false;
+            }
+            _ => prev_ws = ch.is_whitespace(),
+        }
+    }
+    None
 }
 
 fn brace_depth_delta(s: &str) -> isize {

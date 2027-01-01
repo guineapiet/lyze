@@ -16,6 +16,7 @@ lyze_db.workspace = true
 lyze_hir.workspace = true
 lyze_resolve.workspace = true
 lyze_server.workspace = true
+lyze_types.workspace = true
 miette.workspace = true
 mimalloc.workspace = true
 notify.workspace = true

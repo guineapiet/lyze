@@ -166,6 +166,8 @@ pub(crate) fn check_regexp_literal(pattern: Option<&str>, flags: Option<&str>) -
         let bytes = p.as_bytes();
         let mut i = 0;
         let mut in_class = false;
+        let mut class_prev: Option<u8> = None;
+        let mut class_dash_after: Option<u8> = None;
         let mut paren_depth: i32 = 0;
         while i < bytes.len() {
             let b = bytes[i];
@@ -176,15 +178,72 @@ pub(crate) fn check_regexp_literal(pattern: Option<&str>, flags: Option<&str>) -
                         msg: "Invalid regular expression: trailing backslash",
                     };
                 }
+                let esc = bytes[i + 1];
+                if in_class {
+                    let is_char_set = matches!(esc, b'd' | b'D' | b'w' | b'W' | b's' | b'S');
+                    if let Some(lo) = class_dash_after.take()
+                        && !is_char_set
+                        && lo > esc
+                    {
+                        return RangeCheckResult::AlwaysThrows {
+                            err_name: "SyntaxError",
+                            msg: "Invalid regular expression: range out of order in character class",
+                        };
+                    }
+                    class_prev = if is_char_set { None } else { Some(esc) };
+                }
                 i += 2;
                 continue;
             }
             if in_class {
                 if b == b']' {
                     in_class = false;
+                    class_prev = None;
+                    class_dash_after = None;
+                } else if b == b'-' && class_dash_after.is_none() && class_prev.is_some() {
+                    class_dash_after = class_prev.take();
+                } else if let Some(lo) = class_dash_after.take() {
+                    if lo > b {
+                        return RangeCheckResult::AlwaysThrows {
+                            err_name: "SyntaxError",
+                            msg: "Invalid regular expression: range out of order in character class",
+                        };
+                    }
+                    class_prev = None;
+                } else {
+                    class_prev = Some(b);
                 }
             } else if b == b'[' {
                 in_class = true;
+                class_prev = None;
+                class_dash_after = None;
+            } else if b == b'{' {
+                let mut j = i + 1;
+                let mut min_val: u64 = 0;
+                let min_start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    min_val = min_val
+                        .saturating_mul(10)
+                        .saturating_add((bytes[j] - b'0') as u64);
+                    j += 1;
+                }
+                if j > min_start && j < bytes.len() && bytes[j] == b',' {
+                    j += 1;
+                    let max_start = j;
+                    let mut max_val: u64 = 0;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        max_val = max_val
+                            .saturating_mul(10)
+                            .saturating_add((bytes[j] - b'0') as u64);
+                        j += 1;
+                    }
+                    if j > max_start && j < bytes.len() && bytes[j] == b'}' && min_val > max_val {
+                        return RangeCheckResult::AlwaysThrows {
+                            err_name: "SyntaxError",
+                            msg: "Invalid regular expression: numbers out of order in {} quantifier",
+                        };
+                    }
+                }
             } else if b == b'(' {
                 paren_depth += 1;
             } else if b == b')' {

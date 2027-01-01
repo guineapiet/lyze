@@ -286,7 +286,8 @@ pub(crate) fn resolve_unit_requires<'db>(
                         }
                     }
                     ResolutionResult::NodeBuiltin(canonical) => {
-                        let ty = lyze_types::node_builtin_exports(&canonical)
+                        let node_spec = format!("node:{canonical}");
+                        let ty = lyze_types::node_builtin_exports(&node_spec)
                             .and_then(|ns| {
                                 lookup_export(&ns, "default")
                                     .map(|t| (**t).clone())
@@ -406,7 +407,8 @@ pub(crate) fn resolve_unit_imports<'db>(
                         }
                     }
                     ResolutionResult::NodeBuiltin(canonical) => {
-                        if let Some(node_ns) = lyze_types::node_builtin_exports(&canonical) {
+                        let node_spec = format!("node:{canonical}");
+                        if let Some(node_ns) = lyze_types::node_builtin_exports(&node_spec) {
                             for spec in specifiers {
                                 if spec.imported.as_ref() == "*" {
                                     imported_types

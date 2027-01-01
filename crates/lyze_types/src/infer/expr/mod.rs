@@ -8,7 +8,7 @@ use lyze_hir::{ArrayItem, Expr, ExprId};
 
 use crate::domain::{BigIntDomain, NumDomain, StrDomain};
 use crate::summary::eval_inline_template_throw;
-use crate::ty::{Ty, TypeId, TypeStore};
+use crate::ty::{FnSig, ParamTy, PropTy, PropVisibility, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
@@ -211,7 +211,7 @@ impl<'a> InferCtx<'a> {
                                             .filter(|(_, is_async)| !*is_async)
                                             .map(|(elem, _)| elem),
                                         Ty::Null | Ty::Undefined => continue,
-                                        _ => return None,
+                                        _ => continue,
                                     };
                                     if let Some(e) = cand {
                                         if found.is_some() && found != Some(e) {
@@ -598,11 +598,12 @@ impl<'a> InferCtx<'a> {
                     TypeStore::UNDEFINED
                 };
                 let yielded_ty = if delegate {
-                    match self.store.get(raw_ty).clone() {
-                        Ty::Array(e) | Ty::Set(e) => e,
-                        Ty::Tuple(items) => self.store.union(items),
-                        _ => raw_ty,
-                    }
+                    let elem = if self.in_async_fn {
+                        self.store.async_iterable_elem_ty(raw_ty)
+                    } else {
+                        self.store.iterable_elem_ty(raw_ty)
+                    };
+                    elem.unwrap_or(raw_ty)
                 } else if self.in_async_fn {
                     self.store.awaited(raw_ty)
                 } else {
@@ -640,6 +641,47 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Class(class) => self.infer_class(class, env),
             Expr::JsxElement => TypeStore::UNKNOWN,
+            Expr::ImportMeta => {
+                let resolve_fn = self.store.function(FnSig::simple(
+                    vec![ParamTy {
+                        name: "specifier".into(),
+                        ty: TypeStore::STRING,
+                        optional: false,
+                    }],
+                    None,
+                    TypeStore::STRING,
+                ));
+                self.store.object(vec![
+                    PropTy {
+                        name: "url".into(),
+                        ty: TypeStore::STRING,
+                        optional: false,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    },
+                    PropTy {
+                        name: "dirname".into(),
+                        ty: TypeStore::STRING,
+                        optional: true,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    },
+                    PropTy {
+                        name: "filename".into(),
+                        ty: TypeStore::STRING,
+                        optional: true,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    },
+                    PropTy {
+                        name: "resolve".into(),
+                        ty: resolve_fn,
+                        optional: false,
+                        readonly: false,
+                        visibility: PropVisibility::Public,
+                    },
+                ])
+            }
             Expr::Other => TypeStore::DYNAMIC_UNRESOLVED,
         };
         self.record_expr(expr_id, ty)

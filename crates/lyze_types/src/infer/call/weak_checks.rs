@@ -4,6 +4,62 @@ use crate::infer::{InferCtx, TypeDiagCode};
 use crate::ty::{Ty, TypeId, TypeStore};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn try_default_weak_ctor(
+        &mut self,
+        name: &str,
+        args: &[ExprId],
+        expected: Option<TypeId>,
+        inst_sig_opt: Option<&crate::ty::FnSig>,
+    ) -> Option<TypeId> {
+        if !matches!(name, "WeakMap" | "WeakSet") {
+            return None;
+        }
+        if args.is_empty() {
+            if let Some(exp) = expected
+                && let Ty::Object(o) = self.store.get(exp)
+                && o.nominal
+                    .is_some_and(|n| self.store.nominal_name(n) == name)
+            {
+                return Some(exp);
+            }
+            return Some(crate::stdlib_bridge::ensure_stdlib_nominal(
+                &mut self.store,
+                name,
+            ));
+        }
+        if let Some(sig) = inst_sig_opt
+            && self.store.contains_type_param(sig.ret)
+        {
+            return Some(crate::stdlib_bridge::ensure_stdlib_nominal(
+                &mut self.store,
+                name,
+            ));
+        }
+        None
+    }
+
+    pub(super) fn is_builtin_ctor_skip_check(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "Array"
+                | "Map"
+                | "Set"
+                | "WeakMap"
+                | "WeakSet"
+                | "RegExp"
+                | "Date"
+                | "URL"
+                | "Error"
+                | "TypeError"
+                | "RangeError"
+                | "SyntaxError"
+                | "ReferenceError"
+                | "URIError"
+                | "EvalError"
+                | "AggregateError"
+        )
+    }
+
     pub(super) fn is_definitely_non_weak_key(&self, ty: TypeId) -> bool {
         match self.store.get(ty) {
             Ty::Number

@@ -89,7 +89,7 @@ fn collect_forbidden_exprs(hir: &HirUnit, sm: &HirSourceMap, src: &str) -> Vec<b
 
     for (idx, expr) in hir.exprs.iter().enumerate() {
         match expr {
-            Expr::Super | Expr::Other | Expr::JsxElement => {
+            Expr::Super | Expr::Other | Expr::JsxElement | Expr::ImportMeta => {
                 forbidden[idx] = true;
             }
             Expr::Member {
@@ -260,7 +260,12 @@ fn mark_opt_chain_spine(hir: &HirUnit, start: ExprId, forbidden: &mut [bool]) {
 fn is_safe_expr_kind(expr: &Expr) -> bool {
     !matches!(
         expr,
-        Expr::Super | Expr::Other | Expr::JsxElement | Expr::Function(_) | Expr::Class(_)
+        Expr::Super
+            | Expr::Other
+            | Expr::JsxElement
+            | Expr::ImportMeta
+            | Expr::Function(_)
+            | Expr::Class(_)
     )
 }
 

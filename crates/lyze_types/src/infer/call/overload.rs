@@ -218,7 +218,8 @@ impl<'a> InferCtx<'a> {
                 Some("Call as `obj.method(...)`, bind with `.bind(obj)`, or wrap in an arrow function".to_string()),
             );
         }
-        let is_generic = self.store.sig_has_type_param(sig);
+        let is_generic =
+            self.store.sig_has_type_param(sig) && (sig.tp_count > 0 || self.poly_tp_offset == 0);
         let inst_sig = if is_generic {
             let mut subst = Vec::new();
             if let Some(ctx_ty) = contextual {
@@ -227,6 +228,15 @@ impl<'a> InferCtx<'a> {
             for (i, &at) in arg_tys.iter().enumerate() {
                 if let Some(pat) = sig.params.get(i).map(|p| p.ty).or(sig.rest_param) {
                     self.store.unify_type_param_widen(pat, at, &mut subst);
+                }
+            }
+            if sig.tp_count > 0 {
+                let lo = sig.tp_base as usize;
+                let hi = (sig.tp_base.saturating_add(sig.tp_count)) as usize;
+                for (i, slot) in subst.iter_mut().enumerate() {
+                    if i < lo || i >= hi {
+                        *slot = None;
+                    }
                 }
             }
             self.store.substitute_fn_sig(sig, &subst)

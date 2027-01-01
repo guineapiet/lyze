@@ -764,12 +764,118 @@ declare module "node:tls" {
 declare module "node:url" {
   function resolveObject(...args: any[]): any;
 }
+declare type NodeInspectColor =
+  | "reset"
+  | "bold"
+  | "dim"
+  | "italic"
+  | "underline"
+  | "blink"
+  | "inverse"
+  | "hidden"
+  | "strikethrough"
+  | "doubleunderline"
+  | "framed"
+  | "overlined"
+  | "black"
+  | "red"
+  | "green"
+  | "yellow"
+  | "blue"
+  | "magenta"
+  | "cyan"
+  | "white"
+  | "gray"
+  | "grey"
+  | "blackBright"
+  | "redBright"
+  | "greenBright"
+  | "yellowBright"
+  | "blueBright"
+  | "magentaBright"
+  | "cyanBright"
+  | "whiteBright"
+  | "bgBlack"
+  | "bgRed"
+  | "bgGreen"
+  | "bgYellow"
+  | "bgBlue"
+  | "bgMagenta"
+  | "bgCyan"
+  | "bgWhite"
+  | "bgGray"
+  | "bgGrey"
+  | "bgBlackBright"
+  | "bgRedBright"
+  | "bgGreenBright"
+  | "bgYellowBright"
+  | "bgBlueBright"
+  | "bgMagentaBright"
+  | "bgCyanBright"
+  | "bgWhiteBright";
+
 declare module "node:util" {
+  function promisify<TResult>(fn: (callback: (err: Error | null, result: TResult) => void) => unknown): () => Promise<TResult>;
+  function promisify(fn: (callback: (err: Error | null) => void) => unknown): () => Promise<void>;
+  function promisify<T1, TResult>(fn: (arg1: T1, callback: (err: Error | null, result: TResult) => void) => unknown): (arg1: T1) => Promise<TResult>;
+  function promisify<T1>(fn: (arg1: T1, callback: (err: Error | null) => void) => unknown): (arg1: T1) => Promise<void>;
+  function promisify<T1, T2, TResult>(fn: (arg1: T1, arg2: T2, callback: (err: Error | null, result: TResult) => void) => unknown): (arg1: T1, arg2: T2) => Promise<TResult>;
+  function promisify<T1, T2>(fn: (arg1: T1, arg2: T2, callback: (err: Error | null) => void) => unknown): (arg1: T1, arg2: T2) => Promise<void>;
+  function promisify<T1, T2, T3, TResult>(fn: (arg1: T1, arg2: T2, arg3: T3, callback: (err: Error | null, result: TResult) => void) => unknown): (arg1: T1, arg2: T2, arg3: T3) => Promise<TResult>;
+  function promisify<T1, T2, T3>(fn: (arg1: T1, arg2: T2, arg3: T3, callback: (err: Error | null) => void) => unknown): (arg1: T1, arg2: T2, arg3: T3) => Promise<void>;
+  function promisify<T1, T2, T3, T4, TResult>(fn: (arg1: T1, arg2: T2, arg3: T3, arg4: T4, callback: (err: Error | null, result: TResult) => void) => unknown): (arg1: T1, arg2: T2, arg3: T3, arg4: T4) => Promise<TResult>;
+  function promisify(fn: (...args: any[]) => unknown): (...args: any[]) => Promise<any>;
+  function styleText(format: NodeInspectColor | NodeInspectColor[], text: string, options?: { validateStream?: boolean; stream?: unknown }): string;
   function debug(...args: any[]): any;
   function isPartialDeepStrictEqual(...args: any[]): any;
   function markPromiseAsHandled(...args: any[]): any;
   function debounce(...args: any[]): any;
   function throttle(...args: any[]): any;
+}
+
+declare module "node:fs/promises" {
+  function glob(pattern: string | string[], options: { withFileTypes: true; cwd?: string; exclude?: string[] | ((entry: unknown) => boolean) }): AsyncIterableIterator<Dirent>;
+  function glob(pattern: string | string[], options?: { cwd?: string; withFileTypes?: false; exclude?: string[] | ((entry: string) => boolean) }): AsyncIterableIterator<string>;
+}
+
+declare module "node:sqlite" {
+  interface StatementSync {
+    readonly sourceSQL: string;
+    readonly expandedSQL: string;
+    all(...anonymousParameters: any[]): Record<string, any>[];
+    get(...anonymousParameters: any[]): Record<string, any> | undefined;
+    run(...anonymousParameters: any[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+    iterate(...anonymousParameters: any[]): IterableIterator<Record<string, any>>;
+    columns(): { column: string | null; database: string | null; name: string; table: string | null; type: string | null }[];
+    setAllowBareNamedParameters(enabled: boolean): void;
+    setAllowUnknownNamedParameters(enabled: boolean): void;
+    setReadBigInts(enabled: boolean): void;
+    setReturnArrays(enabled: boolean): void;
+  }
+  interface Session {
+    changeset(): Uint8Array;
+    patchset(): Uint8Array;
+    close(): void;
+  }
+  interface DatabaseSync {
+    readonly isOpen: boolean;
+    readonly isTransaction: boolean;
+    close(): void;
+    open(): void;
+    exec(source: string): void;
+    prepare(source: string): StatementSync;
+    createSession(options?: { table?: string; db?: string }): Session;
+    applyChangeset(changeset: Uint8Array, options?: { filter?: (tableName: string) => boolean; onConflict?: (conflictType: number) => number }): boolean;
+    enableLoadExtension(allow: boolean): void;
+    loadExtension(path: string): void;
+    function(name: string, optionsOrFn: any, fn?: any): void;
+    location(dbName?: string): string | null;
+  }
+  class DatabaseSync {
+    constructor(path: string | URL | Buffer, options?: { open?: boolean; readOnly?: boolean; allowExtension?: boolean; enableForeignKeyConstraints?: boolean; enableDoubleQuotedStringLiterals?: boolean; timeout?: number });
+  }
+  function backup(sourceDb: DatabaseSync, path: string | URL | Buffer, options?: { source?: string; target?: string; rate?: number; progress?: (info: { totalPages: number; remainingPages: number }) => void }): Promise<number>;
+  const constants: Record<string, number>;
 }
 declare module "node:v8" {
   function setHeapProfileNearHeapLimit(...args: any[]): any;

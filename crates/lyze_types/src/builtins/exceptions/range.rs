@@ -443,3 +443,55 @@ pub(crate) fn check_bigint_arg(arg_ty: TypeId, store: &TypeStore) -> Option<Rang
     }
     Some(RangeCheckResult::MayThrow("RangeError"))
 }
+
+pub(crate) fn check_abort_timeout(arg_ty: TypeId, store: &TypeStore) -> RangeCheckResult {
+    match store.get(arg_ty) {
+        Ty::String
+        | Ty::StringLiteral(_)
+        | Ty::RefinedString(_)
+        | Ty::Symbol
+        | Ty::RefinedSymbol(_)
+        | Ty::BigInt
+        | Ty::RefinedBigInt(_) => {
+            return RangeCheckResult::AlwaysThrows {
+                err_name: "TypeError",
+                msg: "AbortSignal.timeout() delay argument must be a number",
+            };
+        }
+        _ => {}
+    }
+    let Some(nd) = store.as_num_domain(arg_ty) else {
+        return RangeCheckResult::MayThrow("RangeError");
+    };
+    let msg = "AbortSignal.timeout() delay must be an integer between 0 and 4294967295";
+    if is_nan_only(&nd) {
+        return RangeCheckResult::AlwaysThrows {
+            err_name: "RangeError",
+            msg,
+        };
+    }
+    let Some((min, max)) = num_bounds(&nd) else {
+        return RangeCheckResult::MayThrow("RangeError");
+    };
+    if !min.is_finite() || !max.is_finite() {
+        if (min.is_infinite() && min > 0.0 && max.is_infinite() && max > 0.0)
+            || (min.is_infinite() && min < 0.0 && max.is_infinite() && max < 0.0)
+        {
+            return RangeCheckResult::AlwaysThrows {
+                err_name: "RangeError",
+                msg,
+            };
+        }
+        return RangeCheckResult::MayThrow("RangeError");
+    }
+    if max < 0.0 || min > 4_294_967_295.0 {
+        return RangeCheckResult::AlwaysThrows {
+            err_name: "RangeError",
+            msg,
+        };
+    }
+    if min >= 0.0 && max <= 4_294_967_295.0 && matches!(nd.nan, NanState::Absent) {
+        return RangeCheckResult::NeverThrows;
+    }
+    RangeCheckResult::MayThrow("RangeError")
+}

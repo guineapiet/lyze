@@ -425,6 +425,18 @@ impl<'a> InferCtx<'a> {
                     let erased = self.store.function(sig);
                     let wrapped = self.wrap_chain_demand(&chain, erased, is_opt);
                     self.record_demanded_ty_for_binding(b, wrapped, env);
+                } else if let Ty::Object(mut obj) = self.store.get(orig_ty).clone()
+                    && obj.nominal.is_none()
+                    && !obj.properties.is_empty()
+                {
+                    for p in &mut obj.properties {
+                        if self.store.contains_type_param(p.ty) || self.store.is_gradual(p.ty) {
+                            p.ty = TypeStore::UNKNOWN;
+                        }
+                    }
+                    let erased = self.store.intern(Ty::Object(obj));
+                    let wrapped = self.wrap_chain_demand(&chain, erased, is_opt);
+                    self.record_demanded_ty_for_binding(b, wrapped, env);
                 }
                 continue;
             }

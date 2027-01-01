@@ -586,7 +586,8 @@ pub fn module_summary_with_mode<'db>(
                     }
                 }
                 ResolutionResult::NodeBuiltin(canonical) => {
-                    let node_ns = lyze_types::node_builtin_exports(&canonical);
+                    let node_spec = format!("node:{canonical}");
+                    let node_ns = lyze_types::node_builtin_exports(&node_spec);
                     for (local, exported, _) in specifiers {
                         let ty = node_ns
                             .as_ref()
@@ -633,7 +634,8 @@ pub fn module_summary_with_mode<'db>(
                         }
                     }
                     ResolutionResult::NodeBuiltin(canonical) => {
-                        if let Some(node_ns) = lyze_types::node_builtin_exports(&canonical) {
+                        let node_spec = format!("node:{canonical}");
+                        if let Some(node_ns) = lyze_types::node_builtin_exports(&node_spec) {
                             if let Some(ns_name) = exported {
                                 exports.insert(
                                     ns_name.clone(),

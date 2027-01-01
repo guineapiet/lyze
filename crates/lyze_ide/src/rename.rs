@@ -6,10 +6,14 @@ use lyze_hir::{
     BindingId, BindingKind, HirSourceMap, HirUnit, Pattern, ScriptKind, Stmt, TextSpan,
     html_script_body, html_source_map, html_structure, unit_hir, unit_source_map,
 };
-use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 
 use crate::TextEdit;
 use crate::html_ide::find_html_js_script_at;
+use crate::rename_cross::{
+    collect_cjs_export_obj_ref_spans, collect_cross_file_export_edits,
+    collect_export_names_for_binding, find_cjs_exported_binding, is_import_from_external,
+    is_node_modules_or_dts, resolve_import_rename_target,
+};
 use crate::util::{SymbolTarget, span_contains, span_len, target_at_offset};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,20 +85,12 @@ pub(crate) fn is_valid_js_identifier(name: &str) -> bool {
     !RESERVED_KEYWORDS.contains(&name)
 }
 
-fn is_id_start(ch: char) -> bool {
+pub(crate) fn is_id_start(ch: char) -> bool {
     ch == '$' || ch == '_' || ch.is_alphabetic()
 }
 
-fn is_id_continue(ch: char) -> bool {
+pub(crate) fn is_id_continue(ch: char) -> bool {
     ch == '$' || ch == '_' || ch.is_alphanumeric()
-}
-
-fn is_node_modules_or_dts(db: &dyn Db, file: SourceFile) -> bool {
-    file.kind(db) == FileKind::Dts
-        || file
-            .path(db)
-            .components()
-            .any(|c| c.as_os_str() == "node_modules")
 }
 
 struct RenameOrigin {
@@ -193,37 +189,24 @@ fn has_html_global_decl(db: &dyn Db, html_file: SourceFile, name: &str) -> bool 
     false
 }
 
-fn is_import_from_external(db: &dyn Db, file: SourceFile, hir: &HirUnit, bid: BindingId) -> bool {
-    let Some(binding) = hir.bindings.get(bid.0 as usize) else {
-        return false;
-    };
-    if binding.kind != BindingKind::Import {
-        return false;
-    }
-    let html_host = (file.kind(db) == FileKind::Html).then_some(file);
-    for &stmt_id in &hir.root_stmts {
-        let Stmt::ImportDecl { source, specifiers } = &hir.stmts[stmt_id.0 as usize] else {
-            continue;
-        };
-        if specifiers.iter().any(|s| s.local == bid) {
-            return match resolve_specifier(db, file, source, ResolveMode::Esm, html_host) {
-                ResolutionResult::LocalFile(path) => match db.file_for_path(&path) {
-                    Some(target) => is_node_modules_or_dts(db, target),
-                    None => true,
-                },
-                _ => true,
-            };
-        }
-    }
-    false
-}
-
 pub(crate) fn prepare_rename(
     db: &dyn Db,
     file: SourceFile,
     offset: u32,
 ) -> Option<PrepareRenameResult> {
     let origin = resolve_origin(db, file, offset)?;
+    let raw_text = unit_raw_text(db, file, origin.script_id).unwrap_or("");
+    if let Some(obj_target) = crate::rename_obj::find_local_obj_prop_target(
+        &origin.hir,
+        &origin.source_map,
+        raw_text,
+        origin.local_offset,
+    ) {
+        return Some(PrepareRenameResult {
+            range: obj_target.hit_span.offset_by(origin.base_offset),
+            placeholder: obj_target.prop_name.to_string(),
+        });
+    }
     let target = target_at_offset(&origin.hir, &origin.source_map, origin.local_offset)?;
     match target {
         SymbolTarget::Binding(bid) => {
@@ -265,6 +248,27 @@ pub(crate) fn rename(
         return None;
     }
     let origin = resolve_origin(db, file, offset)?;
+    let raw_text_top = unit_raw_text(db, file, origin.script_id).unwrap_or("");
+    if let Some(obj_target) = crate::rename_obj::find_local_obj_prop_target(
+        &origin.hir,
+        &origin.source_map,
+        raw_text_top,
+        origin.local_offset,
+    ) {
+        let mut edits: BTreeMap<PathBuf, Vec<TextEdit>> = BTreeMap::new();
+        if crate::rename_obj::collect_local_obj_prop_edits(
+            &origin.hir,
+            &origin.source_map,
+            raw_text_top,
+            origin.base_offset,
+            file.path(db).to_path_buf(),
+            &obj_target,
+            new_name,
+            &mut edits,
+        ) {
+            return Some(edits);
+        }
+    }
     let target = target_at_offset(&origin.hir, &origin.source_map, origin.local_offset)?;
     let mut edits: BTreeMap<PathBuf, Vec<TextEdit>> = BTreeMap::new();
 
@@ -286,7 +290,51 @@ pub(crate) fn rename(
 
             if is_top_classic {
                 collect_html_global_edits(db, file, old_name, new_name, &mut edits);
+            } else if binding.kind == BindingKind::Import
+                && let Some((target_file, exported_name)) = resolve_import_rename_target(
+                    db,
+                    file,
+                    &origin.hir,
+                    &origin.source_map,
+                    raw_text,
+                    origin.local_offset,
+                    bid,
+                )
+            {
+                let target_unit = JsUnit::Standalone(target_file);
+                let target_hir = unit_hir(db, target_unit);
+                let target_sm = unit_source_map(db, target_unit);
+                let target_text = target_file.text(db);
+                if let Some(target_bid) =
+                    find_cjs_exported_binding(&target_hir, target_text, &exported_name)
+                {
+                    collect_binding_edits(
+                        target_file.path(db),
+                        &target_hir,
+                        &target_sm,
+                        target_text,
+                        0,
+                        target_bid,
+                        &exported_name,
+                        new_name,
+                        true,
+                        &mut edits,
+                    );
+                }
+                collect_cross_file_export_edits(
+                    db,
+                    target_file,
+                    &exported_name,
+                    new_name,
+                    &mut edits,
+                );
             } else {
+                let export_names = if !origin.is_html {
+                    collect_export_names_for_binding(&origin.hir, &origin.source_map, bid, old_name)
+                } else {
+                    Vec::new()
+                };
+                let rename_cjs_export_key = !export_names.is_empty();
                 collect_binding_edits(
                     file.path(db),
                     &origin.hir,
@@ -296,10 +344,11 @@ pub(crate) fn rename(
                     bid,
                     old_name,
                     new_name,
+                    rename_cjs_export_key,
                     &mut edits,
                 );
-                if !origin.is_html && binding.exported {
-                    collect_cross_file_export_edits(db, file, old_name, new_name, &mut edits);
+                for exp_name in export_names {
+                    collect_cross_file_export_edits(db, file, &exp_name, new_name, &mut edits);
                 }
             }
         }
@@ -385,6 +434,7 @@ fn collect_html_global_edits(
                     decl.binding,
                     old_name,
                     new_name,
+                    false,
                     edits,
                 );
             }
@@ -394,8 +444,15 @@ fn collect_html_global_edits(
                 && r.name.as_ref() == old_name
                 && let Some(&span) = source_map.reference_spans.get(idx)
             {
-                let replacement =
-                    format_ref_replacement(&hir, &source_map, raw_text, span, old_name, new_name);
+                let replacement = format_ref_replacement(
+                    &hir,
+                    &source_map,
+                    raw_text,
+                    span,
+                    old_name,
+                    new_name,
+                    &[],
+                );
                 edits.entry(html_path.clone()).or_default().push(TextEdit {
                     span: span.offset_by(body_span.start),
                     new_text: replacement,
@@ -406,7 +463,7 @@ fn collect_html_global_edits(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_binding_edits(
+pub(crate) fn collect_binding_edits(
     file_path: &Path,
     hir: &HirUnit,
     source_map: &HirSourceMap,
@@ -415,9 +472,15 @@ fn collect_binding_edits(
     bid: BindingId,
     old_name: &str,
     new_name: &str,
+    rename_cjs_export_key: bool,
     edits: &mut BTreeMap<PathBuf, Vec<TextEdit>>,
 ) {
     let shorthand_bindings = collect_shorthand_object_bindings(hir, old_name);
+    let cjs_export_spans = if rename_cjs_export_key {
+        collect_cjs_export_obj_ref_spans(hir, source_map, old_name)
+    } else {
+        Vec::new()
+    };
     if let Some(&span) = source_map.binding_spans.get(bid.0 as usize) {
         let replacement = if shorthand_bindings.contains(&bid)
             && is_shorthand_binding_in_source(raw_text, span)
@@ -438,8 +501,15 @@ fn collect_binding_edits(
         if r.resolved == Some(bid)
             && let Some(&span) = source_map.reference_spans.get(idx)
         {
-            let replacement =
-                format_ref_replacement(hir, source_map, raw_text, span, old_name, new_name);
+            let replacement = format_ref_replacement(
+                hir,
+                source_map,
+                raw_text,
+                span,
+                old_name,
+                new_name,
+                &cjs_export_spans,
+            );
             edits
                 .entry(file_path.to_path_buf())
                 .or_default()
@@ -534,8 +604,15 @@ fn format_ref_replacement(
     span: TextSpan,
     old_name: &str,
     new_name: &str,
+    cjs_export_spans: &[TextSpan],
 ) -> String {
     if is_inside_import_or_export_stmt(hir, source_map, span) {
+        return new_name.to_string();
+    }
+    if cjs_export_spans
+        .iter()
+        .any(|s| span.start >= s.start && span.end <= s.end)
+    {
         return new_name.to_string();
     }
     let start = span.start as usize;
@@ -567,7 +644,7 @@ fn is_inside_import_or_export_stmt(
     for &stmt_id in &hir.root_stmts {
         if matches!(
             hir.stmts.get(stmt_id.0 as usize),
-            Some(Stmt::ImportDecl { .. } | Stmt::ExportNamed { .. })
+            Some(Stmt::ImportDecl { .. } | Stmt::ExportNamed { decl: None, .. })
         ) && let Some(&stmt_span) = source_map.stmt_spans.get(stmt_id.0 as usize)
             && span.start >= stmt_span.start
             && span.end <= stmt_span.end
@@ -607,171 +684,6 @@ fn next_non_ws_byte(raw_text: &str, pos: usize) -> Option<u8> {
             return Some(bytes[i]);
         }
         i += 1;
-    }
-    None
-}
-
-fn collect_cross_file_export_edits(
-    db: &dyn Db,
-    target_file: SourceFile,
-    old_name: &str,
-    new_name: &str,
-    edits: &mut BTreeMap<PathBuf, Vec<TextEdit>>,
-) {
-    let target_path = lyze_db::normalize_path(target_file.path(db));
-    for other in db.all_files() {
-        if other == target_file || is_node_modules_or_dts(db, other) {
-            continue;
-        }
-        if other.kind(db) == FileKind::Html {
-            let structure = html_structure(db, other);
-            let html_sm = html_source_map(db, other);
-            for script in &structure.scripts {
-                if script.in_template || !script.is_inline || script.kind != ScriptKind::Module {
-                    continue;
-                }
-                let Some(body_span) = html_sm
-                    .scripts
-                    .get(script.index as usize)
-                    .and_then(|s| s.body_span)
-                else {
-                    continue;
-                };
-                let sid = ScriptId(script.index);
-                let unit = JsUnit::Embedded {
-                    host: other,
-                    script: sid,
-                };
-                let hir = unit_hir(db, unit);
-                let source_map = unit_source_map(db, unit);
-                let raw_text = html_script_body(db, other, sid).as_deref().unwrap_or("");
-                scan_imports_for_rename(
-                    db,
-                    other,
-                    Some(other),
-                    &target_path,
-                    &hir,
-                    &source_map,
-                    raw_text,
-                    body_span.start,
-                    old_name,
-                    new_name,
-                    edits,
-                );
-            }
-        } else {
-            let unit = JsUnit::Standalone(other);
-            let hir = unit_hir(db, unit);
-            let source_map = unit_source_map(db, unit);
-            let raw_text = other.text(db);
-            scan_imports_for_rename(
-                db,
-                other,
-                None,
-                &target_path,
-                &hir,
-                &source_map,
-                raw_text,
-                0,
-                old_name,
-                new_name,
-                edits,
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_imports_for_rename(
-    db: &dyn Db,
-    from_file: SourceFile,
-    html_host: Option<SourceFile>,
-    target_path: &PathBuf,
-    hir: &HirUnit,
-    source_map: &HirSourceMap,
-    raw_text: &str,
-    base_offset: u32,
-    old_name: &str,
-    new_name: &str,
-    edits: &mut BTreeMap<PathBuf, Vec<TextEdit>>,
-) {
-    for &stmt_id in &hir.root_stmts {
-        let Stmt::ImportDecl { source, specifiers } = &hir.stmts[stmt_id.0 as usize] else {
-            continue;
-        };
-        let ResolutionResult::LocalFile(resolved) =
-            resolve_specifier(db, from_file, source, ResolveMode::Esm, html_host)
-        else {
-            continue;
-        };
-        if &lyze_db::normalize_path(&resolved) != target_path {
-            continue;
-        }
-        let stmt_span = source_map.stmt_spans.get(stmt_id.0 as usize).copied();
-        for spec in specifiers {
-            if spec.imported.as_ref() != old_name {
-                continue;
-            }
-            let local_binding = hir.bindings.get(spec.local.0 as usize);
-            let is_aliased = local_binding.is_some_and(|b| b.name.as_ref() != old_name);
-            if is_aliased {
-                if let Some(span) = stmt_span
-                    && let Some(imp_span) = find_imported_spec_span(raw_text, span, old_name)
-                {
-                    edits
-                        .entry(from_file.path(db).to_path_buf())
-                        .or_default()
-                        .push(TextEdit {
-                            span: imp_span.offset_by(base_offset),
-                            new_text: new_name.to_string(),
-                        });
-                }
-            } else {
-                collect_binding_edits(
-                    from_file.path(db),
-                    hir,
-                    source_map,
-                    raw_text,
-                    base_offset,
-                    spec.local,
-                    old_name,
-                    new_name,
-                    edits,
-                );
-            }
-        }
-    }
-}
-
-fn find_imported_spec_span(
-    raw_text: &str,
-    stmt_span: TextSpan,
-    imported_name: &str,
-) -> Option<TextSpan> {
-    let slice = raw_text.get(stmt_span.start as usize..stmt_span.end as usize)?;
-    let open = slice.find('{')?;
-    let close_rel = slice[open + 1..].find('}')?;
-    let clause_start = open + 1;
-    let clause = &slice[clause_start..clause_start + close_rel];
-
-    let mut offset = 0usize;
-    for part in clause.split(',') {
-        let part_start = clause_start + offset;
-        offset += part.len() + 1;
-        let trimmed_start = part.len() - part.trim_start().len();
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let first_end = trimmed
-            .find(|c: char| !is_id_continue(c))
-            .unwrap_or(trimmed.len());
-        let first_ident = &trimmed[..first_end];
-        if first_ident == imported_name {
-            let abs_start = stmt_span.start as usize + part_start + trimmed_start;
-            let abs_end = abs_start + first_ident.len();
-            return Some(TextSpan::new(abs_start as u32, abs_end as u32));
-        }
     }
     None
 }

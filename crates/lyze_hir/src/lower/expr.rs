@@ -408,6 +408,7 @@ impl<'src> Lowerer<'src> {
                 }
                 Expr::JsxElement
             }
+            Expression::ImportMeta(_) => Expr::ImportMeta,
             _ => Expr::Other,
         };
         self.alloc_expr(lowered, span)

@@ -17,11 +17,14 @@ Every research output must:
 
 ## Workflow
 
-### Step 1 — Frame the Decision & Falsifiable Hypotheses
+### Step 1 — Frame the Decision, Triage External Reports & State Falsifiable Hypotheses
 
 Before searching or coding, write down:
 - **Decision / Ask:** What exact question are we answering, and what milestone or subsystem does it affect?
-- **Candidate Options:** At least two alternatives—**always include *defer / do nothing*** (or keep the current approach in `RESEARCH.md`).
+- **Bug Triage & Anti-Loosening Check (mandatory for bug/dogfood/corpus reports):** Reproduce every reported issue first with `lyze check`, `lyze explain <file>[:<line>:<col>]`, `lyze lsp`, and live V8 (`node -e ...`), then classify it explicitly:
+  - *True Bug:* Fixing it sharpens types, matches ECMA-262/WHATWG/MDN/V8 runtime behavior, or removes a genuine false positive without losing precision.
+  - *Loosening Trap (REJECT):* Any change that would silence an error by weakening required `@param` arity, allowing untyped `[]`/`{}`/literals into rigid `@template T`, relaxing `--strict` unannotated-parameter checks, or degrading types to `Any`/`Dynamic`/`Unknown`.
+- **Candidate Options:** At least two alternatives—**always include *defer / do nothing*** (or reject if the ask is a loosening trap).
 - **Falsifiable Hypotheses:** 2–5 concrete claims that an experiment, inspection, or primary source can prove or disprove (e.g., *"`oxc_parser` recovers enough of `foo.` to identify `foo` as the receiver"*, not *"error recovery is good"*).
 
 ### Step 2 — Alignment Check Against Project Skills & Prior Research
@@ -129,7 +132,8 @@ Do not report back until every box passes:
 - [ ] *Defer / do nothing* was included as a serious option.
 - [ ] Zero unverified crate names, version numbers, feature flags, or API signatures appear in the brief.
 - [ ] Every decision-shaping claim is tagged as `[MEASURED]`, `[INSPECTED]`, or `[INFERRED]`.
-- [ ] For any inference/type-checker/diagnostic investigation or change, `lyze explain <file>[:<line>:<col>]` verified the actual type-flow provenance and `lyze check --stats` / `corpora.sh` verified non-collapse (`concrete %` did not regress to hide errors).
+- [ ] For any inference/type-checker/diagnostic investigation or change, `lyze explain <file>[:<line>:<col>]` verified the actual type-flow provenance, live `node` (V8) verified runtime truth, Loosening Traps were explicitly rejected, and `lyze check --stats` / `corpora.sh` verified non-collapse (`concrete %` did not regress and `any %` did not rise to hide errors).
+- [ ] Every confirmed bug or feature-interaction repro was promoted into a permanent 4-part `cargo test` in `crates/lyze_test/tests/` (exact signature + valid call + negative failing mutation + cross-feature/single-line-JSDoc interaction).
 - [ ] At least one relevant adversarial failure mode was checked (or the blocker is explicitly stated).
 - [ ] Throwaway spikes/scratch files were removed or isolated outside the repo (`git status` clean of scratch artifacts).
 - [ ] Unchecked unknowns and concrete reversal triggers are listed explicitly.

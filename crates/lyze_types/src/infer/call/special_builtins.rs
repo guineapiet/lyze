@@ -324,17 +324,27 @@ impl<'a> InferCtx<'a> {
                 "timeout" => {
                     if let Some(&arg0) = args.first()
                         && let Some(&ms_ty) = arg_tys.first()
-                        && !self.store.is_assignable(ms_ty, TypeStore::NUMBER)
                     {
-                        self.emit(
-                            TypeDiagCode::TypeMismatch,
-                            arg0,
-                            format!(
-                                "Argument of type `{}` is not assignable to parameter of type `number`",
-                                self.store.display(ms_ty)
-                            ),
-                            None,
-                        );
+                        let check =
+                            crate::builtins::exceptions::check_abort_timeout(ms_ty, &self.store);
+                        self.record_range_check(expr_id, check);
+                        if matches!(
+                            check,
+                            crate::builtins::exceptions::RangeCheckResult::AlwaysThrows { .. }
+                        ) {
+                            return Some(TypeStore::NEVER);
+                        }
+                        if !self.store.is_assignable(ms_ty, TypeStore::NUMBER) {
+                            self.emit(
+                                TypeDiagCode::TypeMismatch,
+                                arg0,
+                                format!(
+                                    "Argument of type `{}` is not assignable to parameter of type `number`",
+                                    self.store.display(ms_ty)
+                                ),
+                                None,
+                            );
+                        }
                     }
                     if let Some(nom) = self.store.stdlib_nominal_by_name("TimeoutError")
                         && let Some(timeout_err) = self.store.nominal_instance_ty(nom)
