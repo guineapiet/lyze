@@ -66,7 +66,20 @@ impl<'a> InferCtx<'a> {
         }
         self.in_expected_throw = prev_exp;
         self.record_overload_param_demands(sigs, args, &arg_tys, env);
-        if let Some(matched) = sigs.iter().find(|sig| self.sig_matches_args(sig, &arg_tys)) {
+        if let Some(matched) = sigs.iter().find(|sig| {
+            if self.store.sig_has_type_param(sig) {
+                let mut subst = Vec::new();
+                for (i, &at) in arg_tys.iter().enumerate() {
+                    if let Some(pat) = sig.params.get(i).map(|p| p.ty).or(sig.rest_param) {
+                        self.store.unify_type_param_widen(pat, at, &mut subst);
+                    }
+                }
+                let inst = self.store.substitute_fn_sig(sig, &subst);
+                self.sig_matches_args(&inst, &arg_tys)
+            } else {
+                self.sig_matches_args(sig, &arg_tys)
+            }
+        }) {
             return self.call_matched_overload_sig(
                 expr_id, callee, matched, args, &arg_tys, env, contextual,
             );
@@ -109,7 +122,9 @@ impl<'a> InferCtx<'a> {
                         }
                         return false;
                     };
-                    let ok = if p.optional {
+                    let ok = if self.store.contains_type_param(p.ty) {
+                        true
+                    } else if p.optional {
                         self.store.is_assignable_to_optional(at, p.ty)
                     } else {
                         self.store.is_assignable(at, p.ty)
@@ -126,11 +141,26 @@ impl<'a> InferCtx<'a> {
         }
         let mut cb_sigs = Vec::new();
         for s in compatible {
-            if let Some(p) = s.params.get(cb_idx)
-                && let Some(cs) =
-                    crate::infer::lifecycle::extract_fn_param_sig_hint(p.ty, &self.store)
-            {
-                cb_sigs.push(cs);
+            if let Some(p) = s.params.get(cb_idx) {
+                let p_ty = if self.store.sig_has_type_param(s) {
+                    let mut subst = Vec::new();
+                    for (i, &at) in pass1_tys.iter().enumerate() {
+                        if i != cb_idx
+                            && !matches!(self.store.get(at), Ty::Unknown)
+                            && let Some(sp) = s.params.get(i)
+                        {
+                            self.store.unify_type_param_widen(sp.ty, at, &mut subst);
+                        }
+                    }
+                    self.store.substitute_type_params(p.ty, &subst)
+                } else {
+                    p.ty
+                };
+                if let Some(cs) =
+                    crate::infer::lifecycle::extract_fn_param_sig_hint(p_ty, &self.store)
+                {
+                    cb_sigs.push(cs);
+                }
             }
         }
         if cb_sigs.is_empty() {
@@ -277,10 +307,27 @@ impl<'a> InferCtx<'a> {
         summary_may_names: &[Box<str>],
     ) {
         let mut combined: Vec<Box<str>> = summary_may_names.to_vec();
-        if !sig.throws.is_empty() {
+        if sig.summary.is_none()
+            && matches!(
+                self.call_throws.get(&expr_id),
+                Some(crate::summary::CallThrowInfo::Never)
+            )
+        {
+            return;
+        }
+        let include_ambient = self.options.strict_throws && !sig.ambient_throws.is_empty();
+        let extra_src: Vec<TypeId> = if include_ambient {
+            sig.throws
+                .iter()
+                .chain(sig.ambient_throws.iter())
+                .copied()
+                .collect()
+        } else {
+            sig.throws.clone()
+        };
+        if !extra_src.is_empty() {
             if let Some(summary) = sig.summary.as_deref() {
-                let extra: Vec<TypeId> = sig
-                    .throws
+                let extra: Vec<TypeId> = extra_src
                     .iter()
                     .copied()
                     .filter(|&t| {
@@ -302,9 +349,9 @@ impl<'a> InferCtx<'a> {
                 }
             } else {
                 if let Some((frame, _)) = self.throws_stack.last_mut() {
-                    frame.extend(sig.throws.iter().copied());
+                    frame.extend(extra_src.iter().copied());
                 }
-                let names = self.type_display_names(&sig.throws);
+                let names = self.type_display_names(&extra_src);
                 combined.extend(names.into_iter().map(|s| Box::from(s.as_str())));
             }
         }

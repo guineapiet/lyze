@@ -562,6 +562,9 @@ impl Builder {
                             params,
                             ret: Box::new(StdlibType::Named(name)),
                             type_predicate: None,
+                            throws: Vec::new(),
+                            ambient_throws: Vec::new(),
+                            rejects: Vec::new(),
                         });
                     } else if let Some(prop_name) = property_key_name(&m.key) {
                         let m_name = self.pool.intern(&prop_name);
@@ -585,6 +588,9 @@ impl Builder {
                             params,
                             ret: Box::new(ret),
                             type_predicate,
+                            throws: Vec::new(),
+                            ambient_throws: Vec::new(),
+                            rejects: Vec::new(),
                         });
                         if m.r#static {
                             merge_prop(
@@ -666,10 +672,15 @@ impl Builder {
             }
         }
 
+        let type_param_defaults: Vec<StdlibType> = tps
+            .iter()
+            .map(|t| t.fallback.clone().unwrap_or(StdlibType::Any))
+            .collect();
         let iface = self.interfaces.entry(name).or_insert(StdlibInterface {
             name,
             pack,
             type_param_count,
+            type_param_defaults: type_param_defaults.clone(),
             extends: Vec::new(),
             members: Vec::new(),
             call_sigs: Vec::new(),
@@ -684,6 +695,9 @@ impl Builder {
         }
         if iface.type_param_count == 0 && type_param_count > 0 {
             iface.type_param_count = type_param_count;
+            iface.type_param_defaults = type_param_defaults;
+        } else if iface.type_param_defaults.is_empty() && !type_param_defaults.is_empty() {
+            iface.type_param_defaults = type_param_defaults;
         }
         for ext in extends {
             if !iface.extends.contains(&ext) {
@@ -709,6 +723,9 @@ impl Builder {
                 params: Vec::new(),
                 ret: Box::new(StdlibType::Named(name)),
                 type_predicate: None,
+                throws: Vec::new(),
+                ambient_throws: Vec::new(),
+                rejects: Vec::new(),
             });
         }
         let non_self_props: Vec<StdlibProp> = static_props

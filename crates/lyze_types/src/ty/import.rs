@@ -263,6 +263,11 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
         rest_param: sig.rest_param.as_deref().map(|r| import_ty(store, r)),
         ret: import_ty(store, &sig.ret),
         throws: sig.throws.iter().map(|t| import_ty(store, t)).collect(),
+        ambient_throws: sig
+            .ambient_throws
+            .iter()
+            .map(|t| import_ty(store, t))
+            .collect(),
         rejects: sig.rejects.iter().map(|t| import_ty(store, t)).collect(),
         summary: sig.summary.clone(),
         arity: sig.arity,

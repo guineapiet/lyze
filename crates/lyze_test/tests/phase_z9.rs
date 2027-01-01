@@ -292,6 +292,7 @@ fn z9_cross_module_param_truthy_non_null_fields() {
             rest_param: None,
             ret: Box::new(ExportedTy::Nominal(key)),
             throws: Vec::new(),
+            ambient_throws: Vec::new(),
             rejects: Vec::new(),
             summary: None,
             arity: lyze_types::ArityMode::PlainJs,

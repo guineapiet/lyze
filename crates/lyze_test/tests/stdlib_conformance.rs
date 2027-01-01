@@ -349,3 +349,115 @@ void ctx;
         "unexpected path/assert/window reflection diagnostics: {bad:?}"
     );
 }
+
+#[test]
+fn all_node_v26_public_module_exports_resolve() {
+    let probe = r#"
+import { builtinModules, createRequire } from 'node:module';
+const req = createRequire(import.meta.url);
+const results = [];
+for (const mod of builtinModules) {
+  if (mod.startsWith('node:') || mod.startsWith('_') || mod.includes('/_')) continue;
+  let ns;
+  try {
+    ns = req(mod);
+  } catch {
+    continue;
+  }
+  if (!ns || (typeof ns !== 'object' && typeof ns !== 'function')) continue;
+  const props = [];
+  for (const k of Object.getOwnPropertyNames(ns)) {
+    if (k.startsWith('_') || k === 'default' || k === '__esModule') continue;
+    if (k === 'length' || k === 'name' || k === 'prototype' || k === 'arguments' || k === 'caller') continue;
+    if (!/^[A-Za-z$][A-Za-z0-9_$]*$/.test(k)) continue;
+    props.push(k);
+  }
+  if (props.length > 0) results.push({ mod, props });
+}
+console.log(JSON.stringify(results));
+"#;
+    let out = Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(probe)
+        .output()
+        .expect("run node");
+    assert!(out.status.success(), "node probe failed");
+    let mods: Vec<serde_json::Value> =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("parse json");
+
+    let mut total_exports = 0usize;
+    let mut missing = Vec::new();
+    for entry in &mods {
+        let mod_name = entry["mod"].as_str().expect("mod name");
+        let props = entry["props"].as_array().expect("props array");
+        let mut lines = vec![format!("import * as ns from 'node:{mod_name}';")];
+        for p in props {
+            let pname = p.as_str().expect("prop name");
+            total_exports += 1;
+            lines.push(format!("void ns.{pname};"));
+        }
+        let src = lines.join("\n");
+        let mut db = RootDatabase::default();
+        let file = db.set_file(
+            PathBuf::from(format!("/proj/node_exp_{}.mjs", mod_name.replace('/', "_"))),
+            FileKind::Js,
+            src.as_str(),
+            Durability::LOW,
+        );
+        let diags = check_file_with_options(&db, file, CheckOptions::default());
+        for d in diags {
+            if d.code == "property-not-found" {
+                missing.push(format!("node:{mod_name}: {}", d.message));
+            }
+        }
+    }
+    eprintln!(
+        "Node v26 exports checked: {total_exports} across {} modules, missing={}",
+        mods.len(),
+        missing.len()
+    );
+    assert!(
+        missing.is_empty(),
+        "missing Node v26 exports ({}):\n{}",
+        missing.len(),
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn mdn_exceptions_surface_in_ide_hover_and_dom_pack_materializes() {
+    let cases = [
+        ("fetch('/a');", 0u32, "may reject"),
+        ("function f(s) { atob(s); }", 16u32, "InvalidCharacterError"),
+        ("atob('YQ==');", 0u32, "throws: never"),
+        (
+            "function f(x) { structuredClone(x); }",
+            16u32,
+            "DataCloneError",
+        ),
+        ("JSON.parse('{}');", 5u32, "SyntaxError"),
+        (
+            "localStorage.setItem('a', 'b');",
+            13u32,
+            "QuotaExceededError",
+        ),
+        ("(1.5).toExponential(2);", 6u32, "RangeError"),
+    ];
+    for (src, offset, expected_sub) in cases {
+        let mut db = RootDatabase::default();
+        let file = db.set_file(
+            PathBuf::from("/proj/hover_exc.js"),
+            FileKind::Js,
+            src,
+            Durability::LOW,
+        );
+        let hov = lyze_ide::hover(&db, file, offset)
+            .unwrap_or_else(|| panic!("expected hover for `{src}` at {offset}"));
+        assert!(
+            hov.contents.contains(expected_sub),
+            "expected `{expected_sub}` in hover for `{src}`, got:\n{}",
+            hov.contents
+        );
+    }
+}

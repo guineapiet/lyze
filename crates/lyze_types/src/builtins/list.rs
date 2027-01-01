@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use crate::stdlib_bridge::collect_stdlib_properties;
 use crate::ty::{Ty, TypeId, TypeStore};
 
+use super::iterator::{ITERATOR_PROTO_MEMBERS, extract_iterator_elem, lookup_iterator_member};
 use super::primitives::{
     ARRAY_MEMBERS, BOOLEAN_MEMBERS, FUNCTION_MEMBERS, MAP_MEMBERS, NUMBER_MEMBERS,
     OBJECT_PROTO_MEMBERS, PROMISE_MEMBERS, SET_MEMBERS, STRING_MEMBERS, lookup_array_member,
@@ -158,6 +159,13 @@ fn collect_properties(
             if let Some(nom) = obj.nominal {
                 let nom_name = store.nominal_name(nom).to_owned();
                 merge_stdlib_props(store, &nom_name, out);
+            }
+            if let Some(elem) = extract_iterator_elem(store, &obj) {
+                for &n in ITERATOR_PROTO_MEMBERS {
+                    if let Some(t) = lookup_iterator_member(store, elem, n) {
+                        out.push((n.into(), t));
+                    }
+                }
             }
             if !obj.null_proto {
                 for &n in OBJECT_PROTO_MEMBERS {

@@ -389,10 +389,37 @@ impl TypeStore {
                 self.display_inner(rest, depth, active, jsdoc)
             ));
         }
-        format!(
+        let mut out = format!(
             "({}) => {}",
             params.join(", "),
             self.display_inner(sig.ret, depth, active, jsdoc)
-        )
+        );
+        if !sig.throws.is_empty() || !sig.ambient_throws.is_empty() {
+            let mut names = Vec::with_capacity(sig.throws.len() + sig.ambient_throws.len());
+            for &t in sig.throws.iter().chain(sig.ambient_throws.iter()) {
+                let d = self.display_inner(t, depth + 1, active, jsdoc);
+                if !names.contains(&d) {
+                    names.push(d);
+                }
+            }
+            if !names.is_empty() {
+                out.push_str(" throws ");
+                out.push_str(&names.join(" | "));
+            }
+        }
+        if !sig.rejects.is_empty() {
+            let mut names = Vec::with_capacity(sig.rejects.len());
+            for &t in &sig.rejects {
+                let d = self.display_inner(t, depth + 1, active, jsdoc);
+                if !names.contains(&d) {
+                    names.push(d);
+                }
+            }
+            if !names.is_empty() {
+                out.push_str(" rejects ");
+                out.push_str(&names.join(" | "));
+            }
+        }
+        out
     }
 }

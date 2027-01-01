@@ -185,6 +185,10 @@ impl TypeStore {
                 if !self.is_assignable_inner(sty, dprop.ty, visited, depth + 1) {
                     return false;
                 }
+            } else if crate::builtins::iterator::extract_iterator_elem(self, so).is_some()
+                && crate::builtins::iterator::ITERATOR_PROTO_MEMBERS.contains(&dprop.name.as_ref())
+            {
+                continue;
             } else if let Some(idx_ty) = so.string_index {
                 if !self.is_assignable_inner(idx_ty, dprop.ty, visited, depth + 1) {
                     return false;

@@ -75,6 +75,9 @@ pub struct StdlibFnSig {
     pub params: Vec<StdlibParam>,
     pub ret: Box<StdlibType>,
     pub type_predicate: Option<(u8, Option<Box<StdlibType>>, bool)>,
+    pub throws: Vec<u32>,
+    pub ambient_throws: Vec<u32>,
+    pub rejects: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +95,7 @@ pub struct StdlibInterface {
     pub name: u32,
     pub pack: StdlibPack,
     pub type_param_count: u8,
+    pub type_param_defaults: Vec<StdlibType>,
     pub extends: Vec<u32>,
     pub members: Vec<StdlibMember>,
     pub call_sigs: Vec<StdlibFnSig>,

@@ -179,6 +179,9 @@ pub(in crate::infer) fn is_sync_callback_call(callee_prop: Option<&str>) -> bool
             | "replace"
             | "replaceAll"
             | "from"
+            | "try"
+            | "groupBy"
+            | "getOrInsertComputed"
     )
 }
 

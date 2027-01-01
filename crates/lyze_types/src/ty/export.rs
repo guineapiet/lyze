@@ -27,6 +27,7 @@ pub struct ExportedFnSig {
     pub rest_param: Option<Box<ExportedTy>>,
     pub ret: Box<ExportedTy>,
     pub throws: Vec<ExportedTy>,
+    pub ambient_throws: Vec<ExportedTy>,
     pub rejects: Vec<ExportedTy>,
     pub summary: Option<Arc<ExportedFnSummary>>,
     pub arity: ArityMode,

@@ -325,6 +325,31 @@ impl<'a> SummaryCompiler<'a> {
                 arg_syms.push(s);
                 cur_guard = next_g;
             }
+            if matches!(prop.as_ref(), "take" | "drop")
+                && let Some(&limit_sym) = arg_syms.first()
+            {
+                let zero_sym = self.intern_const(ExportedTy::NumberLiteral(0.0_f64.to_bits()));
+                let is_neg = self.bdd.atom(super::super::ir::GuardAtom::RelCmp {
+                    mask: crate::domain::CmpMask::lt(),
+                    lhs: limit_sym,
+                    rhs: zero_sym,
+                });
+                let is_nan = self.bdd.atom(super::super::ir::GuardAtom::InNumDomain {
+                    sym: limit_sym,
+                    domain: NumDomain::explicit_nan(),
+                });
+                let bad_limit = self.bdd.or(is_neg, is_nan);
+                let throw_guard = self.bdd.and(cur_guard, bad_limit);
+                if !self.bdd.is_false(throw_guard) {
+                    self.push_throw(
+                        throw_guard,
+                        super::super::ir::ErrShape::Nominal("RangeError".into()),
+                        ThrowKind::DomainFailure,
+                    );
+                    let ok_limit = self.bdd.not(bad_limit);
+                    cur_guard = self.bdd.and(cur_guard, ok_limit);
+                }
+            }
             if matches!(
                 prop.as_ref(),
                 "startsWith" | "endsWith" | "includes" | "trim" | "test"

@@ -6,6 +6,7 @@ use oxc_ast::ast::{
     TSTypePredicateName,
 };
 
+use crate::gen_types_tp::substitute_return_only_tps;
 use crate::model::{
     DefLoc, StdlibFnSig, StdlibMember, StdlibParam, StdlibProp, StdlibSourceFile, StdlibType,
 };
@@ -72,14 +73,18 @@ pub(crate) fn extend_type_params(
 pub(crate) fn lower_function_sig(pool: &mut StringPool, func: &Function<'_>) -> StdlibFnSig {
     let tps = extend_type_params(pool, &[], func.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &func.params, &tps);
-    let (ret, type_predicate) = match func.return_type.as_ref() {
+    let (mut ret, mut type_predicate) = match func.return_type.as_ref() {
         Some(r) => lower_return_type(pool, &r.type_annotation, &func.params, &tps),
         None => (StdlibType::Void, None),
     };
+    substitute_return_only_tps(&params, &mut ret, &mut type_predicate, &tps, 0);
     StdlibFnSig {
         params,
         ret: Box::new(ret),
         type_predicate,
+        throws: Vec::new(),
+        ambient_throws: Vec::new(),
+        rejects: Vec::new(),
     }
 }
 
@@ -90,14 +95,24 @@ pub(crate) fn lower_method_sig(
 ) -> StdlibFnSig {
     let tps = extend_type_params(pool, outer_tps, method.type_parameters.as_deref(), false);
     let params = lower_formal_params(pool, &method.params, &tps);
-    let (ret, type_predicate) = match method.return_type.as_ref() {
+    let (mut ret, mut type_predicate) = match method.return_type.as_ref() {
         Some(r) => lower_return_type(pool, &r.type_annotation, &method.params, &tps),
         None => (StdlibType::Any, None),
     };
+    substitute_return_only_tps(
+        &params,
+        &mut ret,
+        &mut type_predicate,
+        &tps,
+        outer_tps.len(),
+    );
     StdlibFnSig {
         params,
         ret: Box::new(ret),
         type_predicate,
+        throws: Vec::new(),
+        ambient_throws: Vec::new(),
+        rejects: Vec::new(),
     }
 }
 
@@ -326,12 +341,22 @@ pub(crate) fn lower_ts_type_with_ctx(
         TSType::TSFunctionType(f) => {
             let inner_tps = extend_type_params(pool, tps, f.type_parameters.as_deref(), false);
             let params = lower_formal_params(pool, &f.params, &inner_tps);
-            let (ret, type_predicate) =
+            let (mut ret, mut type_predicate) =
                 lower_return_type(pool, &f.return_type.type_annotation, &f.params, &inner_tps);
+            substitute_return_only_tps(
+                &params,
+                &mut ret,
+                &mut type_predicate,
+                &inner_tps,
+                tps.len(),
+            );
             StdlibType::Fn(StdlibFnSig {
                 params,
                 ret: Box::new(ret),
                 type_predicate,
+                throws: Vec::new(),
+                ambient_throws: Vec::new(),
+                rejects: Vec::new(),
             })
         }
         TSType::TSTypeLiteral(lit) => lower_type_literal(pool, lit, ctx, tps),
@@ -458,6 +483,9 @@ fn lower_type_literal(
                     params,
                     ret: Box::new(ret),
                     type_predicate: None,
+                    throws: Vec::new(),
+                    ambient_throws: Vec::new(),
+                    rejects: Vec::new(),
                 });
             }
             TSSignature::TSIndexSignature(idx) => {
@@ -513,12 +541,9 @@ fn lower_type_ref(
     }
     if let Some(args) = type_args {
         match name.as_str() {
-            "Readonly" | "Partial" | "Required" => {
+            "Readonly" | "Partial" | "Required" | "Awaited" | "NoInfer" => {
                 if let Some(first) = args.params.first() {
-                    let inner = lower_ts_type(pool, first, tps);
-                    if matches!(inner, StdlibType::TypeParam(_)) {
-                        return inner;
-                    }
+                    return lower_ts_type(pool, first, tps);
                 }
             }
             "Array" | "ReadonlyArray" => {

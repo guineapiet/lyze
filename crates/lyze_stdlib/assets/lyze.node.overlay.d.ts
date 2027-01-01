@@ -778,3 +778,127 @@ declare module "node:zlib" {
   function crc32c(...args: any[]): any;
   const codes: any;
 }
+
+declare module "node:crypto" {
+  function prng(size: number, callback?: (err: Error | null, buf: Buffer) => void): Buffer;
+  function rng(size: number, callback?: (err: Error | null, buf: Buffer) => void): Buffer;
+}
+declare module "node:events" {
+  const kMaxEventTargetListeners: symbol;
+  const kMaxEventTargetListenersWarned: symbol;
+}
+declare module "node:module" {
+  const wrapper: [string, string];
+}
+declare module "node:repl" {
+  const builtinModules: string[];
+}
+declare module "node:zlib" {
+  const Z_NO_FLUSH: number;
+  const Z_PARTIAL_FLUSH: number;
+  const Z_SYNC_FLUSH: number;
+  const Z_FULL_FLUSH: number;
+  const Z_FINISH: number;
+  const Z_BLOCK: number;
+  const Z_OK: number;
+  const Z_STREAM_END: number;
+  const Z_NEED_DICT: number;
+  const Z_ERRNO: number;
+  const Z_STREAM_ERROR: number;
+  const Z_DATA_ERROR: number;
+  const Z_MEM_ERROR: number;
+  const Z_BUF_ERROR: number;
+  const Z_VERSION_ERROR: number;
+  const Z_NO_COMPRESSION: number;
+  const Z_BEST_SPEED: number;
+  const Z_BEST_COMPRESSION: number;
+  const Z_DEFAULT_COMPRESSION: number;
+  const Z_FILTERED: number;
+  const Z_HUFFMAN_ONLY: number;
+  const Z_RLE: number;
+  const Z_FIXED: number;
+  const Z_DEFAULT_STRATEGY: number;
+  const ZLIB_VERNUM: number;
+  const DEFLATE: number;
+  const INFLATE: number;
+  const GZIP: number;
+  const GUNZIP: number;
+  const DEFLATERAW: number;
+  const INFLATERAW: number;
+  const UNZIP: number;
+  const ZSTD_DECOMPRESS: number;
+  const ZSTD_COMPRESS: number;
+  const Z_MIN_WINDOWBITS: number;
+  const Z_MAX_WINDOWBITS: number;
+  const Z_DEFAULT_WINDOWBITS: number;
+  const Z_MIN_CHUNK: number;
+  const Z_MAX_CHUNK: number;
+  const Z_DEFAULT_CHUNK: number;
+  const Z_MIN_MEMLEVEL: number;
+  const Z_MAX_MEMLEVEL: number;
+  const Z_DEFAULT_MEMLEVEL: number;
+  const Z_MIN_LEVEL: number;
+  const Z_MAX_LEVEL: number;
+  const Z_DEFAULT_LEVEL: number;
+  const ZSTD_e_continue: number;
+  const ZSTD_e_flush: number;
+  const ZSTD_e_end: number;
+  const ZSTD_fast: number;
+  const ZSTD_dfast: number;
+  const ZSTD_greedy: number;
+  const ZSTD_lazy: number;
+  const ZSTD_lazy2: number;
+  const ZSTD_btlazy2: number;
+  const ZSTD_btopt: number;
+  const ZSTD_btultra: number;
+  const ZSTD_btultra2: number;
+  const ZSTD_c_compressionLevel: number;
+  const ZSTD_c_windowLog: number;
+  const ZSTD_c_hashLog: number;
+  const ZSTD_c_chainLog: number;
+  const ZSTD_c_searchLog: number;
+  const ZSTD_c_minMatch: number;
+  const ZSTD_c_targetLength: number;
+  const ZSTD_c_strategy: number;
+  const ZSTD_c_enableLongDistanceMatching: number;
+  const ZSTD_c_ldmHashLog: number;
+  const ZSTD_c_ldmMinMatch: number;
+  const ZSTD_c_ldmBucketSizeLog: number;
+  const ZSTD_c_ldmHashRateLog: number;
+  const ZSTD_c_contentSizeFlag: number;
+  const ZSTD_c_checksumFlag: number;
+  const ZSTD_c_dictIDFlag: number;
+  const ZSTD_c_nbWorkers: number;
+  const ZSTD_c_jobSize: number;
+  const ZSTD_c_overlapLog: number;
+  const ZSTD_d_windowLogMax: number;
+  const ZSTD_CLEVEL_DEFAULT: number;
+  const ZSTD_error_no_error: number;
+  const ZSTD_error_GENERIC: number;
+  const ZSTD_error_prefix_unknown: number;
+  const ZSTD_error_version_unsupported: number;
+  const ZSTD_error_frameParameter_unsupported: number;
+  const ZSTD_error_frameParameter_windowTooLarge: number;
+  const ZSTD_error_corruption_detected: number;
+  const ZSTD_error_checksum_wrong: number;
+  const ZSTD_error_literals_headerWrong: number;
+  const ZSTD_error_dictionary_corrupted: number;
+  const ZSTD_error_dictionary_wrong: number;
+  const ZSTD_error_dictionaryCreation_failed: number;
+  const ZSTD_error_parameter_unsupported: number;
+  const ZSTD_error_parameter_combination_unsupported: number;
+  const ZSTD_error_parameter_outOfBound: number;
+  const ZSTD_error_tableLog_tooLarge: number;
+  const ZSTD_error_maxSymbolValue_tooLarge: number;
+  const ZSTD_error_maxSymbolValue_tooSmall: number;
+  const ZSTD_error_stabilityCondition_notRespected: number;
+  const ZSTD_error_stage_wrong: number;
+  const ZSTD_error_init_missing: number;
+  const ZSTD_error_memory_allocation: number;
+  const ZSTD_error_workSpace_tooSmall: number;
+  const ZSTD_error_dstSize_tooSmall: number;
+  const ZSTD_error_srcSize_wrong: number;
+  const ZSTD_error_dstBuffer_null: number;
+  const ZSTD_error_noForwardProgress_destFull: number;
+  const ZSTD_error_noForwardProgress_inputEmpty: number;
+}

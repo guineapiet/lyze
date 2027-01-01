@@ -61,11 +61,30 @@ pub(super) fn convert_fn_sig_subst(
     tp_args: &[TypeId],
     self_ty: Option<TypeId>,
 ) -> FnSig {
+    convert_fn_sig_inner(store, sig, depth, tp_args, self_ty, false)
+}
+
+fn convert_fn_sig_inner(
+    store: &mut TypeStore,
+    sig: &StdlibFnSig,
+    depth: u8,
+    tp_args: &[TypeId],
+    self_ty: Option<TypeId>,
+    is_nested_fn: bool,
+) -> FnSig {
     let reg = StdlibRegistry::global();
     let mut params = Vec::with_capacity(sig.params.len());
     let mut rest_param = None;
     for p in &sig.params {
-        let ty = convert_stdlib_type_subst(store, &p.ty, depth + 1, tp_args, self_ty);
+        let ty = if matches!(p.ty, StdlibType::Any) {
+            TypeStore::UNKNOWN
+        } else if p.is_rest
+            && matches!(p.ty, StdlibType::Array(ref inner) if matches!(inner.as_ref(), StdlibType::Any))
+        {
+            store.array(TypeStore::UNKNOWN)
+        } else {
+            convert_stdlib_type_subst(store, &p.ty, depth + 1, tp_args, self_ty)
+        };
         if p.is_rest {
             let elem = match store.get(ty).clone() {
                 Ty::Array(e) => e,
@@ -91,11 +110,139 @@ pub(super) fn convert_fn_sig_subst(
                 .map(|t| convert_stdlib_type_subst(store, t, depth + 1, tp_args, self_ty));
             (*idx, mapped, *is_asserts)
         });
+    if !is_nested_fn {
+        let tp_base = tp_args.len().min(32) as u8;
+        let mut max_tp: Option<u8> = None;
+        for p in &sig.params {
+            scan_max_tp(&p.ty, tp_base, 0, &mut max_tp);
+        }
+        scan_max_tp(&sig.ret, tp_base, 0, &mut max_tp);
+        if let Some((_, Some(pred_ty), _)) = &sig.type_predicate {
+            scan_max_tp(pred_ty, tp_base, 0, &mut max_tp);
+        }
+        if let Some(m) = max_tp {
+            out.tp_base = tp_base;
+            out.tp_count = m.saturating_sub(tp_base).saturating_add(1);
+        }
+    }
+    let resolve_errs = |store: &TypeStore, ids: &[u32]| -> Vec<TypeId> {
+        let mut res = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let name = reg.str_at(id);
+            if let Some(nom) = store.stdlib_nominal_by_name(name)
+                && let Some(inst) = store.nominal_instance_ty(nom)
+            {
+                res.push(inst);
+            }
+        }
+        res
+    };
+    if !sig.throws.is_empty() {
+        out.throws = resolve_errs(store, &sig.throws);
+    }
+    if !sig.ambient_throws.is_empty() {
+        out.ambient_throws = resolve_errs(store, &sig.ambient_throws);
+    }
+    if !sig.rejects.is_empty() {
+        out.rejects = resolve_errs(store, &sig.rejects);
+    }
     out
+}
+
+fn scan_max_tp(ty: &StdlibType, tp_base: u8, depth: u8, out: &mut Option<u8>) {
+    if depth > MAX_TYPE_DEPTH {
+        return;
+    }
+    match ty {
+        StdlibType::TypeParam(idx) => {
+            if *idx >= tp_base && *idx < 32 {
+                *out = Some(out.map_or(*idx, |prev| prev.max(*idx)));
+            }
+        }
+        StdlibType::Array(inner)
+        | StdlibType::Promise(inner)
+        | StdlibType::IndexRecord(inner)
+        | StdlibType::KeyOf(inner) => scan_max_tp(inner, tp_base, depth + 1, out),
+        StdlibType::Map(k, v) => {
+            scan_max_tp(k, tp_base, depth + 1, out);
+            scan_max_tp(v, tp_base, depth + 1, out);
+        }
+        StdlibType::Set(v) => scan_max_tp(v, tp_base, depth + 1, out),
+        StdlibType::Tuple(items) | StdlibType::Union(items) => {
+            for t in items {
+                scan_max_tp(t, tp_base, depth + 1, out);
+            }
+        }
+        StdlibType::NamedArgs(_, args) => {
+            for a in args {
+                scan_max_tp(a, tp_base, depth + 1, out);
+            }
+        }
+        StdlibType::Object(props) => {
+            for p in props {
+                scan_max_tp(&p.ty, tp_base, depth + 1, out);
+            }
+        }
+        StdlibType::CtorObject {
+            props,
+            call_sigs,
+            ctor_sigs,
+        } => {
+            for p in props {
+                scan_max_tp(&p.ty, tp_base, depth + 1, out);
+            }
+            for s in call_sigs.iter().chain(ctor_sigs.iter()) {
+                for p in &s.params {
+                    scan_max_tp(&p.ty, tp_base, depth + 1, out);
+                }
+                scan_max_tp(&s.ret, tp_base, depth + 1, out);
+            }
+        }
+        StdlibType::Fn(s) => {
+            for p in &s.params {
+                scan_max_tp(&p.ty, tp_base, depth + 1, out);
+            }
+            scan_max_tp(&s.ret, tp_base, depth + 1, out);
+        }
+        StdlibType::Overloaded(sigs) => {
+            for s in sigs {
+                for p in &s.params {
+                    scan_max_tp(&p.ty, tp_base, depth + 1, out);
+                }
+                scan_max_tp(&s.ret, tp_base, depth + 1, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(crate) fn convert_stdlib_type(store: &mut TypeStore, ty: &StdlibType, depth: u8) -> TypeId {
     convert_stdlib_type_subst(store, ty, depth, &[], None)
+}
+
+pub(super) fn pad_iface_tp_args(
+    store: &mut TypeStore,
+    iface: &lyze_stdlib::model::StdlibInterface,
+    args: &[TypeId],
+    depth: u8,
+    self_ty: Option<TypeId>,
+) -> Vec<TypeId> {
+    let target = iface.type_param_count as usize;
+    if args.len() >= target {
+        return args.to_vec();
+    }
+    let mut full = Vec::with_capacity(target);
+    full.extend_from_slice(args);
+    for i in args.len()..target {
+        let def_ty = match iface.type_param_defaults.get(i) {
+            Some(dt) if !matches!(dt, StdlibType::Any) => {
+                convert_stdlib_type_subst(store, dt, depth + 1, &[], self_ty)
+            }
+            _ => TypeStore::DYNAMIC_UNRESOLVED,
+        };
+        full.push(def_ty);
+    }
+    full
 }
 
 pub(super) fn convert_stdlib_type_with_self(
@@ -166,7 +313,7 @@ pub(super) fn convert_stdlib_type_subst(
             store.union(converted)
         }
         StdlibType::Fn(sig) => {
-            let converted = convert_fn_sig_subst(store, sig, depth + 1, tp_args, self_ty);
+            let converted = convert_fn_sig_inner(store, sig, depth + 1, tp_args, self_ty, true);
             store.function(converted)
         }
         StdlibType::Overloaded(sigs) => {
@@ -259,10 +406,15 @@ pub(super) fn convert_stdlib_type_subst(
                 .collect();
             convert_named(store, reg.str_at(*id), &converted_args, depth, self_ty)
         }
-        StdlibType::TypeParam(idx) => tp_args
-            .get(*idx as usize)
-            .copied()
-            .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED),
+        StdlibType::TypeParam(idx) => {
+            if let Some(&mapped) = tp_args.get(*idx as usize) {
+                mapped
+            } else if *idx < 32 {
+                store.intern(Ty::TypeParam(*idx))
+            } else {
+                TypeStore::DYNAMIC_UNRESOLVED
+            }
+        }
     }
 }
 
@@ -297,14 +449,28 @@ fn convert_named(
 ) -> TypeId {
     if matches!(
         name,
-        "Iterable" | "AsyncIterable" | "IterableIterator" | "AsyncIterableIterator" | "ArrayLike"
+        "Iterable"
+            | "AsyncIterable"
+            | "IterableIterator"
+            | "AsyncIterableIterator"
+            | "IteratorObject"
+            | "AsyncIteratorObject"
+            | "Generator"
+            | "AsyncGenerator"
+            | "Iterator"
+            | "ArrayLike"
     ) {
         let elem = args.first().copied().unwrap_or(TypeStore::UNKNOWN);
         return match name {
             "Iterable" => store.make_iterable(elem),
             "AsyncIterable" => store.make_async_iterable(elem),
-            "IterableIterator" => store.make_iterable_iterator(elem),
-            "AsyncIterableIterator" => store.make_async_iterable_iterator(elem),
+            "Iterator" => store.make_iterator(elem),
+            "IterableIterator" | "IteratorObject" | "Generator" => {
+                store.make_iterable_iterator(elem)
+            }
+            "AsyncIterableIterator" | "AsyncIteratorObject" | "AsyncGenerator" => {
+                store.make_async_iterable_iterator(elem)
+            }
             "ArrayLike" => {
                 let len_ty = store.refined_number(NumDomain::non_negative_int());
                 store.object_with_init(
@@ -410,10 +576,11 @@ fn convert_named(
             let nom = store.stdlib_nominal_by_name(name);
             return store.object_with_init(props, None, Some(elem), nom, Vec::new(), false);
         }
+        let full_args = pad_iface_tp_args(store, iface, args, depth, self_ty);
         let mut props = Vec::with_capacity(iface.members.len());
         for m in &iface.members {
             let m_name = reg.str_at(m.name);
-            let base_ty = convert_stdlib_type_subst(store, &m.ty, depth + 1, args, self_ty);
+            let base_ty = convert_stdlib_type_subst(store, &m.ty, depth + 1, &full_args, self_ty);
             props.push(PropTy {
                 name: m_name.into(),
                 ty: with_optional(store, base_ty, m.optional),
@@ -425,11 +592,11 @@ fn convert_named(
         let str_idx = iface
             .string_index_sig
             .as_ref()
-            .map(|t| convert_stdlib_type_subst(store, t, depth + 1, args, self_ty));
+            .map(|t| convert_stdlib_type_subst(store, t, depth + 1, &full_args, self_ty));
         let num_idx = iface
             .number_index_sig
             .as_ref()
-            .map(|t| convert_stdlib_type_subst(store, t, depth + 1, args, self_ty));
+            .map(|t| convert_stdlib_type_subst(store, t, depth + 1, &full_args, self_ty));
         let is_open = matches!(iface.string_index_sig, Some(StdlibType::Any));
         let is_nominal_iface = !iface.ctor_sigs.is_empty()
             || iface
@@ -453,7 +620,50 @@ fn convert_named(
         return ensure_stdlib_nominal(store, name);
     }
     if let Some(alias) = reg.lookup_alias(name) {
+        if args.is_empty() && stdlib_type_mentions_name(&alias.ty, reg, name, 0) {
+            let nom = store
+                .stdlib_nominal_by_name(name)
+                .unwrap_or_else(|| store.new_stdlib_nominal(name, None));
+            let placeholder = store.object_full(Vec::new(), None, Some(nom));
+            store.set_nominal_instance_ty(nom, placeholder);
+            let converted = convert_stdlib_type_subst(store, &alias.ty, depth + 1, args, self_ty);
+            store.set_nominal_instance_ty(nom, converted);
+            return converted;
+        }
         return convert_stdlib_type_subst(store, &alias.ty, depth + 1, args, self_ty);
     }
     TypeStore::DYNAMIC_UNRESOLVED
+}
+
+fn stdlib_type_mentions_name(
+    ty: &StdlibType,
+    reg: &StdlibRegistry,
+    target: &str,
+    depth: u8,
+) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    match ty {
+        StdlibType::Named(id) => reg.str_at(*id) == target,
+        StdlibType::NamedArgs(id, args) => {
+            reg.str_at(*id) == target
+                || args
+                    .iter()
+                    .any(|a| stdlib_type_mentions_name(a, reg, target, depth + 1))
+        }
+        StdlibType::Array(inner)
+        | StdlibType::Promise(inner)
+        | StdlibType::IndexRecord(inner)
+        | StdlibType::KeyOf(inner)
+        | StdlibType::Set(inner) => stdlib_type_mentions_name(inner, reg, target, depth + 1),
+        StdlibType::Map(k, v) => {
+            stdlib_type_mentions_name(k, reg, target, depth + 1)
+                || stdlib_type_mentions_name(v, reg, target, depth + 1)
+        }
+        StdlibType::Tuple(items) | StdlibType::Union(items) => items
+            .iter()
+            .any(|t| stdlib_type_mentions_name(t, reg, target, depth + 1)),
+        _ => false,
+    }
 }

@@ -3,6 +3,7 @@ use crate::stdlib_bridge::materialize_stdlib_member;
 use crate::ty::{Ty, TypeId, TypeStore};
 
 use super::exceptions::apply_member_effects;
+use super::iterator::{extract_iterator_elem, lookup_iterator_member};
 use super::primitives::{
     lookup_array_member, lookup_boolean_member, lookup_map_member, lookup_number_member,
     lookup_object_proto_member, lookup_promise_member, lookup_set_member, lookup_string_member,
@@ -184,6 +185,11 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
                 && let Some(num_ty) = obj.number_index
             {
                 return Some(num_ty);
+            }
+            if let Some(elem) = extract_iterator_elem(store, &obj)
+                && let Some(mty) = lookup_iterator_member(store, elem, prop_name)
+            {
+                return Some(mty);
             }
             if obj.null_proto {
                 None

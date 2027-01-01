@@ -217,7 +217,7 @@ fn promise_rejections_and_builtin_sync_throws() {
     );
 
     let (_, res_sync_bad) = infer_js(
-        "function parseRaw(raw) { return JSON.parse(raw); }\nconst data = parseRaw('{}');\nconst dec = atob('YQ==');\nconst u = new URL('https://example.com');\nconst c = structuredClone({ a: 1 });\nconst d = decodeURI('%20');\nlocalStorage.setItem('k', 'v');\nconsole.log(data, dec, u, c, d);\n",
+        "function parseRaw(raw) { return JSON.parse(raw); }\nconst raw = globalThis.raw;\nconst unk = globalThis.unk;\nconst data = parseRaw('{}');\nconst dec = atob(raw);\nconst u = new URL(raw);\nconst c = structuredClone(unk);\nconst d = decodeURI(raw);\nlocalStorage.setItem('k', 'v');\nconst okJson = JSON.parse('{\"a\":1}');\nconst okRaw = JSON.rawJSON('123');\nconst okClone = structuredClone({ a: 1 });\nconsole.log(data, dec, u, c, d, okJson, okRaw, okClone);\n",
         InferOptions::default(),
     );
     assert_eq!(res_sync_bad.diagnostics.len(), 6);

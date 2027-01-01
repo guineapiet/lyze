@@ -475,4 +475,81 @@ impl<'a> InferCtx<'a> {
         }
         self.store.intern(Ty::Map(cur_k, cur_v))
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_infer_map_get_or_insert_computed(
+        &mut self,
+        callee: ExprId,
+        receiver: ExprId,
+        alloc: Option<crate::heap::AllocId>,
+        key_ty: TypeId,
+        val_ty: TypeId,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let k_ty = self.infer_expr(args[0], env, None);
+        let ctx_sig = crate::ty::FnSig::simple(
+            vec![crate::ty::ParamTy {
+                name: "key".into(),
+                ty: k_ty,
+                optional: false,
+            }],
+            None,
+            val_ty,
+        );
+        let cb_ty = if let Expr::Function(func) = self.hir.exprs[args[1].0 as usize].clone() {
+            let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
+            self.record_expr(args[1], ty)
+        } else {
+            let ctx_cb = self.store.function(ctx_sig);
+            self.infer_expr(args[1], env, Some(ctx_cb))
+        };
+        let cb_ret = match self.store.get(cb_ty) {
+            Ty::Callable(c) => c.call_sigs.first().map(|s| s.ret).unwrap_or(val_ty),
+            _ => val_ty,
+        };
+        let k_is_ph = self.store.is_gradual(key_ty)
+            || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown);
+        let v_is_ph = self.store.is_gradual(val_ty)
+            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown);
+        let wk = self.store.widen_union_literals(k_ty);
+        let next_k = if k_is_ph {
+            wk
+        } else {
+            self.store.union([key_ty, wk])
+        };
+        let wv = self.store.widen_union_literals(cb_ret);
+        let next_v = if v_is_ph {
+            wv
+        } else {
+            self.store.union([val_ty, wv])
+        };
+        let evolved = self.store.intern(Ty::Map(next_k, next_v));
+        if let Some(a) = alloc {
+            if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
+                cf.record_val_ty(next_v, &mut self.store);
+            }
+            env.heap_mut().bump_rev(a);
+            self.heap_mut_log
+                .push(super::super::lifecycle::HeapMutLogEntry { alloc: a });
+        }
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && !self.annotated_var_types.contains_key(&b)
+            && !matches!(
+                self.hir.bindings[b.0 as usize].kind,
+                lyze_hir::BindingKind::Param
+            )
+            && !self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some())
+        {
+            self.define_binding_both(env, b, evolved);
+            self.record_expr(receiver, evolved);
+        }
+        if let Some(mty) =
+            crate::builtins::lookup_member_on_type(&mut self.store, evolved, "getOrInsertComputed")
+        {
+            self.record_expr(callee, mty);
+        }
+        next_v
+    }
 }

@@ -133,8 +133,16 @@ impl<'a> InferCtx<'a> {
                     .summary
                     .as_ref()
                     .is_some_and(|s| summary_calls_param(s, i, 0));
+                let pat_has_tp_ret = pat.is_some_and(|p| match self.store.get(p) {
+                    Ty::Callable(c) => c
+                        .call_sigs
+                        .first()
+                        .is_some_and(|s| self.store.contains_type_param(s.ret)),
+                    _ => false,
+                });
                 let at = if is_deferred_call
                     && !callee_is_sync_param
+                    && !pat_has_tp_ret
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
                     let ctx_sig = ctx.and_then(|c| {
@@ -148,7 +156,7 @@ impl<'a> InferCtx<'a> {
                         is_entrypoint_call,
                     );
                     self.record_expr(a, ty)
-                } else if callee_is_sync_param
+                } else if (callee_is_sync_param || pat_has_tp_ret)
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
                     let ctx_sig = ctx.and_then(|c| {

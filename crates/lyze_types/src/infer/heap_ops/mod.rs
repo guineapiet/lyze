@@ -225,6 +225,30 @@ impl<'a> InferCtx<'a> {
                         callee, receiver, alloc, key_ty, val_ty, &call_args, env,
                     ));
                 }
+                "getOrInsert" if args.len() >= 2 => {
+                    let call_args: Vec<lyze_hir::CallArg> =
+                        args.iter().map(|&a| lyze_hir::CallArg::Expr(a)).collect();
+                    let evolved = self.try_infer_map_set(
+                        callee, receiver, alloc, key_ty, val_ty, &call_args, env,
+                    );
+                    let ret_v = match self.store.get(evolved) {
+                        Ty::Map(_, v) => *v,
+                        _ => val_ty,
+                    };
+                    if let Some(mty) = crate::builtins::lookup_member_on_type(
+                        &mut self.store,
+                        evolved,
+                        "getOrInsert",
+                    ) {
+                        self.record_expr(callee, mty);
+                    }
+                    return Some(ret_v);
+                }
+                "getOrInsertComputed" if args.len() >= 2 => {
+                    return Some(self.try_infer_map_get_or_insert_computed(
+                        callee, receiver, alloc, key_ty, val_ty, args, env,
+                    ));
+                }
                 "get" if !args.is_empty() => {
                     let _ = self.infer_expr(args[0], env, None);
                     if let Some(a) = alloc

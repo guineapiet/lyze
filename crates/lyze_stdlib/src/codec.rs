@@ -219,6 +219,19 @@ impl Writer {
                 }
             }
         }
+        let effects_tag = u8::from(!sig.throws.is_empty())
+            | (u8::from(!sig.ambient_throws.is_empty()) << 1)
+            | (u8::from(!sig.rejects.is_empty()) << 2);
+        self.write_u8(effects_tag);
+        if (effects_tag & 1) != 0 {
+            self.write_vec(&sig.throws, |w, &id| w.write_u32_varint(id));
+        }
+        if (effects_tag & 2) != 0 {
+            self.write_vec(&sig.ambient_throws, |w, &id| w.write_u32_varint(id));
+        }
+        if (effects_tag & 4) != 0 {
+            self.write_vec(&sig.rejects, |w, &id| w.write_u32_varint(id));
+        }
     }
 
     fn write_member(&mut self, m: &StdlibMember) {
@@ -470,10 +483,29 @@ impl<'a> Reader<'a> {
             };
             Some((param_idx, pred_ty, is_asserts))
         };
+        let effects_tag = self.read_u8()?;
+        let throws = if (effects_tag & 1) != 0 {
+            self.read_vec(|r| r.read_u32_varint())?
+        } else {
+            Vec::new()
+        };
+        let ambient_throws = if (effects_tag & 2) != 0 {
+            self.read_vec(|r| r.read_u32_varint())?
+        } else {
+            Vec::new()
+        };
+        let rejects = if (effects_tag & 4) != 0 {
+            self.read_vec(|r| r.read_u32_varint())?
+        } else {
+            Vec::new()
+        };
         Some(StdlibFnSig {
             params,
             ret,
             type_predicate,
+            throws,
+            ambient_throws,
+            rejects,
         })
     }
 
@@ -497,6 +529,7 @@ impl<'a> Reader<'a> {
         let name = self.read_u32_varint()?;
         let pack = self.read_pack()?;
         let type_param_count = self.read_u8()?;
+        let type_param_defaults = self.read_vec(Self::read_type)?;
         let extends = self.read_vec(Self::read_u32_varint)?;
         let members = self.read_vec(Self::read_member)?;
         let call_sigs = self.read_vec(Self::read_fn_sig)?;
@@ -517,6 +550,7 @@ impl<'a> Reader<'a> {
             name,
             pack,
             type_param_count,
+            type_param_defaults,
             extends,
             members,
             call_sigs,
@@ -645,6 +679,7 @@ pub fn encode_index_compressed(index: &StdlibIndex) -> Vec<u8> {
         w.write_u32_varint(iface.name);
         w.write_pack(iface.pack);
         w.write_u8(iface.type_param_count);
+        w.write_vec(&iface.type_param_defaults, Writer::write_type);
         w.write_vec(&iface.extends, |w, id| w.write_u32_varint(*id));
         w.write_vec(&iface.members, Writer::write_member);
         w.write_vec(&iface.call_sigs, Writer::write_fn_sig);

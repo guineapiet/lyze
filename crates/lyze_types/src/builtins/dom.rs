@@ -108,6 +108,35 @@ pub(super) fn make_error_hierarchy(
         add_ctor(globals, ctor_instances, name, ctor, ty);
         out.insert(name, ty);
     }
+    let nom_suppressed = store.new_stdlib_nominal("SuppressedError", Some(nom_error));
+    let sup_lit = store.string_lit("SuppressedError");
+    let sup_ty = store.object_full(
+        vec![
+            prop("name", sup_lit),
+            prop("message", str_),
+            opt_prop("stack", str_),
+            opt_prop("cause", TypeStore::UNKNOWN),
+            prop("error", TypeStore::UNKNOWN),
+            prop("suppressed", TypeStore::UNKNOWN),
+        ],
+        None,
+        Some(nom_suppressed),
+    );
+    store.set_nominal_instance_ty(nom_suppressed, sup_ty);
+    let sup_ctor = fn_ctor_obj(
+        store,
+        "SuppressedError",
+        vec![
+            param("error", TypeStore::UNKNOWN),
+            param("suppressed", TypeStore::UNKNOWN),
+            opt_param("message", str_),
+        ],
+        None,
+        sup_ty,
+        vec![],
+    );
+    add_ctor(globals, ctor_instances, "SuppressedError", sup_ctor, sup_ty);
+    out.insert("SuppressedError", sup_ty);
     let nom_dom = store.new_stdlib_nominal("DOMException", Some(nom_error));
     let dom_ty = make_err(store, nom_dom, str_, true);
     let dom_ctor = fn_ctor_obj(
@@ -131,6 +160,26 @@ pub(super) fn make_error_hierarchy(
         "InvalidStateError",
         "NotFoundError",
         "NotSupportedError",
+        "IndexSizeError",
+        "HierarchyRequestError",
+        "NoModificationAllowedError",
+        "InvalidAccessError",
+        "TransactionInactiveError",
+        "DataError",
+        "OperationError",
+        "NotReadableError",
+        "UnknownError",
+        "InvalidModificationError",
+        "EncodingError",
+        "ReadOnlyError",
+        "ConstraintError",
+        "VersionError",
+        "NamespaceError",
+        "WrongDocumentError",
+        "InUseAttributeError",
+        "InvalidNodeTypeError",
+        "TypeMismatchError",
+        "URLMismatchError",
     ] {
         let nom = store.new_stdlib_nominal(name, Some(nom_dom));
         let lit = store.string_lit(name);

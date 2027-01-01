@@ -384,6 +384,9 @@ impl<'a> InferCtx<'a> {
                         return TypeStore::NEVER;
                     }
                 }
+                if self.check_builtin_ctor_preconditions(expr_id, &name, &arg_tys) {
+                    return TypeStore::NEVER;
+                }
                 if let Some(sig) = inst_sig_opt {
                     if !emitted_weak_or_proxy
                         && !matches!(
@@ -408,7 +411,12 @@ impl<'a> InferCtx<'a> {
                     {
                         self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     }
-                    if !sig.throws.is_empty() {
+                    if !sig.throws.is_empty()
+                        && !matches!(
+                            self.call_throws.get(&expr_id),
+                            Some(crate::summary::CallThrowInfo::Never)
+                        )
+                    {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
                     if !matches!(name.as_ref(), "Map" | "Set")
@@ -494,11 +502,19 @@ impl<'a> InferCtx<'a> {
                 } else {
                     false
                 };
+                if self.check_builtin_ctor_preconditions(expr_id, &name, &arg_tys) {
+                    return TypeStore::NEVER;
+                }
                 if let Some(sig) = inst_sig_opt {
                     if !emitted_weak_or_proxy {
                         self.check_call_sig(expr_id, &sig, raw_args, &arg_tys, env);
                     }
-                    if !sig.throws.is_empty() {
+                    if !sig.throws.is_empty()
+                        && !matches!(
+                            self.call_throws.get(&expr_id),
+                            Some(crate::summary::CallThrowInfo::Never)
+                        )
+                    {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
                     if !matches!(name.as_ref(), "Map" | "Set")
@@ -527,6 +543,14 @@ impl<'a> InferCtx<'a> {
             .iter()
             .map(|&a| self.expr_types[a.0 as usize])
             .collect();
+        if let Expr::Member { object, prop, .. } = self.hir.exprs[callee.0 as usize].clone()
+            && let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && self.hir.references[ref_id.0 as usize].name.as_ref() == "Intl"
+            && self.check_builtin_ctor_preconditions(expr_id, &prop, &arg_tys)
+        {
+            return TypeStore::NEVER;
+        }
         let mut ret = self.construct_from_ty(expr_id, callee_ty, args, &arg_tys, env);
         if let Ty::Object(obj) = self.store.get(ret)
             && let Some(nom) = obj.nominal

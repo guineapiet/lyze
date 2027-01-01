@@ -7,7 +7,8 @@ use crate::builtins::EnvKind;
 use crate::domain::NumDomain;
 pub(crate) use crate::stdlib_bridge_convert::convert_stdlib_type;
 use crate::stdlib_bridge_convert::{
-    convert_fn_sig, convert_props_with_proto, convert_stdlib_type_with_self, with_optional,
+    convert_fn_sig, convert_props_with_proto, convert_stdlib_type_subst,
+    convert_stdlib_type_with_self, pad_iface_tp_args, with_optional,
 };
 use crate::ty::{CallableTy, FnSig, NominalId, Ty, TypeId, TypeStore};
 
@@ -287,6 +288,11 @@ pub(crate) fn materialize_stdlib_member(
     let self_ty = store
         .stdlib_nominal_by_name(iface_name)
         .and_then(|n| store.nominal_instance_ty(n));
+    let tp_args = reg
+        .lookup_interface(iface_name)
+        .filter(|i| i.type_param_count > 0)
+        .map(|i| pad_iface_tp_args(store, i, &[], 0, self_ty))
+        .unwrap_or_default();
     if let Some(member) = reg.lookup_member(iface_name, prop) {
         if let StdlibType::Overloaded(sigs) = &member.ty
             && let Some(first) = sigs.first()
@@ -296,13 +302,13 @@ pub(crate) fn materialize_stdlib_member(
                 .and_then(|d| reg.def_text(d))
                 .is_some_and(|t| t.trim_start().starts_with("get "))
         {
-            let ty = convert_stdlib_type_with_self(store, &first.ret, 0, self_ty);
+            let ty = convert_stdlib_type_subst(store, &first.ret, 0, &tp_args, self_ty);
             return Some(with_optional(store, ty, member.optional));
         }
         let ty = if matches!(prop, "length" | "size") && matches!(member.ty, StdlibType::Number) {
             store.refined_number(NumDomain::non_negative_int())
         } else {
-            convert_stdlib_type_with_self(store, &member.ty, 0, self_ty)
+            convert_stdlib_type_subst(store, &member.ty, 0, &tp_args, self_ty)
         };
         let ty = with_optional(store, ty, member.optional);
         return Some(crate::builtins::exceptions::apply_member_effects(
@@ -350,6 +356,11 @@ pub(crate) fn collect_stdlib_properties(
     let self_ty = store
         .stdlib_nominal_by_name(iface_name)
         .and_then(|n| store.nominal_instance_ty(n));
+    let tp_args = reg
+        .lookup_interface(iface_name)
+        .filter(|i| i.type_param_count > 0)
+        .map(|i| pad_iface_tp_args(store, i, &[], 0, self_ty))
+        .unwrap_or_default();
     let mut out: Vec<(Box<str>, TypeId)> = reg
         .collect_interface_members(iface_name)
         .into_iter()
@@ -358,7 +369,7 @@ pub(crate) fn collect_stdlib_properties(
             let ty = if matches!(name, "length" | "size") && matches!(m.ty, StdlibType::Number) {
                 store.refined_number(NumDomain::non_negative_int())
             } else {
-                convert_stdlib_type_with_self(store, &m.ty, 0, self_ty)
+                convert_stdlib_type_subst(store, &m.ty, 0, &tp_args, self_ty)
             };
             (name.into(), with_optional(store, ty, m.optional))
         })

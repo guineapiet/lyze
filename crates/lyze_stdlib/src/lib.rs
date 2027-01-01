@@ -3,6 +3,8 @@
 pub mod codec;
 mod codec_lazy;
 #[cfg(feature = "gen")]
+mod gen_mdn;
+#[cfg(feature = "gen")]
 mod gen_node;
 #[cfg(feature = "gen")]
 mod gen_node_finalize;
@@ -12,6 +14,8 @@ pub mod gen_parse;
 mod gen_parse_iface;
 #[cfg(feature = "gen")]
 mod gen_types;
+#[cfg(feature = "gen")]
+mod gen_types_tp;
 pub mod model;
 
 use std::collections::HashSet;

@@ -25,6 +25,12 @@ impl<'a> InferCtx<'a> {
             prop,
         } = target;
 
+        if let Some(res) =
+            self.try_check_builtin_syntax_or_range(expr_id, &target, call_args, args, env)
+        {
+            return Some(res);
+        }
+
         if let Some(res) = self.try_infer_object_or_dom_node_method(target, args, env) {
             return Some(res);
         }
@@ -274,8 +280,10 @@ impl<'a> InferCtx<'a> {
         if matches!(
             self.store.get(recv_ty),
             Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_)
-        ) && matches!(prop, "toFixed" | "toPrecision" | "toString")
-        {
+        ) && matches!(
+            prop,
+            "toFixed" | "toExponential" | "toPrecision" | "toString"
+        ) {
             if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
                 self.record_expr(callee, mty);
             }
@@ -594,29 +602,9 @@ impl<'a> InferCtx<'a> {
             return Some(TypeStore::STRING);
         }
 
-        if let Ty::Array(elem_ty) = self.store.get(recv_ty).clone()
-            && matches!(
-                prop,
-                "map"
-                    | "filter"
-                    | "forEach"
-                    | "find"
-                    | "findLast"
-                    | "some"
-                    | "every"
-                    | "flatMap"
-                    | "reduce"
-                    | "sort"
-                    | "toSorted"
-            )
-            && let Some(&cb_expr) = args.first()
-        {
-            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
-                self.record_expr(callee, mty);
-            }
-            let ret = self.infer_array_hof(
-                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env, contextual,
-            );
+        if let Some(ret) = self.try_infer_collection_hof(
+            expr_id, callee, receiver, recv_ty, prop, args, env, contextual,
+        ) {
             return Some(ret);
         }
 

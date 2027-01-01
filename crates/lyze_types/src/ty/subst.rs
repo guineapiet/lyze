@@ -217,7 +217,42 @@ impl TypeStore {
                     && let Some((pat_elem, false)) = self.extract_iterable_target_elem(&po)
                     && let Some(act_elem) = self.iterable_elem_ty(actual) =>
             {
-                self.unify_type_param_inner(pat_elem, act_elem, subst, depth + 1, allow_literals);
+                let clean_pat = match self.get(pat_elem) {
+                    Ty::Union(ms) if ms.len() == 2 && ms.contains(&TypeStore::UNDEFINED) => ms
+                        .iter()
+                        .copied()
+                        .find(|&m| m != TypeStore::UNDEFINED)
+                        .unwrap_or(pat_elem),
+                    _ => pat_elem,
+                };
+                self.unify_type_param_inner(clean_pat, act_elem, subst, depth + 1, allow_literals);
+            }
+            (Ty::Object(po), _)
+                if po.nominal.is_none()
+                    && let Some(pe) = po.number_index =>
+            {
+                let act_elem = match self.get(actual).clone() {
+                    Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => {
+                        Some(TypeStore::STRING)
+                    }
+                    Ty::Array(ae) => Some(ae),
+                    Ty::Tuple(ts) => {
+                        if ts.is_empty() {
+                            None
+                        } else {
+                            Some(self.union(ts))
+                        }
+                    }
+                    Ty::Object(ao) => ao.number_index.or_else(|| {
+                        ao.nominal.and_then(|n| {
+                            crate::ty::iter::typed_array_elem_ty_for_name_ro(self.nominal_name(n))
+                        })
+                    }),
+                    _ => None,
+                };
+                if let Some(ae) = act_elem {
+                    self.unify_type_param_inner(pe, ae, subst, depth + 1, allow_literals);
+                }
             }
             (Ty::Object(po), Ty::Object(ao)) => {
                 for pp in &po.properties {
@@ -516,6 +551,7 @@ impl TypeStore {
             rest_param,
             ret,
             throws: sig.throws.clone(),
+            ambient_throws: sig.ambient_throws.clone(),
             rejects: sig.rejects.clone(),
             summary,
             arity: sig.arity,

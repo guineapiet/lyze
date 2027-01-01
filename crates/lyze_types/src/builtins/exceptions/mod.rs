@@ -1,5 +1,19 @@
-use crate::domain::{NanState, NumDomain};
+pub(crate) mod range;
+pub(crate) mod syntax;
+
 use crate::ty::{FnSig, Ty, TypeId, TypeStore};
+
+pub(crate) use self::range::{
+    check_bigint_arg, check_bigint_as_n, check_buffer_len, check_from_code_point,
+    check_iterator_limit, check_new_array_len, check_number_range_method, check_string_repeat,
+    check_with_index,
+};
+pub(crate) use self::syntax::{
+    check_base64_literal, check_btoa_literal, check_hex_literal, check_intl_locale_literal,
+    check_json_parse_literal, check_json_raw_literal, check_json_stringify_arg,
+    check_regexp_literal, check_selector_literal, check_string_normalize,
+    check_structured_clone_arg, check_uri_literal, check_url_literal,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RangeCheckResult {
@@ -57,7 +71,7 @@ fn resolve_err_types(store: &TypeStore, names: &[&str]) -> Vec<TypeId> {
 
 fn member_throws(iface_name: &str, member_name: &str) -> &'static [&'static str] {
     match (iface_name, member_name) {
-        ("JSON", "parse") => &["SyntaxError"],
+        ("JSON", "parse" | "rawJSON") => &["SyntaxError"],
         ("Storage", "setItem") => &["QuotaExceededError"],
         ("DOMParser", "parseFromString") => &["TypeError"],
         ("TextDecoder", "decode") => &["TypeError"],
@@ -176,172 +190,4 @@ pub(crate) fn apply_global_effects(store: &mut TypeStore, global_name: &str, ty:
     let throws = global_throws(global_name);
     let rejects = global_rejects(global_name);
     attach_effects(store, ty, throws, rejects)
-}
-
-fn num_bounds(nd: &NumDomain) -> Option<(f64, f64)> {
-    let first = nd.intervals.first()?;
-    let last = nd.intervals.last()?;
-    Some((first.lo.val.as_f64(), last.hi.val.as_f64()))
-}
-
-fn is_nan_only(nd: &NumDomain) -> bool {
-    nd.intervals.is_empty() && matches!(nd.nan, NanState::Explicit)
-}
-
-fn check_closed_range(nd: &NumDomain, lo: f64, hi: f64, msg: &'static str) -> RangeCheckResult {
-    if is_nan_only(nd) {
-        return RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        };
-    }
-    let Some((min, max)) = num_bounds(nd) else {
-        return RangeCheckResult::MayThrow("RangeError");
-    };
-    if !min.is_finite() || !max.is_finite() {
-        if (min.is_infinite() && min > 0.0 && max.is_infinite() && max > 0.0)
-            || (min.is_infinite() && min < 0.0 && max.is_infinite() && max < 0.0)
-        {
-            return RangeCheckResult::AlwaysThrows {
-                err_name: "RangeError",
-                msg,
-            };
-        }
-        return RangeCheckResult::MayThrow("RangeError");
-    }
-    if max < lo || min > hi {
-        return RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        };
-    }
-    if min >= lo && max <= hi && matches!(nd.nan, NanState::Absent) {
-        return RangeCheckResult::NeverThrows;
-    }
-    RangeCheckResult::MayThrow("RangeError")
-}
-
-pub(crate) fn check_number_range_method(
-    method: &str,
-    arg_nd: Option<NumDomain>,
-    has_arg: bool,
-) -> Option<RangeCheckResult> {
-    if !has_arg {
-        return match method {
-            "toFixed" | "toPrecision" | "toString" => Some(RangeCheckResult::NeverThrows),
-            _ => None,
-        };
-    }
-    let Some(nd) = arg_nd else {
-        return match method {
-            "toFixed" | "toPrecision" | "toString" => {
-                Some(RangeCheckResult::MayThrow("RangeError"))
-            }
-            _ => None,
-        };
-    };
-    match method {
-        "toFixed" => Some(check_closed_range(
-            &nd,
-            0.0,
-            100.0,
-            "toFixed() digits argument must be between 0 and 100",
-        )),
-        "toPrecision" => Some(check_closed_range(
-            &nd,
-            1.0,
-            100.0,
-            "toPrecision() argument must be between 1 and 100",
-        )),
-        "toString" => Some(check_closed_range(
-            &nd,
-            2.0,
-            36.0,
-            "toString() radix argument must be between 2 and 36",
-        )),
-        _ => None,
-    }
-}
-
-pub(crate) fn check_new_array_len(
-    arg_tys: &[TypeId],
-    store: &TypeStore,
-) -> Option<RangeCheckResult> {
-    if arg_tys.len() != 1 {
-        return Some(RangeCheckResult::NeverThrows);
-    }
-    let arg_ty = arg_tys[0];
-    let nd = store.as_num_domain(arg_ty)?;
-    let msg = "Invalid array length";
-    if is_nan_only(&nd) {
-        return Some(RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        });
-    }
-    let Some((min, max)) = num_bounds(&nd) else {
-        return Some(RangeCheckResult::MayThrow("RangeError"));
-    };
-    if !min.is_finite() || !max.is_finite() {
-        if (min.is_infinite() && min > 0.0 && max.is_infinite() && max > 0.0)
-            || (min.is_infinite() && min < 0.0 && max.is_infinite() && max < 0.0)
-        {
-            return Some(RangeCheckResult::AlwaysThrows {
-                err_name: "RangeError",
-                msg,
-            });
-        }
-        return Some(RangeCheckResult::MayThrow("RangeError"));
-    }
-    if max < 0.0 || min > 4_294_967_295.0 {
-        return Some(RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        });
-    }
-    if min == max && min.fract() != 0.0 {
-        return Some(RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        });
-    }
-    if nd.is_int && min >= 0.0 && max <= 4_294_967_295.0 && matches!(nd.nan, NanState::Absent) {
-        return Some(RangeCheckResult::NeverThrows);
-    }
-    Some(RangeCheckResult::MayThrow("RangeError"))
-}
-
-pub(crate) fn check_bigint_arg(arg_ty: TypeId, store: &TypeStore) -> Option<RangeCheckResult> {
-    let nd = store.as_num_domain(arg_ty)?;
-    let msg = "Cannot convert non-integer number to BigInt";
-    if is_nan_only(&nd) {
-        return Some(RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        });
-    }
-    let Some((min, max)) = num_bounds(&nd) else {
-        return Some(RangeCheckResult::MayThrow("RangeError"));
-    };
-    if !min.is_finite() || !max.is_finite() {
-        if (min.is_infinite() && min > 0.0 && max.is_infinite() && max > 0.0)
-            || (min.is_infinite() && min < 0.0 && max.is_infinite() && max < 0.0)
-        {
-            return Some(RangeCheckResult::AlwaysThrows {
-                err_name: "RangeError",
-                msg,
-            });
-        }
-        return Some(RangeCheckResult::MayThrow("RangeError"));
-    }
-    if min == max && min.fract() != 0.0 {
-        return Some(RangeCheckResult::AlwaysThrows {
-            err_name: "RangeError",
-            msg,
-        });
-    }
-    if nd.is_int && matches!(nd.nan, NanState::Absent) {
-        return Some(RangeCheckResult::NeverThrows);
-    }
-    Some(RangeCheckResult::MayThrow("RangeError"))
 }

@@ -1,6 +1,7 @@
 mod construct;
 mod construct_special;
 mod construct_summary;
+mod exceptions_dispatch;
 mod fn_proto;
 mod hof;
 mod invoke;
@@ -133,6 +134,28 @@ impl<'a> InferCtx<'a> {
                     self.record_expr(callee, g_ty);
                 }
                 return self.store.refined_symbol(SymbolDomain::Unique(id));
+            }
+            if matches!(
+                name.as_ref(),
+                "btoa"
+                    | "atob"
+                    | "decodeURI"
+                    | "decodeURIComponent"
+                    | "encodeURI"
+                    | "encodeURIComponent"
+                    | "structuredClone"
+            ) && args.len() == 1
+            {
+                let mut arg_tys = Vec::with_capacity(args.len());
+                for &arg in args {
+                    arg_tys.push(self.infer_expr(arg.expr_id(), env, None));
+                }
+                if self.check_builtin_global_syntax(expr_id, &name, &arg_tys) {
+                    if let Some(&g_ty) = self.builtins.globals.get(&*name) {
+                        self.record_expr(callee, g_ty);
+                    }
+                    return TypeStore::NEVER;
+                }
             }
             if &*name == "BigInt" {
                 let mut arg_tys = Vec::with_capacity(args.len());

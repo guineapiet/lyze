@@ -82,6 +82,7 @@ impl Builder {
         self.inherit_member_docs();
         self.promote_window_globals();
         self.finalize_modules();
+        self.apply_mdn_exceptions();
 
         let mut interfaces: Vec<StdlibInterface> = self.interfaces.into_values().collect();
         for iface in &mut interfaces {
@@ -461,10 +462,25 @@ impl Builder {
         file_idx: u16,
         pack: StdlibPack,
     ) {
+        self.visit_namespace_with_prefix(decl, source, file_idx, pack, None);
+    }
+
+    fn visit_namespace_with_prefix(
+        &mut self,
+        decl: &TSNamespaceDeclaration<'_>,
+        source: &str,
+        file_idx: u16,
+        pack: StdlibPack,
+        parent_prefix: Option<&str>,
+    ) {
         let TSNamespaceDeclarationBody::TSModuleBlock(block) = &decl.body else {
             return;
         };
-        let ns_name = self.pool.intern(decl.id.name.as_str());
+        let qualified = match parent_prefix {
+            Some(p) => format!("{p}.{}", decl.id.name.as_str()),
+            None => decl.id.name.as_str().to_string(),
+        };
+        let ns_name = self.pool.intern(&qualified);
         let ns_doc = extract_leading_jsdoc(source, decl.span.start).map(|d| self.pool.intern(&d));
         let ns_def = DefLoc {
             file_idx,
@@ -481,7 +497,7 @@ impl Builder {
                         source,
                         file_idx,
                         pack,
-                        Some(decl.id.name.as_str()),
+                        Some(&qualified),
                     );
                 }
                 Statement::TSTypeAliasDeclaration(tdecl) => {
@@ -490,8 +506,31 @@ impl Builder {
                         source,
                         file_idx,
                         pack,
-                        Some(decl.id.name.as_str()),
+                        Some(&qualified),
                     );
+                }
+                Statement::TSNamespaceDeclaration(sub) => {
+                    self.visit_namespace_with_prefix(sub, source, file_idx, pack, Some(&qualified));
+                    let sub_qualified = format!("{qualified}.{}", sub.id.name.as_str());
+                    let sub_iface_id = self.pool.intern(&sub_qualified);
+                    if self.interfaces.contains_key(&sub_iface_id) {
+                        let m_name = self.pool.intern(sub.id.name.as_str());
+                        let m_doc = extract_leading_jsdoc(source, sub.span.start)
+                            .map(|d| self.pool.intern(&d));
+                        let m_def = DefLoc {
+                            file_idx,
+                            start: sub.span.start,
+                            end: sub.span.end,
+                        };
+                        members.push(StdlibMember {
+                            name: m_name,
+                            ty: StdlibType::Named(sub_iface_id),
+                            optional: false,
+                            readonly: false,
+                            doc: m_doc,
+                            def: Some(m_def),
+                        });
+                    }
                 }
                 Statement::VariableDeclaration(vdecl) => {
                     let m_doc = extract_leading_jsdoc(source, vdecl.span.start)
@@ -559,6 +598,7 @@ impl Builder {
             name: ns_name,
             pack,
             type_param_count: 0,
+            type_param_defaults: Vec::new(),
             extends: Vec::new(),
             members: Vec::new(),
             call_sigs: Vec::new(),
@@ -574,13 +614,15 @@ impl Builder {
         for m in members {
             merge_member(&mut iface.members, m);
         }
-        self.globals.entry(ns_name).or_insert(StdlibGlobal {
-            name: ns_name,
-            pack,
-            ty: StdlibType::Named(ns_name),
-            ctor_instance: None,
-            doc: ns_doc,
-            def: Some(ns_def),
-        });
+        if parent_prefix.is_none() {
+            self.globals.entry(ns_name).or_insert(StdlibGlobal {
+                name: ns_name,
+                pack,
+                ty: StdlibType::Named(ns_name),
+                ctor_instance: None,
+                doc: ns_doc,
+                def: Some(ns_def),
+            });
+        }
     }
 }

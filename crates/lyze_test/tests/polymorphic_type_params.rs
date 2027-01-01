@@ -101,7 +101,10 @@ fn make_object_generalizes_to_t1_t2_with_zero_taint() {
 #[test]
 fn check_same_type_typeof_summary_catches_mismatch_and_allows_matches() {
     let def = "function checkSameType(x, y) {\n  if (typeof x !== typeof y) {\n    throw new TypeError('types must match');\n  }\n}\n";
-    assert_eq!(binding_sig(def, "checkSameType"), "(x: T1, y: T2) => void");
+    assert_eq!(
+        binding_sig(def, "checkSameType"),
+        "(x: T1, y: T2) => void throws TypeError"
+    );
 
     let bad = format!("{def}checkSameType(\"hello\", 123);\n");
     let bad_diags = check_js(&bad);

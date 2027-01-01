@@ -225,17 +225,31 @@ impl<'a> InferCtx<'a> {
         }
 
         if optional {
+            let suppress_missing = self.probe_eval_depth > 0;
             if self.store.is_nullable(obj_ty) {
                 let non_null = self.store.remove_nullish(obj_ty);
                 if matches!(self.store.get(non_null), Ty::Never) {
                     return self.record_expr(expr_id, TypeStore::UNDEFINED);
                 }
-                let inner =
-                    self.lookup_member_union_mode(expr_id, non_null, prop, true, false, false);
+                let inner = self.lookup_member_union_mode(
+                    expr_id,
+                    non_null,
+                    prop,
+                    suppress_missing,
+                    is_call_callee,
+                    true,
+                );
                 let ty = self.store.union([inner, TypeStore::UNDEFINED]);
                 return self.record_expr(expr_id, ty);
             }
-            let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, true, false, false);
+            let ty = self.lookup_member_union_mode(
+                expr_id,
+                obj_ty,
+                prop,
+                suppress_missing,
+                is_call_callee,
+                true,
+            );
             return self.record_expr(expr_id, ty);
         }
 

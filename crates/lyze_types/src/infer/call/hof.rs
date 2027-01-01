@@ -7,6 +7,79 @@ use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_infer_collection_hof(
+        &mut self,
+        expr_id: ExprId,
+        callee: ExprId,
+        receiver: ExprId,
+        recv_ty: TypeId,
+        prop: &str,
+        args: &[ExprId],
+        env: &mut FlowEnv,
+        contextual: Option<TypeId>,
+    ) -> Option<TypeId> {
+        let &cb_expr = args.first()?;
+        if let Ty::Object(obj) = self.store.get(recv_ty).clone()
+            && let Some(elem_ty) =
+                crate::builtins::iterator::extract_iterator_elem(&self.store, &obj)
+            && matches!(
+                prop,
+                "map" | "filter" | "flatMap" | "reduce" | "forEach" | "some" | "every" | "find"
+            )
+        {
+            if let Some(mty) =
+                crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, prop)
+            {
+                self.record_expr(callee, mty);
+            }
+            if prop == "reduce" && args.len() < 2 {
+                self.record_range_check(
+                    expr_id,
+                    crate::builtins::exceptions::RangeCheckResult::MayThrow("TypeError"),
+                );
+            }
+            let ret = self.infer_array_hof(
+                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env, None,
+            );
+            let iter_ret = if matches!(prop, "map" | "filter" | "flatMap")
+                && let Ty::Array(out_elem) = self.store.get(ret).clone()
+            {
+                self.store.make_iterable_iterator(out_elem)
+            } else {
+                ret
+            };
+            return Some(iter_ret);
+        }
+        if let Ty::Array(elem_ty) = self.store.get(recv_ty).clone()
+            && matches!(
+                prop,
+                "map"
+                    | "filter"
+                    | "forEach"
+                    | "find"
+                    | "findLast"
+                    | "some"
+                    | "every"
+                    | "flatMap"
+                    | "reduce"
+                    | "sort"
+                    | "toSorted"
+            )
+        {
+            if let Some(mty) =
+                crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, prop)
+            {
+                self.record_expr(callee, mty);
+            }
+            let ret = self.infer_array_hof(
+                expr_id, receiver, recv_ty, elem_ty, prop, cb_expr, args, env, contextual,
+            );
+            return Some(ret);
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn infer_array_hof(
         &mut self,
         expr_id: ExprId,

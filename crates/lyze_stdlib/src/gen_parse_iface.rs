@@ -69,8 +69,29 @@ impl Builder {
             .as_ref()
             .map(|tp| tp.params.len().min(255) as u8)
             .unwrap_or(0);
-        let iface_tps =
-            extend_type_params(&mut self.pool, &[], decl.type_parameters.as_deref(), false);
+        let substitute_iface_tps = matches!(
+            decl.id.name.as_str(),
+            "Int8Array"
+                | "Uint8Array"
+                | "Uint8ClampedArray"
+                | "Int16Array"
+                | "Uint16Array"
+                | "Int32Array"
+                | "Uint32Array"
+                | "Float16Array"
+                | "Float32Array"
+                | "Float64Array"
+                | "BigInt64Array"
+                | "BigUint64Array"
+                | "DataView"
+                | "ArrayBufferView"
+        );
+        let iface_tps = extend_type_params(
+            &mut self.pool,
+            &[],
+            decl.type_parameters.as_deref(),
+            substitute_iface_tps,
+        );
         let mut members = Vec::new();
         let mut call_sigs = Vec::new();
         let mut ctor_sigs = Vec::new();
@@ -148,6 +169,9 @@ impl Builder {
                         params,
                         ret: Box::new(ret),
                         type_predicate,
+                        throws: Vec::new(),
+                        ambient_throws: Vec::new(),
+                        rejects: Vec::new(),
                     });
                 }
                 TSSignature::TSConstructSignatureDeclaration(ctor) => {
@@ -167,6 +191,9 @@ impl Builder {
                         params,
                         ret: Box::new(ret),
                         type_predicate: None,
+                        throws: Vec::new(),
+                        ambient_throws: Vec::new(),
+                        rejects: Vec::new(),
                     });
                 }
                 TSSignature::TSIndexSignature(idx) => {
@@ -188,6 +215,10 @@ impl Builder {
             }
         }
 
+        let type_param_defaults: Vec<StdlibType> = iface_tps
+            .iter()
+            .map(|t| t.fallback.clone().unwrap_or(StdlibType::Any))
+            .collect();
         let entry = self
             .interfaces
             .entry(name)
@@ -195,6 +226,7 @@ impl Builder {
                 name,
                 pack,
                 type_param_count,
+                type_param_defaults: type_param_defaults.clone(),
                 extends: Vec::new(),
                 members: Vec::new(),
                 call_sigs: Vec::new(),
@@ -209,6 +241,9 @@ impl Builder {
         }
         if entry.type_param_count == 0 && type_param_count > 0 {
             entry.type_param_count = type_param_count;
+            entry.type_param_defaults = type_param_defaults;
+        } else if entry.type_param_defaults.is_empty() && !type_param_defaults.is_empty() {
+            entry.type_param_defaults = type_param_defaults;
         }
         if entry.doc.is_none() {
             entry.doc = doc;

@@ -1,5 +1,6 @@
 mod dom;
 pub(crate) mod exceptions;
+pub(crate) mod iterator;
 mod list;
 mod lookup;
 mod primitives;
@@ -447,12 +448,18 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let queue_mt = fn_ty(store, vec![param("cb", void_fn_0)], void);
     let uri_fn = fn_ty_throws(store, vec![param("s", str_)], str_, vec![uri_err]);
     let b64_fn = fn_ty_throws(store, vec![param("s", str_)], str_, vec![inv_char_err]);
-    let clone_fn = fn_ty_throws(
-        store,
-        vec![param("value", unknown)],
-        dyn_open,
-        vec![data_clone_err],
+    let t_clone = store.intern(Ty::TypeParam(0));
+    let transfer_arr = store.array(unknown);
+    let clone_opts = store.object(vec![opt_prop("transfer", transfer_arr)]);
+    let mut clone_sig = FnSig::simple(
+        vec![param("value", t_clone), opt_param("options", clone_opts)],
+        None,
+        t_clone,
     );
+    clone_sig.throws = vec![data_clone_err];
+    clone_sig.tp_base = 0;
+    clone_sig.tp_count = 1;
+    let clone_fn = store.function(clone_sig);
 
     for (k, v) in [
         ("console", dom.console_ty),

@@ -384,6 +384,20 @@ pub(super) fn export_fn_sig(
                 )
             })
             .collect(),
+        ambient_throws: sig
+            .ambient_throws
+            .iter()
+            .map(|&t| {
+                export_ty_inline(
+                    store,
+                    t,
+                    depth,
+                    max_depth,
+                    seen_nominals,
+                    arena.as_deref_mut(),
+                )
+            })
+            .collect(),
         rejects: sig
             .rejects
             .iter()

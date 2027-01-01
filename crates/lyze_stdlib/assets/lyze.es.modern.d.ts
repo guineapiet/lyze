@@ -1,52 +1,4 @@
 /**
- * A typed array of 16-bit floating point values.
- *
- * [MDN Reference](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Float16Array)
- */
-interface Float16Array {
-    readonly BYTES_PER_ELEMENT: number;
-    readonly buffer: ArrayBufferLike;
-    readonly byteLength: number;
-    readonly byteOffset: number;
-    readonly length: number;
-    [index: number]: number;
-    at(index: number): number | undefined;
-    copyWithin(target: number, start: number, end?: number): this;
-    every(predicate: (value: number, index: number, array: Float16Array) => unknown, thisArg?: any): boolean;
-    fill(value: number, start?: number, end?: number): this;
-    filter(predicate: (value: number, index: number, array: Float16Array) => any, thisArg?: any): Float16Array;
-    find(predicate: (value: number, index: number, array: Float16Array) => boolean, thisArg?: any): number | undefined;
-    findIndex(predicate: (value: number, index: number, array: Float16Array) => boolean, thisArg?: any): number;
-    forEach(callbackfn: (value: number, index: number, array: Float16Array) => void, thisArg?: any): void;
-    includes(searchElement: number, fromIndex?: number): boolean;
-    indexOf(searchElement: number, fromIndex?: number): number;
-    join(separator?: string): string;
-    lastIndexOf(searchElement: number, fromIndex?: number): number;
-    map(callbackfn: (value: number, index: number, array: Float16Array) => number, thisArg?: any): Float16Array;
-    reduce(callbackfn: (previousValue: number, currentValue: number, currentIndex: number, array: Float16Array) => number, initialValue?: number): number;
-    reverse(): Float16Array;
-    set(array: ArrayLike<number>, offset?: number): void;
-    slice(start?: number, end?: number): Float16Array;
-    some(predicate: (value: number, index: number, array: Float16Array) => unknown, thisArg?: any): boolean;
-    sort(compareFn?: (a: number, b: number) => number): this;
-    subarray(begin?: number, end?: number): Float16Array;
-    toLocaleString(): string;
-    toString(): string;
-}
-
-interface Float16ArrayConstructor {
-    readonly prototype: Float16Array;
-    readonly BYTES_PER_ELEMENT: number;
-    new (length: number): Float16Array;
-    new (array: ArrayLike<number> | ArrayBufferLike): Float16Array;
-    new (buffer: ArrayBufferLike, byteOffset?: number, length?: number): Float16Array;
-    of(...items: number[]): Float16Array;
-    from(arrayLike: ArrayLike<number>, mapfn?: (v: number, k: number) => number, thisArg?: any): Float16Array;
-}
-
-declare var Float16Array: Float16ArrayConstructor;
-
-/**
  * Schedules immediate execution of a callback after I/O events.
  */
 declare function setImmediate(callback: (...args: any[]) => void, ...args: any[]): any;
@@ -410,4 +362,9 @@ declare namespace WebAssembly {
 
 interface ErrorConstructor {
     captureStackTrace?(targetObject: object, constructorOpt?: Function): void;
+}
+
+interface AudioContext {
+    readonly sinkId: string | { type: "none" };
+    setSinkId(sinkId: string | { type: "none" }): Promise<void>;
 }
