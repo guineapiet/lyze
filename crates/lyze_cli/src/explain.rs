@@ -264,11 +264,13 @@ pub(crate) fn format_epistemic_line(stats: &EpistemicStats) -> String {
         format!(" ({})", items.join(", "))
     };
     format!(
-        "epistemic: exprs={} concrete={:.1}% dynamic={:.1}%{} unknown={:.1}% error={:.1}% never={:.1}%",
+        "epistemic: exprs={} concrete={:.1}% tainted={:.1}% dynamic={:.1}%{} any={:.1}% unknown={:.1}% error={:.1}% never={:.1}%",
         stats.total_exprs,
         pct(stats.concrete),
+        pct(stats.tainted),
         pct(stats.dynamic_total),
         reasons,
+        pct(stats.any),
         pct(stats.unknown),
         pct(stats.error),
         pct(stats.never),

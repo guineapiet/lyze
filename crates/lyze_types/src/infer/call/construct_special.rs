@@ -536,21 +536,21 @@ impl<'a> InferCtx<'a> {
                 p("prop", str_or_sym),
                 ParamTy {
                     name: "receiver".into(),
-                    ty: TypeStore::ANY,
+                    ty: TypeStore::UNKNOWN,
                     optional: true,
                 },
             ],
             None,
-            TypeStore::ANY,
+            TypeStore::UNKNOWN,
         ));
         let set_fn = self.store.function(FnSig::simple(
             vec![
                 p("target", target_ty),
                 p("prop", str_or_sym),
-                p("value", TypeStore::ANY),
+                p("value", TypeStore::UNKNOWN),
                 ParamTy {
                     name: "receiver".into(),
-                    ty: TypeStore::ANY,
+                    ty: TypeStore::UNKNOWN,
                     optional: true,
                 },
             ],
@@ -573,7 +573,7 @@ impl<'a> InferCtx<'a> {
         let desc_fn = self.store.function(FnSig::simple(
             vec![p("target", target_ty), p("prop", str_or_sym)],
             None,
-            TypeStore::ANY,
+            TypeStore::UNKNOWN,
         ));
         self.store.object(vec![
             opt_prop("get", get_fn),

@@ -120,7 +120,11 @@ fn ensure_stdlib_nominal_inner(
 }
 
 fn make_function_instance(store: &mut TypeStore, nom: NominalId) -> TypeId {
-    let any_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), TypeStore::ANY);
+    let any_sig = FnSig::simple(
+        Vec::new(),
+        Some(TypeStore::DYNAMIC_UNRESOLVED),
+        TypeStore::DYNAMIC_UNRESOLVED,
+    );
     store.callable(CallableTy {
         call_sigs: vec![any_sig.clone()],
         ctor_sigs: vec![any_sig],
@@ -251,7 +255,7 @@ pub(crate) fn materialize_stdlib_global(
                 let nom = store
                     .stdlib_nominal_by_name(&ctor_name)
                     .unwrap_or_else(|| store.new_stdlib_nominal(ctor_name, None));
-                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
+                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::UNKNOWN), inst);
                 let ty = store.callable(CallableTy {
                     call_sigs: Vec::new(),
                     ctor_sigs: vec![ctor_sig],

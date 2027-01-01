@@ -238,6 +238,20 @@ impl TypeStore {
             .map(|v| v.as_slice())
     }
 
+    pub fn set_nominal_ctor_param_fields(&mut self, id: NominalId, fields: Vec<(Box<str>, usize)>) {
+        if fields.is_empty() {
+            self.nominal_ctor_param_fields.remove(&id);
+        } else {
+            self.nominal_ctor_param_fields.insert(id, fields);
+        }
+    }
+
+    pub fn nominal_ctor_param_fields(&self, id: NominalId) -> Option<&[(Box<str>, usize)]> {
+        self.nominal_ctor_param_fields
+            .get(&id)
+            .map(|v| v.as_slice())
+    }
+
     pub fn mark_nullable_lifecycle_field(&mut self, id: NominalId, name: Box<str>) {
         self.nullable_lifecycle_fields.insert((id, name));
     }

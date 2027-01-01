@@ -75,6 +75,15 @@ impl<'a> InferCtx<'a> {
             let ty = self.infer_function(&func, env, None, Some(jsdoc));
             self.record_expr(value, ty)
         } else {
+            let has_target_ann = binding_ctx.is_some()
+                || matches!(
+                    &target,
+                    AssignTarget::Binding { binding: Some(b), .. }
+                        if self.annotated_var_types.contains_key(b)
+                );
+            if has_target_ann {
+                self.eagerly_infer_fn_idents_in_literal(value, env);
+            }
             self.infer_expr(value, env, binding_ctx)
         };
         let widened = self.store.widen_union_literals(val_ty);
@@ -94,13 +103,18 @@ impl<'a> InferCtx<'a> {
                     let result_ty = match op {
                         AssignOp::Assign => {
                             if let Some(&declared_ty) = self.annotated_var_types.get(&b) {
-                                if !self.store.is_assignable(val_ty, declared_ty) {
+                                let (is_ok, disp_src) =
+                                    match self.is_assignable_with_summary(val_ty, declared_ty) {
+                                        Ok(ok) => (ok, val_ty),
+                                        Err(refined) => (false, refined),
+                                    };
+                                if !is_ok {
                                     self.emit(
                                         TypeDiagCode::TypeMismatch,
                                         value,
                                         format!(
                                             "Type `{}` is not assignable to `{}`",
-                                            self.store.display(val_ty),
+                                            self.store.display(disp_src),
                                             self.store.display(declared_ty)
                                         ),
                                         None,

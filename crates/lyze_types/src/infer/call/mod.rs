@@ -6,6 +6,7 @@ mod hof;
 mod invoke;
 mod json;
 mod member;
+mod object_builtins;
 mod overload;
 mod regex;
 mod sig;
@@ -223,7 +224,7 @@ impl<'a> InferCtx<'a> {
                         }
                     })
                     .collect();
-                Some(FnSig::simple(params, None, TypeStore::ANY))
+                Some(FnSig::simple(params, None, TypeStore::UNKNOWN))
             } else {
                 None
             };

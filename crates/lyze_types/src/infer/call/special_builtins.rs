@@ -25,6 +25,10 @@ impl<'a> InferCtx<'a> {
             prop,
         } = target;
 
+        if let Some(res) = self.try_infer_object_or_dom_node_method(target, args, env) {
+            return Some(res);
+        }
+
         if prop == "createElementNS"
             && args.len() >= 2
             && (self.is_document_type(recv_ty)
@@ -420,13 +424,19 @@ impl<'a> InferCtx<'a> {
                         },
                     ],
                     None,
-                    TypeStore::ANY,
+                    TypeStore::UNKNOWN,
                 );
                 let cb_ty =
                     if let Expr::Function(func) = self.hir.exprs[map_expr.0 as usize].clone() {
                         let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
                         self.record_expr(map_expr, ty)
                     } else {
+                        if let Expr::Ident { ref_id } = self.hir.exprs[map_expr.0 as usize]
+                            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                            && self.can_eagerly_infer_frame_fn(b)
+                        {
+                            self.infer_frame_fn_decl(b, env, false);
+                        }
                         let ctx_cb = self.store.function(ctx_sig);
                         self.infer_expr(map_expr, env, Some(ctx_cb))
                     };
@@ -441,6 +451,13 @@ impl<'a> InferCtx<'a> {
                         .unwrap_or_else(|| self.placeholder_ty()),
                     _ => self.placeholder_ty(),
                 };
+                let cb_ret = self.eval_callback_summary_ret(
+                    expr_id,
+                    map_expr,
+                    cb_ty,
+                    cb_ret,
+                    &[elem_ty, TypeStore::NUMBER],
+                );
                 self.store.widen_union_literals(cb_ret)
             } else {
                 elem_ty
@@ -523,7 +540,7 @@ impl<'a> InferCtx<'a> {
                         },
                         crate::ty::PropTy {
                             name: "reason".into(),
-                            ty: TypeStore::ANY,
+                            ty: TypeStore::UNKNOWN,
                             optional: false,
                             readonly: false,
                             visibility: crate::ty::PropVisibility::Public,
@@ -569,7 +586,7 @@ impl<'a> InferCtx<'a> {
                     ty: TypeStore::STRING,
                     optional: false,
                 }],
-                Some(TypeStore::ANY),
+                Some(TypeStore::UNKNOWN),
                 TypeStore::STRING,
             );
             let cb_ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
@@ -603,6 +620,20 @@ impl<'a> InferCtx<'a> {
             return Some(ret);
         }
 
+        if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+            && &*self.hir.references[ref_id.0 as usize].name == "crypto"
+            && self.hir.references[ref_id.0 as usize].resolved.is_none()
+            && prop == "randomUUID"
+        {
+            if let Some(mty) = lookup_member_on_type(&mut self.store, recv_ty, prop) {
+                self.record_expr(callee, mty);
+            }
+            for &extra in args {
+                let _ = self.infer_expr(extra, env, None);
+            }
+            return Some(TypeStore::STRING);
+        }
+
         if let Ty::Promise(inner_ty) = self.store.get(recv_ty).clone()
             && matches!(prop, "then" | "catch" | "finally")
         {
@@ -624,7 +655,7 @@ impl<'a> InferCtx<'a> {
                         optional: false,
                     }],
                     None,
-                    TypeStore::ANY,
+                    TypeStore::UNKNOWN,
                 );
                 let ctx_cb = self.store.function(ctx_sig.clone());
                 let cb_ty = if prop == "then"
@@ -637,8 +668,42 @@ impl<'a> InferCtx<'a> {
                         self.infer_deferred_callback(cb_expr, &func, env, Some(&ctx_sig), false);
                     self.record_expr(cb_expr, ty)
                 } else {
+                    if let Expr::Ident { ref_id } = self.hir.exprs[cb_expr.0 as usize]
+                        && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                        && self.can_eagerly_infer_frame_fn(b)
+                    {
+                        self.infer_frame_fn_decl(b, env, false);
+                    }
                     self.infer_expr(cb_expr, env, Some(ctx_cb))
                 };
+                if prop == "then"
+                    && let Ty::Callable(c) = self.store.get(cb_ty).clone()
+                    && let Some(sig) = c.call_sigs.first()
+                    && let Some(p0) = sig.params.first()
+                    && !self.store.is_gradual(cb_param_ty)
+                    && !matches!(self.store.get(cb_param_ty), Ty::Unknown)
+                    && !self.store.is_gradual(p0.ty)
+                    && !matches!(self.store.get(p0.ty), Ty::Unknown)
+                {
+                    let ok = if p0.optional {
+                        self.store.is_assignable_to_optional(cb_param_ty, p0.ty)
+                    } else {
+                        self.store.is_assignable(cb_param_ty, p0.ty)
+                    };
+                    if !ok {
+                        self.emit(
+                            TypeDiagCode::TypeMismatch,
+                            cb_expr,
+                            format!(
+                                "Argument of type `{}` is not assignable to parameter `{}` of type `{}`",
+                                self.store.display(cb_param_ty),
+                                p0.name,
+                                self.store.display(p0.ty)
+                            ),
+                            None,
+                        );
+                    }
+                }
                 if let Ty::Callable(c) = self.store.get(cb_ty)
                     && let Some(sig) = c.call_sigs.first()
                     && sig.this_ty.is_some()
@@ -655,7 +720,17 @@ impl<'a> InferCtx<'a> {
                 {
                     out_rejects.extend(sig.throws.iter().copied());
                     out_rejects.extend(sig.rejects.iter().copied());
-                    sig.ret
+                    if prop == "then" {
+                        self.eval_callback_summary_ret(
+                            expr_id,
+                            cb_expr,
+                            cb_ty,
+                            sig.ret,
+                            &[cb_param_ty],
+                        )
+                    } else {
+                        sig.ret
+                    }
                 } else {
                     self.placeholder_ty()
                 }
@@ -677,7 +752,7 @@ impl<'a> InferCtx<'a> {
                         optional: false,
                     }],
                     None,
-                    TypeStore::ANY,
+                    TypeStore::UNKNOWN,
                 ));
                 let rej_ty = self.infer_expr(rej_expr, env, Some(ctx_rej));
                 if let Ty::Callable(c) = self.store.get(rej_ty)

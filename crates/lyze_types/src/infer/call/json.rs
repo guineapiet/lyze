@@ -69,7 +69,7 @@ impl<'a> InferCtx<'a> {
                     return Some(if self.options.strict_null() {
                         TypeStore::UNKNOWN
                     } else {
-                        TypeStore::ANY
+                        TypeStore::DYNAMIC_UNRESOLVED
                     });
                 }
             }
@@ -82,7 +82,7 @@ impl<'a> InferCtx<'a> {
                 self.record_declared_sync_throws(expr_id, &sig.throws);
             }
             if matches!(self.store.get(sig.ret), Ty::Unknown) && !self.options.strict_null() {
-                return Some(TypeStore::ANY);
+                return Some(TypeStore::DYNAMIC_UNRESOLVED);
             }
             return Some(sig.ret);
         }
@@ -91,7 +91,7 @@ impl<'a> InferCtx<'a> {
         {
             self.record_declared_sync_throws(expr_id, &[inst]);
         }
-        Some(TypeStore::ANY)
+        Some(TypeStore::DYNAMIC_UNRESOLVED)
     }
 
     fn try_infer_json_stringify(

@@ -77,6 +77,9 @@ impl<'a> InferCtx<'a> {
                     ));
                     self.record_expr(init_expr, obj_ty)
                 } else {
+                    if annotated_ty.is_some() {
+                        self.eagerly_infer_fn_idents_in_literal(init_expr, env);
+                    }
                     let raw = self.infer_expr(init_expr, env, annotated_ty);
                     if matches!(decl.pattern, Pattern::Ident(_)) {
                         raw
@@ -108,9 +111,18 @@ impl<'a> InferCtx<'a> {
                         expected_ty,
                         is_fresh,
                     );
+                    let sum_assign = if !certified_downcast && !certified_var {
+                        self.is_assignable_with_summary(init_ty, expected_ty)
+                    } else {
+                        Ok(true)
+                    };
+                    let (is_ok, disp_src) = match sum_assign {
+                        Ok(ok) => (ok, init_ty),
+                        Err(refined) => (false, refined),
+                    };
                     if !certified_downcast
                         && !certified_var
-                        && !self.store.is_assignable(init_ty, expected_ty)
+                        && !is_ok
                         && (self.options.strict || !matches!(self.store.get(init_ty), Ty::Unknown))
                     {
                         self.emit(
@@ -118,7 +130,7 @@ impl<'a> InferCtx<'a> {
                             init_expr,
                             format!(
                                 "Type `{}` is not assignable to `{}`",
-                                self.store.display(init_ty),
+                                self.store.display(disp_src),
                                 self.store.display(expected_ty)
                             ),
                             None,

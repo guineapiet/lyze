@@ -5,7 +5,9 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
+mod param_array_demands;
 mod param_demands;
+mod param_loop_demands;
 mod param_row_demands;
 mod params;
 mod seed;

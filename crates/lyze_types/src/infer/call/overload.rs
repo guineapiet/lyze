@@ -160,7 +160,7 @@ impl<'a> InferCtx<'a> {
                 .unwrap_or_else(|| format!("arg{pi}").into());
             merged_params.push(ParamTy { name, ty, optional });
         }
-        Some(FnSig::simple(merged_params, None, TypeStore::ANY))
+        Some(FnSig::simple(merged_params, None, TypeStore::UNKNOWN))
     }
 
     #[allow(clippy::too_many_arguments)]

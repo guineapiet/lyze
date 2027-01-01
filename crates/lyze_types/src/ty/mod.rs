@@ -10,6 +10,7 @@ mod member;
 mod nominal;
 mod store;
 mod subst;
+mod taint;
 
 pub(crate) use iter::{is_numeric_typed_array_name, typed_array_elem_ty_for_name};
 

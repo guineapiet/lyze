@@ -173,6 +173,99 @@ impl TypeStore {
             }
         }
 
+        match (&ta, &tb) {
+            (Ty::Promise(ia), Ty::Promise(ib)) => {
+                let inner = self.meet_inner(*ia, *ib, depth + 1, memo);
+                return self.promise(inner);
+            }
+            (Ty::Array(ea), Ty::Array(eb))
+                if matches!(self.get(*ea), Ty::Unknown)
+                    || matches!(self.get(*eb), Ty::Unknown)
+                    || self.contains_epistemic_taint(*ea)
+                    || self.contains_epistemic_taint(*eb) =>
+            {
+                let inner = self.meet_inner(*ea, *eb, depth + 1, memo);
+                return self.array(inner);
+            }
+            (Ty::Set(ea), Ty::Set(eb))
+                if matches!(self.get(*ea), Ty::Unknown)
+                    || matches!(self.get(*eb), Ty::Unknown)
+                    || self.contains_epistemic_taint(*ea)
+                    || self.contains_epistemic_taint(*eb) =>
+            {
+                let inner = self.meet_inner(*ea, *eb, depth + 1, memo);
+                return self.intern(Ty::Set(inner));
+            }
+            (Ty::Map(ka, va), Ty::Map(kb, vb))
+                if matches!(self.get(*ka), Ty::Unknown)
+                    || matches!(self.get(*kb), Ty::Unknown)
+                    || matches!(self.get(*va), Ty::Unknown)
+                    || matches!(self.get(*vb), Ty::Unknown)
+                    || self.contains_epistemic_taint(*ka)
+                    || self.contains_epistemic_taint(*kb)
+                    || self.contains_epistemic_taint(*va)
+                    || self.contains_epistemic_taint(*vb) =>
+            {
+                let k = self.meet_inner(*ka, *kb, depth + 1, memo);
+                let v = self.meet_inner(*va, *vb, depth + 1, memo);
+                return self.intern(Ty::Map(k, v));
+            }
+            (Ty::Tuple(tsa), Ty::Tuple(tsb))
+                if tsa.len() == tsb.len()
+                    && tsa.iter().chain(tsb.iter()).any(|&t| {
+                        matches!(self.get(t), Ty::Unknown) || self.contains_epistemic_taint(t)
+                    }) =>
+            {
+                let items: Vec<TypeId> = tsa
+                    .iter()
+                    .zip(tsb.iter())
+                    .map(|(&xa, &xb)| self.meet_inner(xa, xb, depth + 1, memo))
+                    .collect();
+                return self.intern(Ty::Tuple(items));
+            }
+            (Ty::Object(oa), Ty::Object(ob))
+                if oa.nominal.is_none()
+                    && ob.nominal.is_none()
+                    && oa.properties.len() == ob.properties.len()
+                    && !oa.properties.is_empty()
+                    && oa.properties.iter().any(|pa| {
+                        ob.properties.iter().any(|pb| {
+                            pb.name == pa.name
+                                && (matches!(self.get(pa.ty), Ty::Unknown)
+                                    || self.contains_epistemic_taint(pa.ty)
+                                    || matches!(self.get(pb.ty), Ty::Unknown)
+                                    || self.contains_epistemic_taint(pb.ty))
+                        })
+                    }) =>
+            {
+                let mut props = oa.properties.clone();
+                let mut all_matched = true;
+                for pa in &mut props {
+                    if let Some(pb) = ob.properties.iter().find(|p| p.name == pa.name) {
+                        let m = self.meet_inner(pa.ty, pb.ty, depth + 1, memo);
+                        if !matches!(self.get(m), Ty::Never) {
+                            pa.ty = m;
+                        }
+                        pa.optional = pa.optional && pb.optional;
+                    } else {
+                        all_matched = false;
+                        break;
+                    }
+                }
+                if all_matched {
+                    return self.object_with_init(
+                        props,
+                        oa.string_index.or(ob.string_index),
+                        oa.number_index.or(ob.number_index),
+                        None,
+                        Vec::new(),
+                        oa.open && ob.open,
+                    );
+                }
+            }
+            _ => {}
+        }
+
         if self.is_assignable(a, b) {
             return a;
         }

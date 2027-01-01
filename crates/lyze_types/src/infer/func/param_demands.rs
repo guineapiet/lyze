@@ -5,6 +5,13 @@ use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::super::{FlowEnv, InferCtx};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::infer) enum PatternStep {
+    Prop(Box<str>),
+    ArrayElem(usize),
+    ArrayRest(usize),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ParamDemandEntry {
     pub(in crate::infer) param_idx: usize,
@@ -13,6 +20,7 @@ pub(crate) struct ParamDemandEntry {
     pub(in crate::infer) demanded_ty: Option<TypeId>,
     pub(in crate::infer) narrowed_flow_ty: Option<TypeId>,
     pub(in crate::infer) pattern_prefix: Vec<Box<str>>,
+    pub(in crate::infer) pattern_steps: Vec<PatternStep>,
     pub(in crate::infer) pattern_optional: bool,
     pub(in crate::infer) is_rest: bool,
     pub(in crate::infer) default_expr: Option<lyze_hir::ExprId>,
@@ -24,6 +32,7 @@ pub(crate) struct ParamDemandFrame {
     pub(in crate::infer) base_demands: Vec<(usize, TypeId)>,
     pub(in crate::infer) write_mark: usize,
     pub(in crate::infer) parent_unconditional: bool,
+    pub(in crate::infer) forwarded_sig: Option<FnSig>,
 }
 
 impl<'a> InferCtx<'a> {
@@ -50,6 +59,7 @@ impl<'a> InferCtx<'a> {
                         demanded_ty: None,
                         narrowed_flow_ty: None,
                         pattern_prefix: Vec::new(),
+                        pattern_steps: Vec::new(),
                         pattern_optional: false,
                         is_rest: true,
                         default_expr: None,
@@ -63,7 +73,10 @@ impl<'a> InferCtx<'a> {
                 continue;
             };
             let is_dynamic_destruct = p.binding.is_none()
-                && matches!(&p.pattern, Some(Pattern::Object { .. }))
+                && matches!(
+                    &p.pattern,
+                    Some(Pattern::Object { .. } | Pattern::Array { .. })
+                )
                 && (p_ty.ty == TypeStore::DYNAMIC_PARAM
                     || matches!(
                         self.store.get(p_ty.ty),
@@ -81,6 +94,7 @@ impl<'a> InferCtx<'a> {
                     demanded_ty: None,
                     narrowed_flow_ty: None,
                     pattern_prefix: Vec::new(),
+                    pattern_steps: Vec::new(),
                     pattern_optional: false,
                     is_rest: false,
                     default_expr: None,
@@ -88,7 +102,27 @@ impl<'a> InferCtx<'a> {
             } else if let Some(Pattern::Object { props, .. }) = &p.pattern {
                 let empty_open = self.store.open_object(Vec::new(), None, None);
                 base_demands.push((i, empty_open));
-                self.collect_pattern_demand_entries(i, props, &[], false, fn_env, &mut entries);
+                self.collect_pattern_demand_entries(
+                    i,
+                    props,
+                    &[],
+                    &[],
+                    false,
+                    fn_env,
+                    &mut entries,
+                );
+            } else if let Some(Pattern::Array { elements, rest }) = &p.pattern {
+                let iter_unknown = self.store.make_iterable(TypeStore::UNKNOWN);
+                base_demands.push((i, iter_unknown));
+                self.collect_array_pattern_demand_entries(
+                    i,
+                    elements,
+                    rest.as_deref(),
+                    &[],
+                    false,
+                    fn_env,
+                    &mut entries,
+                );
             }
         }
         self.param_demand_stack.push(ParamDemandFrame {
@@ -96,14 +130,17 @@ impl<'a> InferCtx<'a> {
             base_demands,
             write_mark: self.write_log.len(),
             parent_unconditional,
+            forwarded_sig: None,
         });
     }
 
-    fn collect_pattern_demand_entries(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn collect_pattern_demand_entries(
         &mut self,
         param_idx: usize,
         props: &[(Box<str>, Pattern, Option<lyze_hir::ExprId>)],
         prefix: &[Box<str>],
+        steps: &[PatternStep],
         parent_opt: bool,
         fn_env: &mut FlowEnv,
         out: &mut Vec<ParamDemandEntry>,
@@ -111,6 +148,8 @@ impl<'a> InferCtx<'a> {
         for (key, pat, default) in props {
             let mut next_prefix = prefix.to_vec();
             next_prefix.push(key.clone());
+            let mut next_steps = steps.to_vec();
+            next_steps.push(PatternStep::Prop(key.clone()));
             let is_opt = parent_opt || default.is_some();
             match pat {
                 Pattern::Ident(b) => {
@@ -123,6 +162,7 @@ impl<'a> InferCtx<'a> {
                             demanded_ty: None,
                             narrowed_flow_ty: None,
                             pattern_prefix: next_prefix,
+                            pattern_steps: next_steps,
                             pattern_optional: is_opt,
                             is_rest: false,
                             default_expr: *default,
@@ -136,6 +176,18 @@ impl<'a> InferCtx<'a> {
                         param_idx,
                         sub_props,
                         &next_prefix,
+                        &next_steps,
+                        is_opt,
+                        fn_env,
+                        out,
+                    );
+                }
+                Pattern::Array { elements, rest } => {
+                    self.collect_array_pattern_demand_entries(
+                        param_idx,
+                        elements,
+                        rest.as_deref(),
+                        &next_steps,
                         is_opt,
                         fn_env,
                         out,
@@ -298,6 +350,28 @@ impl<'a> InferCtx<'a> {
         env: &mut FlowEnv,
     ) {
         if !self.is_unconditional_entry_flow() {
+            return;
+        }
+        let all_valid_params = inst_sig
+            .params
+            .iter()
+            .all(|p| self.is_valid_demanded_param_ty(p.ty))
+            && (!inst_sig.params.is_empty() || inst_sig.rest_param.is_some());
+        if all_valid_params
+            && args.len() == 1
+            && args[0].is_spread()
+            && let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[args[0].expr_id().0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && !self.reassigned_bindings.contains(&b)
+            && let Some(frame) = self.param_demand_stack.last_mut()
+            && frame
+                .entries
+                .iter()
+                .any(|e| e.is_rest && e.binding == b && env.get_rev(b) == e.initial_rev)
+        {
+            if frame.forwarded_sig.is_none() {
+                frame.forwarded_sig = Some(inst_sig.clone());
+            }
             return;
         }
         for (k, arg) in args.iter().enumerate() {
@@ -484,13 +558,21 @@ impl<'a> InferCtx<'a> {
 
     pub(in crate::infer) fn apply_param_demands_on_exit(
         &mut self,
-        params: &mut [ParamTy],
+        params: &mut Vec<ParamTy>,
         rest_param: &mut Option<TypeId>,
         summary: Option<&ExportedFnSummary>,
     ) {
         let Some(frame) = self.param_demand_stack.pop() else {
             return;
         };
+        if params.is_empty()
+            && *rest_param == Some(TypeStore::DYNAMIC_PARAM)
+            && let Some(fwd) = frame.forwarded_sig
+        {
+            *params = fwd.params;
+            *rest_param = fwd.rest_param;
+            return;
+        }
         let mut per_param: rustc_hash::FxHashMap<usize, TypeId> = rustc_hash::FxHashMap::default();
         for (pidx, base_ty) in frame.base_demands {
             per_param
@@ -504,7 +586,7 @@ impl<'a> InferCtx<'a> {
                 .or_insert(base_ty);
         }
         for entry in frame.entries {
-            if entry.is_rest {
+            if entry.is_rest && entry.pattern_steps.is_empty() {
                 if *rest_param == Some(TypeStore::DYNAMIC_PARAM)
                     && let Some(d) = entry.demanded_ty
                 {
@@ -537,10 +619,12 @@ impl<'a> InferCtx<'a> {
                     self.emit(super::super::TypeDiagCode::TypeMismatch, def_eid, msg, None);
                 }
             }
-            if !entry.pattern_prefix.is_empty() {
+            if !entry.pattern_steps.is_empty() {
+                d_ty = self.wrap_pattern_steps(&entry.pattern_steps, d_ty, entry.pattern_optional);
+            } else if !entry.pattern_prefix.is_empty() {
                 d_ty = self.wrap_chain_demand(&entry.pattern_prefix, d_ty, entry.pattern_optional);
             }
-            if entry.pattern_prefix.is_empty() {
+            if entry.pattern_prefix.is_empty() && entry.pattern_steps.is_empty() {
                 let b = entry.binding;
                 let idx = b.0 as usize;
                 let effective_init = d_ty;

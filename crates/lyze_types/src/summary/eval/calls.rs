@@ -1,6 +1,6 @@
 use crate::ty::{Ty, TypeId, TypeStore};
 
-use super::super::ir::{ErrShape, ExportedFnSummary, SymId, ThrowState};
+use super::super::ir::{ErrShape, SymId, ThrowState};
 use super::{SummaryContractViolation, eval_fn_summary};
 
 #[allow(clippy::too_many_arguments)]
@@ -146,6 +146,61 @@ pub(super) fn eval_call_method(
         return TypeStore::NEVER;
     }
     if !store.is_gradual(recv) && !matches!(store.get(recv), Ty::Unknown) {
+        if let Ty::Union(members) = store.get(recv).clone()
+            && !members.is_empty()
+        {
+            let mut ret_tys = Vec::new();
+            let mut any_valid = false;
+            let mut any_missing = false;
+            for m in members {
+                if super::is_guaranteed_nullish(store, m) {
+                    any_missing = true;
+                    continue;
+                }
+                if let Some(mt) = crate::builtins::lookup_member_on_type(store, m, method) {
+                    any_valid = true;
+                    if let Ty::Callable(c) = store.get(mt).clone()
+                        && let Some(sig) = c.call_sigs.first()
+                    {
+                        if !store.contains_type_param(sig.ret)
+                            && !matches!(store.get(sig.ret), Ty::Unknown)
+                        {
+                            ret_tys.push(sig.ret);
+                        } else {
+                            let mut subst = Vec::new();
+                            for (i, a_sym) in m_args.iter().enumerate() {
+                                if let (Some(p), Some(&at)) =
+                                    (sig.params.get(i), vals.get(a_sym.0 as usize))
+                                {
+                                    store.unify_type_param_widen(p.ty, at, &mut subst);
+                                }
+                            }
+                            ret_tys.push(store.substitute_type_params(sig.ret, &subst));
+                        }
+                    } else {
+                        ret_tys.push(TypeStore::UNKNOWN);
+                    }
+                } else if is_guaranteed_missing_method_receiver(store, m, method) {
+                    any_missing = true;
+                } else {
+                    any_valid = true;
+                    ret_tys.push(TypeStore::UNKNOWN);
+                }
+            }
+            if !any_valid && any_missing {
+                implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+                *implicit_always = true;
+                return TypeStore::NEVER;
+            }
+            if any_missing {
+                implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+            }
+            return if ret_tys.is_empty() {
+                TypeStore::UNKNOWN
+            } else {
+                store.union(ret_tys)
+            };
+        }
         let m_ty = crate::builtins::lookup_member_on_type(store, recv, method);
         if let Some(mt) = m_ty {
             if let Ty::Callable(c) = store.get(mt).clone()
@@ -220,6 +275,3 @@ fn is_guaranteed_missing_method_receiver(store: &TypeStore, ty: TypeId, method: 
         _ => false,
     }
 }
-
-#[allow(unused)]
-fn _keep_summary_import(_: &ExportedFnSummary) {}

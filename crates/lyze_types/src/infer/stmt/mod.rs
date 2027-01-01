@@ -340,8 +340,8 @@ impl<'a> InferCtx<'a> {
                     self.store.iterable_elem_ty(r_ty)
                 }
                 .unwrap_or(TypeStore::UNKNOWN);
-                if let Some(pat) = pattern {
-                    self.bind_pattern(&pat, elem_ty, env);
+                if let Some(ref pat) = pattern {
+                    self.bind_pattern(pat, elem_ty, env);
                 } else if let Some(b) = binding {
                     if !is_decl
                         && matches!(
@@ -359,10 +359,19 @@ impl<'a> InferCtx<'a> {
                     }
                     self.define_binding_both(env, b, elem_ty);
                 }
+                let loop_param_b =
+                    self.begin_for_of_param_demand(right, binding, pattern.as_ref(), is_await, env);
                 self.loop_break_envs.push(Vec::new());
-                self.cond_eval_depth += 1;
-                self.infer_stmt(body, env);
-                self.cond_eval_depth -= 1;
+                if loop_param_b.is_some() {
+                    self.infer_stmt(body, env);
+                } else {
+                    self.cond_eval_depth += 1;
+                    self.infer_stmt(body, env);
+                    self.cond_eval_depth -= 1;
+                }
+                if let Some(pb) = loop_param_b {
+                    self.finish_for_of_param_demand(pb, is_await, env);
+                }
                 let break_envs = self.loop_break_envs.pop().unwrap_or_default();
                 let mut merged = env.clone();
                 for b_env in break_envs {
@@ -389,6 +398,7 @@ impl<'a> InferCtx<'a> {
                     if expected_opt.is_none() {
                         self.infer_return_expr_with_tuple(expr_id, env, None)
                     } else {
+                        self.eagerly_infer_fn_idents_in_literal(expr_id, env);
                         self.infer_expr(expr_id, env, expected_opt)
                     }
                 } else {
@@ -410,13 +420,17 @@ impl<'a> InferCtx<'a> {
                         "return statement",
                         env,
                     );
-                    if !self.store.is_assignable(ty, expected) {
+                    let (is_ok, disp_src) = match self.is_assignable_with_summary(ty, expected) {
+                        Ok(ok) => (ok, ty),
+                        Err(refined) => (false, refined),
+                    };
+                    if !is_ok {
                         self.emit(
                             TypeDiagCode::TypeMismatch,
                             expr_id,
                             format!(
                                 "Type `{}` is not assignable to return type `{}`",
-                                self.store.display(ty),
+                                self.store.display(disp_src),
                                 self.store.display(expected)
                             ),
                             None,

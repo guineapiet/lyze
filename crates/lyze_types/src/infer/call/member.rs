@@ -575,6 +575,13 @@ impl<'a> InferCtx<'a> {
                     u
                 }
             }
+            Ty::Union(members) => {
+                let parts: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| self.infer_index_access(m, idx_ty, idx_expr))
+                    .collect();
+                self.store.union(parts)
+            }
             Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
             Ty::Object(obj) => {
                 if let Ty::StringLiteral(key) = self.store.get(idx_ty).clone() {

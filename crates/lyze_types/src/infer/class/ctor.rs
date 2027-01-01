@@ -540,6 +540,82 @@ impl<'a> InferCtx<'a> {
             None
         };
         self.apply_param_demands_on_exit(&mut ctor_params, &mut ctor_rest, ctor_summary.as_deref());
+        let mut ctor_param_fields: Vec<(Box<str>, usize)> = Vec::new();
+        let param_binding_indices: Vec<(lyze_hir::BindingId, usize)> = ctor
+            .params
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| {
+                let b = p.binding?;
+                let is_unannotated = ctor_params.get(idx).is_some_and(|pt| {
+                    matches!(self.store.get(pt.ty), Ty::Dynamic(_) | Ty::Unknown)
+                });
+                if !p.is_rest && is_unannotated && !self.reassigned_bindings.contains(&b) {
+                    Some((b, idx))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !param_binding_indices.is_empty() {
+            let mut this_write_counts: rustc_hash::FxHashMap<Box<str>, usize> =
+                rustc_hash::FxHashMap::default();
+            count_this_prop_writes(self.hir, &ctor.body, &mut this_write_counts);
+            for &sid in &ctor.body {
+                if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                    && let Expr::Assign {
+                        op: lyze_hir::AssignOp::Assign,
+                        target: AssignTarget::Member { object, prop },
+                        value,
+                    } = &self.hir.exprs[eid.0 as usize]
+                    && matches!(self.hir.exprs[object.0 as usize], Expr::This)
+                    && !annotated_fields.contains(prop)
+                    && this_write_counts.get(prop).copied().unwrap_or(0) == 1
+                    && let Expr::Ident { ref_id } = self.hir.exprs[value.0 as usize]
+                    && let Some(vb) = self.hir.references[ref_id.0 as usize].resolved
+                    && let Some((_, pidx)) = param_binding_indices.iter().find(|(b, _)| *b == vb)
+                    && !ctor_param_fields.iter().any(|(f, _)| f == prop)
+                {
+                    ctor_param_fields.push((prop.clone(), *pidx));
+                }
+            }
+            if let Some(pnom) = parent_nom
+                && let Some(parent_fields) = self
+                    .store
+                    .nominal_ctor_param_fields(pnom)
+                    .map(|s| s.to_vec())
+            {
+                for &sid in &ctor.body {
+                    if let Stmt::Expr(eid) = self.hir.stmts[sid.0 as usize]
+                        && let Expr::Call { callee, args, .. } = &self.hir.exprs[eid.0 as usize]
+                        && matches!(self.hir.exprs[callee.0 as usize], Expr::Super)
+                    {
+                        for (field, parent_pidx) in &parent_fields {
+                            if this_write_counts.get(field).copied().unwrap_or(0) != 0
+                                || annotated_fields.contains(field)
+                                || ctor_param_fields.iter().any(|(f, _)| f == field)
+                            {
+                                continue;
+                            }
+                            if let Some(arg) = args.get(*parent_pidx)
+                                && !arg.is_spread()
+                                && let Expr::Ident { ref_id } =
+                                    self.hir.exprs[arg.expr_id().0 as usize]
+                                && let Some(vb) = self.hir.references[ref_id.0 as usize].resolved
+                                && let Some((_, sub_pidx)) =
+                                    param_binding_indices.iter().find(|(b, _)| *b == vb)
+                            {
+                                ctor_param_fields.push((field.clone(), *sub_pidx));
+                            }
+                        }
+                    }
+                }
+            }
+            if !ctor_param_fields.is_empty() {
+                self.store
+                    .set_nominal_ctor_param_fields(nom, ctor_param_fields);
+            }
+        }
         self.return_stack.pop();
         self.probe_eval_depth = prev_probe_eval_depth;
         self.cond_eval_depth = prev_cond_eval_depth;
@@ -585,5 +661,119 @@ impl<'a> InferCtx<'a> {
             }
             _ => false,
         }
+    }
+}
+
+fn count_this_prop_writes(
+    hir: &lyze_hir::HirUnit,
+    stmts: &[lyze_hir::StmtId],
+    counts: &mut rustc_hash::FxHashMap<Box<str>, usize>,
+) {
+    for &sid in stmts {
+        count_this_prop_writes_stmt(hir, sid, counts);
+    }
+}
+
+fn count_this_prop_writes_stmt(
+    hir: &lyze_hir::HirUnit,
+    sid: lyze_hir::StmtId,
+    counts: &mut rustc_hash::FxHashMap<Box<str>, usize>,
+) {
+    match &hir.stmts[sid.0 as usize] {
+        Stmt::Expr(eid) | Stmt::Return(Some(eid)) | Stmt::Throw(eid) => {
+            count_this_prop_writes_expr(hir, *eid, counts);
+        }
+        Stmt::Block(ss) => count_this_prop_writes(hir, ss, counts),
+        Stmt::VarDecl { declarators, .. } => {
+            for d in declarators {
+                if let Some(init) = d.init {
+                    count_this_prop_writes_expr(hir, init, counts);
+                }
+            }
+        }
+        Stmt::If {
+            test,
+            consequent,
+            alternate,
+        } => {
+            count_this_prop_writes_expr(hir, *test, counts);
+            count_this_prop_writes_stmt(hir, *consequent, counts);
+            if let Some(alt) = alternate {
+                count_this_prop_writes_stmt(hir, *alt, counts);
+            }
+        }
+        Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
+            count_this_prop_writes_expr(hir, *test, counts);
+            count_this_prop_writes_stmt(hir, *body, counts);
+        }
+        Stmt::For {
+            test, update, body, ..
+        } => {
+            if let Some(t) = test {
+                count_this_prop_writes_expr(hir, *t, counts);
+            }
+            if let Some(u) = update {
+                count_this_prop_writes_expr(hir, *u, counts);
+            }
+            count_this_prop_writes_stmt(hir, *body, counts);
+        }
+        Stmt::Try {
+            block,
+            catch_body,
+            finally_body,
+            ..
+        } => {
+            count_this_prop_writes(hir, block, counts);
+            if let Some(cb) = catch_body {
+                count_this_prop_writes(hir, cb, counts);
+            }
+            if let Some(fb) = finally_body {
+                count_this_prop_writes(hir, fb, counts);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn count_this_prop_writes_expr(
+    hir: &lyze_hir::HirUnit,
+    eid: lyze_hir::ExprId,
+    counts: &mut rustc_hash::FxHashMap<Box<str>, usize>,
+) {
+    match &hir.exprs[eid.0 as usize] {
+        Expr::Assign { target, value, .. } => {
+            if let AssignTarget::Member { object, prop } = target
+                && matches!(hir.exprs[object.0 as usize], Expr::This)
+            {
+                *counts.entry(prop.clone()).or_insert(0) += 1;
+            }
+            count_this_prop_writes_expr(hir, *value, counts);
+        }
+        Expr::Update { .. } => {}
+        Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+            count_this_prop_writes_expr(hir, *callee, counts);
+            for a in args {
+                count_this_prop_writes_expr(hir, a.expr_id(), counts);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            count_this_prop_writes_expr(hir, *left, counts);
+            count_this_prop_writes_expr(hir, *right, counts);
+        }
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            count_this_prop_writes_expr(hir, *test, counts);
+            count_this_prop_writes_expr(hir, *consequent, counts);
+            count_this_prop_writes_expr(hir, *alternate, counts);
+        }
+        Expr::Sequence(es) => {
+            for &e in es {
+                count_this_prop_writes_expr(hir, e, counts);
+            }
+        }
+        _ => {}
     }
 }

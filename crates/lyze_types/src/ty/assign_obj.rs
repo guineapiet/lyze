@@ -59,6 +59,9 @@ impl TypeStore {
                     && self.is_stdlib_nominal(sn)
                 {
                     let name = self.nominal_name(sn);
+                    if dest_is_async && name == "ReadableStream" {
+                        return true;
+                    }
                     if !dest_is_async && crate::ty::is_numeric_typed_array_name(name) {
                         return dest_any
                             || self.is_assignable_inner(

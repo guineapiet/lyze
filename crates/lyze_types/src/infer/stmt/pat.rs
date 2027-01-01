@@ -79,13 +79,7 @@ impl<'a> InferCtx<'a> {
             }
             Pattern::Array { elements, rest } => {
                 for (i, (sub_pat_opt, default_expr)) in elements.iter().enumerate() {
-                    let mut elem_ty = match self.store.get(ty).clone() {
-                        Ty::Tuple(elems) => elems.get(i).copied().unwrap_or(TypeStore::UNDEFINED),
-                        Ty::Array(e) | Ty::Set(e) => e,
-                        Ty::Object(o) if let Some(idx) = o.number_index => idx,
-                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
-                        _ => TypeStore::UNKNOWN,
-                    };
+                    let mut elem_ty = self.extract_array_pattern_elem(ty, i);
                     if let Some(def) = default_expr {
                         let def_ty = self.infer_expr(*def, env, None);
                         let stripped = self.store.remove_undefined(elem_ty);
@@ -97,27 +91,61 @@ impl<'a> InferCtx<'a> {
                     }
                 }
                 if let Some(rest_pat) = rest {
-                    let rest_elem = match self.store.get(ty).clone() {
-                        Ty::Tuple(elems) => {
-                            let tail: Vec<TypeId> =
-                                elems.into_iter().skip(elements.len()).collect();
-                            if tail.is_empty() {
-                                TypeStore::NEVER
-                            } else {
-                                self.store.union(tail)
-                            }
-                        }
-                        Ty::Array(e) | Ty::Set(e) => e,
-                        Ty::Object(o) if let Some(idx) = o.number_index => idx,
-                        Ty::String | Ty::StringLiteral(_) => TypeStore::STRING,
-                        Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
-                        _ => TypeStore::UNKNOWN,
-                    };
+                    let rest_elem = self.extract_array_pattern_rest_elem(ty, elements.len());
                     let rest_arr = self.store.array(rest_elem);
                     self.bind_pattern(rest_pat, rest_arr, env);
                 }
             }
             Pattern::Other => {}
+        }
+    }
+
+    fn extract_array_pattern_elem(&mut self, ty: TypeId, idx: usize) -> TypeId {
+        match self.store.get(ty).clone() {
+            Ty::Tuple(elems) => elems.get(idx).copied().unwrap_or(TypeStore::UNDEFINED),
+            Ty::Array(e) | Ty::Set(e) => e,
+            Ty::Object(o) if let Some(n_idx) = o.number_index => n_idx,
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => TypeStore::STRING,
+            Ty::Union(members) => {
+                let mapped: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| self.extract_array_pattern_elem(m, idx))
+                    .collect();
+                self.store.union(mapped)
+            }
+            Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+            _ => self
+                .store
+                .iterable_elem_ty(ty)
+                .unwrap_or(TypeStore::UNKNOWN),
+        }
+    }
+
+    fn extract_array_pattern_rest_elem(&mut self, ty: TypeId, skip_n: usize) -> TypeId {
+        match self.store.get(ty).clone() {
+            Ty::Tuple(elems) => {
+                let tail: Vec<TypeId> = elems.into_iter().skip(skip_n).collect();
+                if tail.is_empty() {
+                    TypeStore::NEVER
+                } else {
+                    self.store.union(tail)
+                }
+            }
+            Ty::Array(e) | Ty::Set(e) => e,
+            Ty::Object(o) if let Some(n_idx) = o.number_index => n_idx,
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => TypeStore::STRING,
+            Ty::Union(members) => {
+                let mapped: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| self.extract_array_pattern_rest_elem(m, skip_n))
+                    .collect();
+                self.store.union(mapped)
+            }
+            Ty::Any | Ty::Dynamic(_) | Ty::Error => ty,
+            _ => self
+                .store
+                .iterable_elem_ty(ty)
+                .unwrap_or(TypeStore::UNKNOWN),
         }
     }
 }

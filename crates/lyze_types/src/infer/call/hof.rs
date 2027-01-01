@@ -52,7 +52,7 @@ impl<'a> InferCtx<'a> {
                     },
                 ],
                 None,
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             );
             let cb_ty = if let Expr::Function(func) = self.hir.exprs[cb_expr.0 as usize].clone() {
                 let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
@@ -84,7 +84,7 @@ impl<'a> InferCtx<'a> {
         {
             *ctx_elem
         } else {
-            TypeStore::ANY
+            TypeStore::UNKNOWN
         };
         let ctx_sig = if matches!(prop, "sort" | "toSorted") {
             FnSig::simple(
@@ -179,6 +179,12 @@ impl<'a> InferCtx<'a> {
                 .unwrap_or_else(|| self.placeholder_ty()),
             _ => self.placeholder_ty(),
         };
+        let cb_ret = if matches!(prop, "map" | "flatMap") {
+            let call_args = [elem_ty, TypeStore::NUMBER, arr_ty];
+            self.eval_callback_summary_ret(expr_id, cb_expr, cb_ty, cb_ret, &call_args)
+        } else {
+            cb_ret
+        };
         match prop {
             "map" => {
                 if let Some(alloc) = self.expr_alloc_id(receiver, env)
@@ -188,10 +194,15 @@ impl<'a> InferCtx<'a> {
                 }
                 self.store.array(cb_ret)
             }
-            "flatMap" => match self.store.get(cb_ret).clone() {
-                Ty::Array(inner) => self.store.array(inner),
-                _ => self.store.array(cb_ret),
-            },
+            "flatMap" => {
+                if let Ty::Array(inner) = self.store.get(cb_ret).clone() {
+                    self.store.array(inner)
+                } else if let Some(inner) = self.store.iterable_elem_ty(cb_ret) {
+                    self.store.array(inner)
+                } else {
+                    self.store.array(cb_ret)
+                }
+            }
             "filter" => {
                 if let Some(alloc) = self.expr_alloc_id(receiver, env)
                     && let Some(HeapFact::Array(af)) = env.heap.get(alloc)
@@ -263,6 +274,62 @@ impl<'a> InferCtx<'a> {
             "some" | "every" => TypeStore::BOOLEAN,
             "sort" | "toSorted" => arr_ty,
             _ => TypeStore::UNKNOWN,
+        }
+    }
+
+    pub(super) fn eval_callback_summary_ret(
+        &mut self,
+        expr_id: ExprId,
+        cb_expr: ExprId,
+        cb_ty: TypeId,
+        fallback_ret: TypeId,
+        arg_tys: &[TypeId],
+    ) -> TypeId {
+        let Ty::Callable(c) = self.store.get(cb_ty).clone() else {
+            return fallback_ret;
+        };
+        let Some(sig) = c.call_sigs.first() else {
+            return fallback_ret;
+        };
+        let Some(summary) = sig.summary.as_ref() else {
+            return fallback_ret;
+        };
+        let max_param_idx = summary
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                crate::summary::SymNode::Param(p) => Some(*p as usize + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let take_n = max_param_idx.min(arg_tys.len());
+        let eval_res =
+            crate::summary::eval_fn_summary(&mut self.store, summary, &arg_tys[..take_n], 0);
+        if let crate::summary::ThrowState::Always(errs) = &eval_res.throw_state
+            && !self.suppress_diagnostics
+            && self.in_try_catch_depth == 0
+            && !self.in_expected_throw
+        {
+            let err_label = errs.first().map(|e| e.display_name()).unwrap_or("Error");
+            self.emit(
+                TypeDiagCode::AlwaysThrows,
+                cb_expr,
+                format!("Callback invocation always throws {err_label}"),
+                None,
+            );
+            let _ = expr_id;
+        }
+        if !matches!(self.store.get(fallback_ret), Ty::Unknown)
+            && !self.store.is_gradual(fallback_ret)
+            && !matches!(self.store.get(fallback_ret), Ty::Never)
+        {
+            return fallback_ret;
+        }
+        if !matches!(self.store.get(eval_res.ret), Ty::Unknown) {
+            eval_res.ret
+        } else {
+            fallback_ret
         }
     }
 

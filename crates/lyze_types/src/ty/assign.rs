@@ -389,6 +389,65 @@ impl TypeStore {
                 self.is_assignable_inner(*se, *de, visited, depth + 1)
             }
             (Ty::Array(se), Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && let Some(de) = do_.number_index
+                    && do_.properties.iter().all(|dp| {
+                        dp.optional
+                            || (dp.name.as_ref() == "length"
+                                && (matches!(self.get(dp.ty), Ty::Number | Ty::RefinedNumber(_))
+                                    || self.is_assignable_inner(
+                                        TypeStore::NUMBER,
+                                        dp.ty,
+                                        visited,
+                                        depth + 1,
+                                    )))
+                    }) =>
+            {
+                self.is_assignable_inner(*se, de, visited, depth + 1)
+            }
+            (Ty::Tuple(se), Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && let Some(de) = do_.number_index
+                    && do_.properties.iter().all(|dp| {
+                        dp.optional
+                            || (dp.name.as_ref() == "length"
+                                && (matches!(self.get(dp.ty), Ty::Number | Ty::RefinedNumber(_))
+                                    || self.is_assignable_inner(
+                                        TypeStore::NUMBER,
+                                        dp.ty,
+                                        visited,
+                                        depth + 1,
+                                    )))
+                    }) =>
+            {
+                se.iter()
+                    .all(|&a| self.is_assignable_inner(a, de, visited, depth + 1))
+            }
+            (Ty::Object(so), Ty::Object(do_))
+                if do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && let Some(de) = do_.number_index
+                    && let Some(nom) = so.nominal
+                    && self.is_stdlib_nominal(nom)
+                    && let Some(elem_ty) =
+                        super::iter::typed_array_elem_ty_for_name_ro(self.nominal_name(nom))
+                    && do_.properties.iter().all(|dp| {
+                        dp.optional
+                            || (dp.name.as_ref() == "length"
+                                && (matches!(self.get(dp.ty), Ty::Number | Ty::RefinedNumber(_))
+                                    || self.is_assignable_inner(
+                                        TypeStore::NUMBER,
+                                        dp.ty,
+                                        visited,
+                                        depth + 1,
+                                    )))
+                    }) =>
+            {
+                self.is_assignable_inner(elem_ty, de, visited, depth + 1)
+            }
+            (Ty::Array(se), Ty::Object(do_))
                 if do_
                     .nominal
                     .is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")

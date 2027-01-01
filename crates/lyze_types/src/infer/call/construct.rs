@@ -203,6 +203,7 @@ impl<'a> InferCtx<'a> {
                                 &arg_tys,
                             );
                         }
+                        ret_inst = self.specialize_ctor_param_fields(ret_inst, &arg_tys);
                         return ret_inst;
                     }
                     self.check_ctor_call_kind(expr_id, callee_ty);
@@ -263,6 +264,7 @@ impl<'a> InferCtx<'a> {
                                 &arg_tys,
                             );
                         }
+                        ret = self.specialize_ctor_param_fields(ret, &arg_tys);
                     }
                     if let Ty::Object(obj) = self.store.get(ret)
                         && !obj.init_fields.is_empty()
@@ -408,6 +410,38 @@ impl<'a> InferCtx<'a> {
                 if let Some(fact) = self.alloc_new_collection(&name, args, env) {
                     self.pending_expr_fact = Some((expr_id, fact));
                 }
+                if name.as_ref() == "Set" {
+                    if let Some(&arg0_ty) = arg_tys.first()
+                        && let Some(elem_ty) = self.store.iterable_elem_ty(arg0_ty)
+                        && !matches!(self.store.get(elem_ty), Ty::Unknown | Ty::Never)
+                    {
+                        let widened = self.store.widen_union_literals(elem_ty);
+                        return self.store.intern(Ty::Set(widened));
+                    }
+                    if args.is_empty()
+                        && let Some(exp) = expected
+                        && matches!(self.store.get(exp), Ty::Set(_))
+                    {
+                        return exp;
+                    }
+                }
+                if name.as_ref() == "Map" {
+                    if let Some(&arg0_ty) = arg_tys.first()
+                        && let Some(elem_ty) = self.store.iterable_elem_ty(arg0_ty)
+                        && let Ty::Tuple(items) = self.store.get(elem_ty).clone()
+                        && items.len() >= 2
+                    {
+                        let k = self.store.widen_union_literals(items[0]);
+                        let v = self.store.widen_union_literals(items[1]);
+                        return self.store.intern(Ty::Map(k, v));
+                    }
+                    if args.is_empty()
+                        && let Some(exp) = expected
+                        && matches!(self.store.get(exp), Ty::Map(_, _))
+                    {
+                        return exp;
+                    }
+                }
                 return inst;
             }
             if resolved.is_none()
@@ -496,6 +530,7 @@ impl<'a> InferCtx<'a> {
             {
                 ret = self.apply_param_truthy_non_null_fields(ret, &param_fields, &arg_tys);
             }
+            ret = self.specialize_ctor_param_fields(ret, &arg_tys);
         }
         if let Ty::Object(obj) = self.store.get(ret)
             && !obj.init_fields.is_empty()
@@ -625,12 +660,13 @@ impl<'a> InferCtx<'a> {
                     let _ = self.eval_fn_summary_call(expr_id, sig, sig.ret, args, arg_tys, env);
                 }
                 let ret = self.instantiate_sig_ret(sig, arg_tys);
-                if self.is_non_object_ctor_ret(ret) {
+                let ret = if self.is_non_object_ctor_ret(ret) {
                     c.prototype_ty
                         .unwrap_or_else(|| self.store.open_object(Vec::new(), None, None))
                 } else {
                     ret
-                }
+                };
+                self.specialize_ctor_param_fields(ret, arg_tys)
             }
             Ty::Unknown => TypeStore::UNKNOWN,
             _ if self.store.is_gradual(callee_ty) => callee_ty,
@@ -646,6 +682,53 @@ impl<'a> InferCtx<'a> {
                 );
                 TypeStore::ERROR
             }
+        }
+    }
+
+    fn specialize_ctor_param_fields(&mut self, ret: TypeId, arg_tys: &[TypeId]) -> TypeId {
+        let Ty::Object(mut obj) = self.store.get(ret).clone() else {
+            return ret;
+        };
+        let Some(nom) = obj.nominal else {
+            return ret;
+        };
+        let Some(mappings) = self
+            .store
+            .nominal_ctor_param_fields(nom)
+            .map(|s| s.to_vec())
+        else {
+            return ret;
+        };
+        let mut changed = false;
+        for (field_name, pidx) in mappings {
+            let Some(&raw_arg) = arg_tys.get(pidx) else {
+                continue;
+            };
+            if self.store.is_gradual(raw_arg) || matches!(self.store.get(raw_arg), Ty::Unknown) {
+                continue;
+            }
+            let widened = self.store.widen_union_literals(raw_arg);
+            if let Some(prop) = obj.properties.iter_mut().find(|p| p.name == field_name) {
+                if self.store.is_gradual(prop.ty) || matches!(self.store.get(prop.ty), Ty::Unknown)
+                {
+                    prop.ty = widened;
+                    changed = true;
+                }
+            } else {
+                obj.properties.push(crate::ty::PropTy {
+                    name: field_name,
+                    ty: widened,
+                    optional: false,
+                    readonly: false,
+                    visibility: crate::ty::PropVisibility::Public,
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            self.store.intern(Ty::Object(obj))
+        } else {
+            ret
         }
     }
 

@@ -255,12 +255,15 @@ impl<'a> InferCtx<'a> {
                         Ty::Object(do_)
                             if do_.nominal.is_none() && do_.properties.iter().any(|p| !p.optional)
                     );
-                let ok = if empty_obj_violation {
-                    false
+                let (ok, disp_at) = if empty_obj_violation {
+                    (false, at)
                 } else if is_optional {
-                    self.store.is_assignable_to_optional(at, exp)
+                    (self.store.is_assignable_to_optional(at, exp), at)
                 } else {
-                    self.store.is_assignable(at, exp)
+                    match self.is_assignable_with_summary(at, exp) {
+                        Ok(ok) => (ok, at),
+                        Err(refined) => (false, refined),
+                    }
                 };
                 if !ok {
                     let display_exp = if is_optional {
@@ -273,7 +276,7 @@ impl<'a> InferCtx<'a> {
                         arg_expr,
                         format!(
                             "Argument of type `{}` is not assignable to parameter of type `{}`",
-                            self.store.display_concise(at),
+                            self.store.display_concise(disp_at),
                             self.store.display_concise(display_exp)
                         ),
                         None,

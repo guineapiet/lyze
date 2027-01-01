@@ -213,7 +213,7 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
                     store,
                     vec![opt_param("thisArg", TypeStore::UNKNOWN)],
                     TypeStore::UNKNOWN,
-                    TypeStore::ANY,
+                    TypeStore::DYNAMIC_UNRESOLVED,
                 )),
                 _ => {
                     if let Some(nom) = c.nominal

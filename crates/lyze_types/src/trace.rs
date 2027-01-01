@@ -29,6 +29,7 @@ pub struct FlowEvent {
 pub struct EpistemicStats {
     pub total_exprs: u64,
     pub concrete: u64,
+    pub tainted: u64,
     pub unknown: u64,
     pub any: u64,
     pub error: u64,
@@ -66,7 +67,13 @@ impl EpistemicStats {
                     stats.dynamic_total += 1;
                     *by_reason.entry(dynamic_reason_name(*reason)).or_insert(0) += 1;
                 }
-                _ => stats.concrete += 1,
+                _ => {
+                    if result.store.contains_epistemic_taint(ty_id) {
+                        stats.tainted += 1;
+                    } else {
+                        stats.concrete += 1;
+                    }
+                }
             }
         }
 
@@ -80,6 +87,7 @@ impl EpistemicStats {
     pub fn merge(&mut self, other: &EpistemicStats) {
         self.total_exprs += other.total_exprs;
         self.concrete += other.concrete;
+        self.tainted += other.tainted;
         self.unknown += other.unknown;
         self.any += other.any;
         self.error += other.error;

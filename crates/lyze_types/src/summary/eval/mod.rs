@@ -438,6 +438,22 @@ fn collect_sym_implicit_throws(
                 );
             }
         }
+        SymNode::Object(fields) => {
+            for &(_, s) in fields {
+                always |= collect_sym_implicit_throws(
+                    store,
+                    summary,
+                    s,
+                    vals,
+                    node_implicit_throws,
+                    guard_memo,
+                    visited,
+                    out,
+                    domain_out,
+                    viol_out,
+                );
+            }
+        }
         SymNode::Phi(arms) => {
             let mut reachable = 0usize;
             let mut all_throw = true;
@@ -543,6 +559,7 @@ fn eval_node(
                     }
                     TypeStore::NUMBER
                 }
+                SymUnaryOp::Await => store.awaited(a_ty),
                 SymUnaryOp::BitNot => {
                     if ops::is_symbol_like(store, a_ty) || is_null_proto_no_prim(store, a_ty) {
                         implicit_throws.push(ErrShape::Nominal("TypeError".into()));
@@ -645,13 +662,32 @@ fn eval_node(
             res.ret
         }
         SymNode::CallCallee { .. } => TypeStore::UNKNOWN,
+        SymNode::Object(fields) => {
+            let props: Vec<crate::ty::PropTy> = fields
+                .iter()
+                .map(|(k, s)| crate::ty::PropTy {
+                    name: k.clone(),
+                    ty: vals
+                        .get(s.0 as usize)
+                        .copied()
+                        .unwrap_or(TypeStore::UNKNOWN),
+                    optional: false,
+                    readonly: false,
+                    visibility: crate::ty::PropVisibility::Public,
+                })
+                .collect();
+            store.object(props)
+        }
         SymNode::Phi(arms) => {
             let mut tys = Vec::new();
             for &(g, s) in arms {
                 if eval_guard(store, summary, g, vals) != Truth3::False
                     && let Some(&v) = vals.get(s.0 as usize)
                 {
-                    tys.push(v);
+                    let narrowed = narrow_phi_arm_by_guard(store, summary, g, s, v);
+                    if !matches!(store.get(narrowed), Ty::Never) {
+                        tys.push(narrowed);
+                    }
                 }
             }
             if tys.is_empty() {
@@ -661,6 +697,54 @@ fn eval_node(
             }
         }
     }
+}
+
+fn narrow_phi_arm_by_guard(
+    store: &mut TypeStore,
+    summary: &ExportedFnSummary,
+    g: GuardId,
+    s: SymId,
+    ty: TypeId,
+) -> TypeId {
+    let mut cur = g;
+    let mut out = ty;
+    let mut steps = 0u8;
+    while cur.0 >= 3 && steps < 8 {
+        steps += 1;
+        let Some(node) = summary.bdd.node(cur) else {
+            break;
+        };
+        let Some(atom) = summary.bdd.atoms.get(node.atom_idx as usize) else {
+            break;
+        };
+        if node.low == GuardId::FALSE {
+            match atom {
+                GuardAtom::Truthy(a) if *a == s => {
+                    out = store.keep_truthy(out);
+                }
+                GuardAtom::Nullish(a) if *a == s => {
+                    let nullish = store.union([TypeStore::NULL, TypeStore::UNDEFINED]);
+                    out = store.meet(out, nullish);
+                }
+                _ => {}
+            }
+            cur = node.high;
+        } else if node.high == GuardId::FALSE {
+            match atom {
+                GuardAtom::Truthy(a) if *a == s => {
+                    out = store.keep_falsy(out);
+                }
+                GuardAtom::Nullish(a) if *a == s => {
+                    out = store.remove_nullish(out);
+                }
+                _ => {}
+            }
+            cur = node.low;
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 pub fn eval_guard(

@@ -935,6 +935,141 @@ function runM6(lyzeBin, iterations, baseSeed) {
   return { tested, crashesObserved, violations };
 }
 
+function makeM7Case(rng, idx) {
+  const pickIdx = idx % 8;
+  switch (pickIdx) {
+    case 0: {
+      const s = pick(rng, ['"alpha"', '"beta"', '"gamma"']);
+      return {
+        name: `shout-map-${idx}`,
+        good: `function shout(s) { return s.toUpperCase(); }\nconst result = [${s}, "ok"].map(shout)[0];\nconsole.log(result);\n`,
+        bad: `function shout(s) { return s.toUpperCase(); }\nconst result = [${s}, "ok"].map(shout)[0];\nresult.toFixed(2);\n`,
+      };
+    }
+    case 1: {
+      const n = pick(rng, ["4", "8", "12"]);
+      return {
+        name: `half-num-${idx}`,
+        good: `function half(x) { return x / 2; }\nconst result = half(${n});\nconsole.log(result);\n`,
+        bad: `function half(x) { return x / 2; }\nconst result = half(${n});\nresult.toUpperCase();\n`,
+      };
+    }
+    case 2: {
+      const s = pick(rng, ['"hi"', '"bye"']);
+      return {
+        name: `async-shout-${idx}`,
+        good: `async function asyncShout(s) { return s.toUpperCase(); }\nasync function main() { const result = await asyncShout(${s}); return result; }\nmain();\n`,
+        bad: `async function asyncShout(s) { return s.toUpperCase(); }\nasync function main() { const result = await asyncShout(${s}); return result.toFixed(2); }\nmain();\n`,
+      };
+    }
+    case 3: {
+      return {
+        name: `class-box-str-${idx}`,
+        good: `class Box { constructor(v) { this.v = v; } get() { return this.v; } }\nconst result = new Box("hello").get();\nconsole.log(result);\n`,
+        bad: `class Box { constructor(v) { this.v = v; } get() { return this.v; } }\nconst result = new Box("hello").get();\nresult.toFixed(2);\n`,
+      };
+    }
+    case 4: {
+      return {
+        name: `class-box-num-${idx}`,
+        good: `class Box { constructor(v) { this.v = v; } get() { return this.v; } }\nconst result = new Box(42).get();\nconsole.log(result);\n`,
+        bad: `class Box { constructor(v) { this.v = v; } get() { return this.v; } }\nconst result = new Box(42).get();\nresult.toUpperCase();\n`,
+      };
+    }
+    case 5: {
+      return {
+        name: `for-of-sum-${idx}`,
+        good: `function sumHalf(items) { let t = 0; for (const x of items) { t += x / 2; } return t; }\nconst result = sumHalf([2, 4, 6]);\nconsole.log(result);\n`,
+        bad: `function sumHalf(items) { let t = 0; for (const x of items) { t += x / 2; } return t; }\nconst result = sumHalf(["bad"]);\nconsole.log(result);\n`,
+      };
+    }
+    case 6: {
+      return {
+        name: `rest-forward-${idx}`,
+        good: `/** @param {number} n */\nfunction reqNum(n) { return n + 1; }\nfunction forward(...args) { return reqNum(...args); }\nconst result = forward(7);\nconsole.log(result);\n`,
+        bad: `/** @param {number} n */\nfunction reqNum(n) { return n + 1; }\nfunction forward(...args) { return reqNum(...args); }\nconst result = forward("bad");\nconsole.log(result);\n`,
+      };
+    }
+    default: {
+      return {
+        name: `object-values-${idx}`,
+        good: `const result = Object.values({ a: 1, b: 2 })[0];\nconsole.log(result);\n`,
+        bad: `const result = Object.values({ a: 1, b: 2 })[0];\nresult.toUpperCase();\n`,
+      };
+    }
+  }
+}
+
+function runM7(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x77771234) >>> 0);
+  const violations = [];
+  let tested = 0;
+  for (let i = 0; i < iterations; i++) {
+    const c = makeM7Case(rng, i);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m7-"));
+    try {
+      const fGood = path.join(tmpDir, "good.js");
+      fs.writeFileSync(fGood, c.good, "utf8");
+      const resGood = spawnSync(
+        lyzeBin,
+        ["check", "--verify-invariants", "--stats", "--format=json", fGood],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+      );
+      tested++;
+      if (resGood.status !== 0 && resGood.status !== 1) {
+        violations.push({ law: "M7", name: c.name, detail: `CRASH good: ${resGood.stderr}`, code: c.good });
+        continue;
+      }
+      let parsedGood;
+      try {
+        parsedGood = JSON.parse(resGood.stdout);
+      } catch (e) {
+        violations.push({ law: "M7", name: c.name, detail: `JSON parse error: ${e.message}`, code: c.good });
+        continue;
+      }
+      const goodErrs = (parsedGood.diagnostics ?? []).filter((d) => d.severity === "error");
+      const goodAny = parsedGood.epistemic_stats?.any ?? 0;
+      if (goodErrs.length > 0) {
+        violations.push({
+          law: "M7",
+          name: c.name,
+          detail: `False positive on valid concrete program: ${JSON.stringify(goodErrs)}`,
+          code: c.good,
+        });
+        continue;
+      }
+      if (goodAny > 0) {
+        violations.push({
+          law: "M7",
+          name: c.name,
+          detail: `Epistemic leak: stats.any=${goodAny} on closed plain-JS program`,
+          code: c.good,
+        });
+        continue;
+      }
+
+      const fBad = path.join(tmpDir, "bad.js");
+      fs.writeFileSync(fBad, c.bad, "utf8");
+      const resBad = spawnSync(
+        lyzeBin,
+        ["check", "--verify-invariants", "--format=json", fBad],
+        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }
+      );
+      if (resBad.status !== 1) {
+        violations.push({
+          law: "M7",
+          name: c.name,
+          detail: `Silent collapse: invalid mutation exited ${resBad.status} instead of 1`,
+          code: c.bad,
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+  return { tested, violations };
+}
+
   const start = Date.now();
   const m1 = runM1(lyzeBin, opts.iterations, opts.seed);
   const m2 = runM2(lyzeBin, opts.iterations, opts.seed);
@@ -942,6 +1077,7 @@ function runM6(lyzeBin, iterations, baseSeed) {
   const m4 = runM4(lyzeBin, opts.iterations, opts.seed);
   const m5 = runM5(lyzeBin, opts.iterations, opts.seed);
   const m6 = runM6(lyzeBin, opts.iterations, opts.seed);
+  const m7 = runM7(lyzeBin, opts.iterations, opts.seed);
   const elapsedMs = Date.now() - start;
 
   const dedupe = (arr) => {
@@ -964,6 +1100,7 @@ function runM6(lyzeBin, iterations, baseSeed) {
     ...dedupe(m4.violations),
     ...dedupe(m5.violations),
     ...dedupe(m6.violations),
+    ...dedupe(m7.violations),
   ];
   console.log(
     `[fuzz_metamorphic] iterations=${opts.iterations} seed=${formatSeed(opts.seed)} elapsed=${elapsedMs}ms`
@@ -986,6 +1123,9 @@ function runM6(lyzeBin, iterations, baseSeed) {
   console.log(
     `[fuzz_metamorphic] M6: tested=${m6.tested} v8_crashes=${m6.crashesObserved} violations=${m6.violations.length}`
   );
+  console.log(
+    `[fuzz_metamorphic] M7: tested=${m7.tested} violations=${m7.violations.length}`
+  );
 
   for (let i = 0; i < allVios.length; i++) {
     const v = allVios[i];
@@ -1004,7 +1144,8 @@ function runM6(lyzeBin, iterations, baseSeed) {
       m3.violations.length +
       m4.violations.length +
       m5.violations.length +
-      m6.violations.length >
+      m6.violations.length +
+      m7.violations.length >
       0
       ? 1
       : 0

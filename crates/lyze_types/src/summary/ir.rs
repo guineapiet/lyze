@@ -28,6 +28,7 @@ pub enum SymUnaryOp {
     Neg,
     Plus,
     BitNot,
+    Await,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -83,6 +84,7 @@ pub enum SymNode {
         callee_param: Option<u16>,
         args: Vec<SymId>,
     },
+    Object(Vec<(Box<str>, SymId)>),
     Phi(Vec<(GuardId, SymId)>),
 }
 

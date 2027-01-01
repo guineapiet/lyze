@@ -215,12 +215,13 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if let Ty::Map(_, val_ty) = self.store.get(recv_ty).clone() {
+        if let Ty::Map(key_ty, val_ty) = self.store.get(recv_ty).clone() {
             let alloc = self.expr_alloc_id(receiver, env);
             match prop {
                 "set" if args.len() >= 2 => {
-                    let _ = self.infer_expr(args[0], env, None);
+                    let set_key_ty = self.infer_expr(args[0], env, None);
                     let set_val_ty = self.infer_expr(args[1], env, None);
+                    let widened_key = self.store.widen_union_literals(set_key_ty);
                     let widened_val = if !self.options.strict
                         && matches!(self.store.get(set_val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
                     {
@@ -240,6 +241,37 @@ impl<'a> InferCtx<'a> {
                         self.heap_mut_log
                             .push(super::lifecycle::HeapMutLogEntry { alloc: a });
                     }
+                    if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+                        && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                        && !self.annotated_var_types.contains_key(&b)
+                        && (self.store.is_gradual(key_ty)
+                            || self.store.is_gradual(val_ty)
+                            || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown)
+                            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown))
+                        && !self.store.is_gradual(widened_key)
+                        && !self.store.is_gradual(widened_val)
+                        && !matches!(self.store.get(widened_key), Ty::Unknown | Ty::Never)
+                        && !matches!(self.store.get(widened_val), Ty::Unknown | Ty::Never)
+                    {
+                        let next_k = if !self.options.strict
+                            && (self.store.is_gradual(key_ty)
+                                || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown))
+                        {
+                            widened_key
+                        } else {
+                            key_ty
+                        };
+                        let next_v = if self.store.is_gradual(val_ty)
+                            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown)
+                        {
+                            widened_val
+                        } else {
+                            val_ty
+                        };
+                        let evolved = self.store.intern(Ty::Map(next_k, next_v));
+                        self.define_binding_both(env, b, evolved);
+                        return Some(evolved);
+                    }
                     return Some(recv_ty);
                 }
                 "get" if !args.is_empty() => {
@@ -251,7 +283,8 @@ impl<'a> InferCtx<'a> {
                     if let Some(a) = alloc
                         && let Some(HeapFact::Collection(cf)) = env.heap.get(a)
                     {
-                        if self.store.is_gradual(eff_val_ty)
+                        if (self.store.is_gradual(eff_val_ty)
+                            || matches!(self.store.get(eff_val_ty), Ty::Unknown))
                             && let Some(iv) = cf.inferred_val
                         {
                             eff_val_ty = iv;
@@ -313,11 +346,12 @@ impl<'a> InferCtx<'a> {
             }
         }
 
-        if matches!(self.store.get(recv_ty), Ty::Set(_)) {
+        if let Ty::Set(elem_ty) = self.store.get(recv_ty).clone() {
             let alloc = self.expr_alloc_id(receiver, env);
             match prop {
                 "add" if !args.is_empty() => {
-                    let _ = self.infer_expr(args[0], env, None);
+                    let add_ty = self.infer_expr(args[0], env, None);
+                    let widened_add = self.store.widen_union_literals(add_ty);
                     if let Some(a) = alloc {
                         if let Some(kw) = self.key_witness_from_expr(args[0], env)
                             && let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a)
@@ -325,6 +359,18 @@ impl<'a> InferCtx<'a> {
                             cf.add_key(kw);
                         }
                         self.bump_heap_rev(env, a);
+                    }
+                    if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
+                        && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                        && !self.annotated_var_types.contains_key(&b)
+                        && (self.store.is_gradual(elem_ty)
+                            || matches!(self.store.get(elem_ty), Ty::Never | Ty::Unknown))
+                        && !self.store.is_gradual(widened_add)
+                        && !matches!(self.store.get(widened_add), Ty::Unknown | Ty::Never)
+                    {
+                        let evolved = self.store.intern(Ty::Set(widened_add));
+                        self.define_binding_both(env, b, evolved);
+                        return Some(evolved);
                     }
                     return Some(recv_ty);
                 }

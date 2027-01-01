@@ -30,6 +30,16 @@ pub(crate) fn is_numeric_typed_array_name(name: &str) -> bool {
     )
 }
 
+pub(crate) fn typed_array_elem_ty_for_name_ro(name: &str) -> Option<TypeId> {
+    if is_numeric_typed_array_name(name) {
+        Some(TypeStore::NUMBER)
+    } else if matches!(name, "BigInt64Array" | "BigUint64Array") {
+        Some(TypeStore::BIGINT)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn typed_array_elem_ty_for_name(store: &mut TypeStore, name: &str) -> Option<TypeId> {
     match name {
         "Uint8Array" | "Uint8ClampedArray" => Some(store.refined_number(int_range(0, 255))),
@@ -255,6 +265,9 @@ impl TypeStore {
                     ) && let Some(elem) = obj.number_index
                     {
                         return Some(elem);
+                    }
+                    if is_await && name == "ReadableStream" {
+                        return Some(TypeStore::DYNAMIC_UNRESOLVED);
                     }
                 }
                 let next_prop_ty = obj

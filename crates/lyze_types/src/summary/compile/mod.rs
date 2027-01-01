@@ -466,6 +466,17 @@ impl<'a> SummaryCompiler<'a> {
                     self.compile_call_expr(*callee, args, path_guard)
                 }
             }
+            Expr::Await(inner) => {
+                let (arg_sym, next_g) = self.compile_expr(*inner, path_guard);
+                (
+                    self.intern_node(SymNode::Unary {
+                        op: SymUnaryOp::Await,
+                        arg: arg_sym,
+                    }),
+                    next_g,
+                )
+            }
+            Expr::Object(props) => self.compile_object_expr(props, path_guard),
             Expr::Assign { target, op, value } => {
                 self.compile_assign_expr(target.clone(), *op, *value, path_guard)
             }

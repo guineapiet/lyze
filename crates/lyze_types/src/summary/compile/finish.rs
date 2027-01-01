@@ -87,6 +87,13 @@ impl<'a> SummaryCompiler<'a> {
                             }
                         }
                     }
+                    SymNode::Object(fields) => {
+                        for (_, s) in fields {
+                            if reachable.insert(*s) {
+                                worklist.push(*s);
+                            }
+                        }
+                    }
                     SymNode::Phi(arms) => {
                         for &(g, sym) in arms {
                             if !roots.contains(&g) {
@@ -153,6 +160,11 @@ impl<'a> SummaryCompiler<'a> {
                 SymNode::CallCallee { args, .. } => {
                     for a in args {
                         *a = remap_sym(*a);
+                    }
+                }
+                SymNode::Object(fields) => {
+                    for (_, s) in fields {
+                        *s = remap_sym(*s);
                     }
                 }
                 SymNode::Phi(arms) => {

@@ -534,6 +534,19 @@ fn eval_rel_cmp(store: &TypeStore, mask: CmpMask, l: TypeId, r: TypeId) -> Truth
     }
     if mask == CmpMask::eq() || mask == CmpMask::eq().complement() {
         let want_eq = mask == CmpMask::eq();
+        if (matches!(store.get(l), Ty::Undefined | Ty::Void)
+            && matches!(store.get(r), Ty::Undefined | Ty::Void))
+            || (matches!(store.get(l), Ty::Null) && matches!(store.get(r), Ty::Null))
+        {
+            return if want_eq { Truth3::True } else { Truth3::False };
+        }
+        if let (Ty::BoolLiteral(lb), Ty::BoolLiteral(rb)) = (store.get(l), store.get(r)) {
+            return if (lb == rb) == want_eq {
+                Truth3::True
+            } else {
+                Truth3::False
+            };
+        }
         if let (Some(ls), Some(rs)) = (store.as_str_domain(l), store.as_str_domain(r))
             && let (Some(l_lit), Some(r_lit)) = (ls.singleton_str(), rs.singleton_str())
         {

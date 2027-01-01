@@ -670,8 +670,15 @@ impl<'a> InferCtx<'a> {
             } else {
                 lit_ret
             }
-        } else if let Some(cs) = contextual_sig {
-            cs.ret
+        } else if let Some(cs) = contextual_sig
+            && !matches!(self.store.get(cs.ret), Ty::Unknown | Ty::Any)
+        {
+            if func.is_async && !self.store.is_promise(cs.ret) {
+                let inner = self.store.awaited(cs.ret);
+                self.store.promise(inner)
+            } else {
+                cs.ret
+            }
         } else if func.is_async {
             let ph = self.placeholder_ty();
             self.store.promise(ph)

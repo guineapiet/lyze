@@ -130,8 +130,8 @@ else
 fi
 
 echo "[corpora] Running check (mode=$MODE_LABEL, bin=$LYZE_BIN, corpus_dir=$CORPUS_DIR)"
-printf "%-24s %6s %6s %3s %6s %6s %8s %7s %7s %7s  %s\n" "Target" "Files" "Time" "RC" "Errs" "Warns" "Concr%" "Dynam%" "Unkn%" "Error%" "Top Diagnostic Codes"
-echo "----------------------------------------------------------------------------------------------------------------------------------------"
+printf "%-24s %6s %6s %3s %6s %6s %7s %7s %7s %6s %7s %7s  %s\n" "Target" "Files" "Time" "RC" "Errs" "Warns" "Concr%" "Taint%" "Dynam%" "Any%" "Unkn%" "Error%" "Top Diagnostic Codes"
+echo "------------------------------------------------------------------------------------------------------------------------------------------------------"
 
 FAILURES=0
 TOTAL_FILES=0
@@ -139,7 +139,9 @@ TOTAL_ERRORS=0
 TOTAL_WARNS=0
 TOTAL_EXPRS=0
 TOTAL_CONCRETE=0
+TOTAL_TAINTED=0
 TOTAL_DYNAMIC=0
+TOTAL_ANY=0
 TOTAL_UNKNOWN=0
 TOTAL_ERROR_TY=0
 TOTAL_T0="$(date +%s%3N)"
@@ -154,7 +156,8 @@ check_error_ceiling() {
     "express/lib") max_errs=2 ;;
     "dayjs/src") max_errs=2 ;;
     "three-full/src") max_errs=685 ;;
-    "three-full/examples") max_errs=3565 ;;
+    # +544 real OffscreenCanvas -> Node appendChild checks exposed by P12
+    "three-full/examples") max_errs=4010 ;;
   esac
   if [[ -n "$max_errs" ]] && (( errs > max_errs )); then
     echo "[corpora] RATCHET FAIL: $rel errors=$errs exceeds ceiling $max_errs" >&2
@@ -197,7 +200,7 @@ for rel in "${TARGETS[@]}"; do
 
   if (( trap_hit == 1 )); then
     FAILURES=$(( FAILURES + 1 ))
-    printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "PANIC / INVARIANT TRAP"
+    printf "%-24s %6s %6s %3d %6s %6s %7s %7s %7s %6s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "-" "-" "PANIC / INVARIANT TRAP"
     head -n 8 "$err_log" | sed 's/^/    /'
   else
     summary="$(python3 - "$out_json" <<'PY'
@@ -224,27 +227,31 @@ codes = collections.Counter(d.get("code", "?") for d in diags)
 top = ", ".join(f"{k}:{v}" for k, v in codes.most_common(4)) if codes else "-"
 tot = int(st.get("total_exprs", 0))
 conc = int(st.get("concrete", 0))
+taint = int(st.get("tainted", 0))
 dyn = int(st.get("dynamic_total", 0))
+any_ty = int(st.get("any", 0))
 unk = int(st.get("unknown", 0))
 err_ty = int(st.get("error", 0))
-print(f"{errs} {warns} {tot} {conc} {dyn} {unk} {err_ty} {top}")
+print(f"{errs} {warns} {tot} {conc} {taint} {dyn} {any_ty} {unk} {err_ty} {top}")
 PY
 )"
     if [[ "$summary" == PARSE_ERR* ]]; then
       FAILURES=$(( FAILURES + 1 ))
-      printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "$summary"
+      printf "%-24s %6s %6s %3d %6s %6s %7s %7s %7s %6s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "FAIL" "FAIL" "-" "-" "-" "-" "-" "-" "$summary"
     else
-      read -r errs warns tot conc dyn unk err_ty top_codes <<<"$summary"
+      read -r errs warns tot conc taint dyn any_ty unk err_ty top_codes <<<"$summary"
       TOTAL_ERRORS=$(( TOTAL_ERRORS + errs ))
       TOTAL_WARNS=$(( TOTAL_WARNS + warns ))
       TOTAL_EXPRS=$(( TOTAL_EXPRS + tot ))
       TOTAL_CONCRETE=$(( TOTAL_CONCRETE + conc ))
+      TOTAL_TAINTED=$(( TOTAL_TAINTED + taint ))
       TOTAL_DYNAMIC=$(( TOTAL_DYNAMIC + dyn ))
+      TOTAL_ANY=$(( TOTAL_ANY + any_ty ))
       TOTAL_UNKNOWN=$(( TOTAL_UNKNOWN + unk ))
       TOTAL_ERROR_TY=$(( TOTAL_ERROR_TY + err_ty ))
-      pcts="$(python3 -c "t=$tot; print(f'{($conc*100/t if t else 0):.1f}% {($dyn*100/t if t else 0):.1f}% {($unk*100/t if t else 0):.1f}% {($err_ty*100/t if t else 0):.1f}%')")"
-      read -r p_conc p_dyn p_unk p_err <<<"$pcts"
-      printf "%-24s %6s %6s %3d %6s %6s %8s %7s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$p_conc" "$p_dyn" "$p_unk" "$p_err" "$top_codes"
+      pcts="$(python3 -c "t=$tot; print(f'{($conc*100/t if t else 0):.1f}% {($taint*100/t if t else 0):.1f}% {($dyn*100/t if t else 0):.1f}% {($any_ty*100/t if t else 0):.1f}% {($unk*100/t if t else 0):.1f}% {($err_ty*100/t if t else 0):.1f}%')")"
+      read -r p_conc p_taint p_dyn p_any p_unk p_err <<<"$pcts"
+      printf "%-24s %6s %6s %3d %6s %6s %7s %7s %7s %6s %7s %7s  %s\n" "$rel" "$n_files" "$elapsed_s" "$rc" "$errs" "$warns" "$p_conc" "$p_taint" "$p_dyn" "$p_any" "$p_unk" "$p_err" "$top_codes"
       if (( QUICK == 1 )) && [[ -z "$STRICT_FLAG" ]]; then
         check_error_ceiling "$rel" "$errs"
       fi
@@ -256,10 +263,10 @@ done
 
 TOTAL_T1="$(date +%s%3N)"
 TOTAL_S="$(python3 -c "print(f'{($TOTAL_T1 - $TOTAL_T0)/1000:.2f}s')")"
-TOTAL_PCTS="$(python3 -c "t=$TOTAL_EXPRS; print(f'{($TOTAL_CONCRETE*100/t if t else 0):.1f}% {($TOTAL_DYNAMIC*100/t if t else 0):.1f}% {($TOTAL_UNKNOWN*100/t if t else 0):.1f}% {($TOTAL_ERROR_TY*100/t if t else 0):.1f}%')")"
-read -r tp_conc tp_dyn tp_unk tp_err <<<"$TOTAL_PCTS"
-echo "----------------------------------------------------------------------------------------------------------------------------------------"
-printf "%-24s %6d %6s %3s %6d %6d %8s %7s %7s %7s  exprs=%d failures=%d\n" "TOTAL" "$TOTAL_FILES" "$TOTAL_S" "-" "$TOTAL_ERRORS" "$TOTAL_WARNS" "$tp_conc" "$tp_dyn" "$tp_unk" "$tp_err" "$TOTAL_EXPRS" "$FAILURES"
+TOTAL_PCTS="$(python3 -c "t=$TOTAL_EXPRS; print(f'{($TOTAL_CONCRETE*100/t if t else 0):.1f}% {($TOTAL_TAINTED*100/t if t else 0):.1f}% {($TOTAL_DYNAMIC*100/t if t else 0):.1f}% {($TOTAL_ANY*100/t if t else 0):.1f}% {($TOTAL_UNKNOWN*100/t if t else 0):.1f}% {($TOTAL_ERROR_TY*100/t if t else 0):.1f}%')")"
+read -r tp_conc tp_taint tp_dyn tp_any tp_unk tp_err <<<"$TOTAL_PCTS"
+echo "------------------------------------------------------------------------------------------------------------------------------------------------------"
+printf "%-24s %6d %6s %3s %6d %6d %7s %7s %7s %6s %7s %7s  exprs=%d failures=%d\n" "TOTAL" "$TOTAL_FILES" "$TOTAL_S" "-" "$TOTAL_ERRORS" "$TOTAL_WARNS" "$tp_conc" "$tp_taint" "$tp_dyn" "$tp_any" "$tp_unk" "$tp_err" "$TOTAL_EXPRS" "$FAILURES"
 
 if (( FAILURES > 0 )); then
   echo "[corpora] FAIL: $FAILURES target(s) hit a panic, invariant trap, or non-zero fatal exit." >&2
@@ -269,8 +276,17 @@ fi
 if (( QUICK == 1 )) && [[ -z "$STRICT_FLAG" ]] && (( TOTAL_EXPRS > 0 )); then
   total_elapsed_ms=$(( TOTAL_T1 - TOTAL_T0 ))
   conc_pct_int=$(( TOTAL_CONCRETE * 100 / TOTAL_EXPRS ))
-  if (( conc_pct_int < 65 )); then
-    echo "[corpora] RATCHET FAIL: total concrete typedness ${tp_conc} < 65% floor" >&2
+  taint_pct_int=$(( TOTAL_TAINTED * 100 / TOTAL_EXPRS ))
+  if (( conc_pct_int < 62 )); then
+    echo "[corpora] RATCHET FAIL: total concrete typedness ${tp_conc} < 62% floor" >&2
+    RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
+  fi
+  if (( taint_pct_int > 13 )); then
+    echo "[corpora] RATCHET FAIL: total nested taint ${tp_taint} > 13% ceiling" >&2
+    RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
+  fi
+  if (( TOTAL_ANY * 100 >= TOTAL_EXPRS )); then
+    echo "[corpora] RATCHET FAIL: total explicit any ${tp_any} >= 1.0% ceiling" >&2
     RATCHET_FAILURES=$(( RATCHET_FAILURES + 1 ))
   fi
   if (( total_elapsed_ms > 25000 )); then

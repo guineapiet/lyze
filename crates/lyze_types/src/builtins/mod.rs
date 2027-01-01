@@ -169,25 +169,25 @@ pub(super) fn add_ctor(
 pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins {
     let mut globals = HashMap::with_capacity(96);
     let mut ctor_instances = HashMap::with_capacity(48);
-    let (num, str_, bool_, undef, void, any, unknown) = (
+    let (num, str_, bool_, undef, void, unknown) = (
         TypeStore::NUMBER,
         TypeStore::STRING,
         TypeStore::BOOLEAN,
         TypeStore::UNDEFINED,
         TypeStore::VOID,
-        TypeStore::ANY,
         TypeStore::UNKNOWN,
     );
+    let dyn_open = TypeStore::DYNAMIC_OPEN_PROP;
+    let dyn_unres = TypeStore::DYNAMIC_UNRESOLVED;
     let str_or_undef = store.union([str_, undef]);
     let str_arr = store.array(str_);
-    let any_arr = store.array(any);
+    let unknown_arr = store.array(unknown);
     let unknown_to_bool = fn_ty(store, vec![param("v", unknown)], bool_);
-    let unknown_to_any = fn_ty(store, vec![param("v", unknown)], any);
+    let unknown_to_open = fn_ty(store, vec![param("v", unknown)], dyn_open);
     let str_fn_0 = fn_ty(store, vec![], str_);
     let void_fn_0 = fn_ty(store, vec![], void);
-    let promise_any = store.promise(any);
     let promise_unknown = store.promise(unknown);
-    let promise_any_arr = store.promise(any_arr);
+    let promise_unknown_arr = store.promise(unknown_arr);
 
     let errs = make_error_hierarchy(store, &mut globals, &mut ctor_instances);
     let (type_err, syn_err, uri_err) = (errs["TypeError"], errs["SyntaxError"], errs["URIError"]);
@@ -195,8 +195,8 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let dom = build_dom_overlay(store, &errs, &mut globals, &mut ctor_instances);
 
     let obj_keys = fn_ty(store, vec![param("o", unknown)], str_arr);
-    let obj_arr = fn_ty(store, vec![param("o", unknown)], any_arr);
-    let obj_assign = fn_rest(store, vec![param("target", unknown)], unknown, any);
+    let obj_arr = fn_ty(store, vec![param("o", unknown)], unknown_arr);
+    let obj_assign = fn_rest(store, vec![param("target", unknown)], unknown, dyn_open);
     let prop_key = store.union([str_, num, TypeStore::SYMBOL]);
     let obj_has_own = fn_ty(
         store,
@@ -212,20 +212,22 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("values", obj_arr),
             prop("entries", obj_arr),
             prop("assign", obj_assign),
-            prop("freeze", unknown_to_any),
-            prop("create", unknown_to_any),
+            prop("freeze", unknown_to_open),
+            prop("create", unknown_to_open),
             prop("hasOwn", obj_has_own),
-            prop("fromEntries", unknown_to_any),
+            prop("fromEntries", unknown_to_open),
             prop("is", obj_is),
         ],
-        FnSig::simple(vec![opt_param("value", unknown)], None, any),
+        FnSig::simple(vec![opt_param("value", unknown)], None, dyn_open),
     );
     let arr_from = fn_ty(
         store,
         vec![param("iterable", unknown), opt_param("mapFn", unknown)],
-        any_arr,
+        unknown_arr,
     );
-    let arr_of = fn_rest(store, vec![], unknown, any_arr);
+    let arr_of = fn_rest(store, vec![], unknown, unknown_arr);
+    let dyn_unres_arr = store.array(dyn_unres);
+    let dyn_param_arr = store.array(TypeStore::DYNAMIC_PARAM);
     let arr_ctor = make_ctor_obj(
         store,
         "Array",
@@ -234,13 +236,13 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("from", arr_from),
             prop("of", arr_of),
         ],
-        FnSig::simple(vec![], Some(unknown), any_arr),
+        FnSig::simple(vec![], Some(unknown), dyn_unres_arr),
     );
     let promise_never = store.promise(TypeStore::NEVER);
     let prom_res = fn_ty(store, vec![opt_param("value", unknown)], promise_unknown);
     let prom_rej = fn_ty(store, vec![opt_param("reason", unknown)], promise_never);
-    let prom_all = fn_ty(store, vec![param("values", unknown)], promise_any_arr);
-    let prom_race = fn_ty(store, vec![param("values", unknown)], promise_any);
+    let prom_all = fn_ty(store, vec![param("values", unknown)], promise_unknown_arr);
+    let prom_race = fn_ty(store, vec![param("values", unknown)], promise_unknown);
     let prom_ctor = make_ctor_obj(
         store,
         "Promise",
@@ -283,8 +285,8 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         FnSig::simple(vec![opt_param("value", unknown)], None, str_),
     );
 
-    let map_any = store.intern(Ty::Map(any, any));
-    let set_any = store.intern(Ty::Set(any));
+    let map_any = store.intern(Ty::Map(dyn_unres, dyn_unres));
+    let set_any = store.intern(Ty::Set(dyn_unres));
     let arr_unknown = store.array(unknown);
     let bool_ctor = fn_ctor_obj(
         store,
@@ -364,7 +366,13 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         vec![],
     );
 
-    add_ctor(&mut globals, &mut ctor_instances, "Object", obj_ctor, any);
+    add_ctor(
+        &mut globals,
+        &mut ctor_instances,
+        "Object",
+        obj_ctor,
+        dyn_open,
+    );
     add_ctor(
         &mut globals,
         &mut ctor_instances,
@@ -441,7 +449,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
     let clone_fn = fn_ty_throws(
         store,
         vec![param("value", unknown)],
-        any,
+        dyn_open,
         vec![data_clone_err],
     );
 
@@ -469,7 +477,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         ("undefined", undef),
         ("NaN", nan_ty),
         ("Infinity", inf_ty),
-        ("arguments", any_arr),
+        ("arguments", dyn_param_arr),
     ] {
         globals.insert(k.into(), v);
     }
@@ -531,7 +539,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         let ev_on = fn_ty(
             store,
             vec![param("event", str_), param("listener", unknown)],
-            any,
+            dyn_open,
         );
         let ev_emit = fn_rest(store, vec![param("event", str_)], unknown, bool_);
         let process_ty = store.object(vec![
@@ -548,9 +556,9 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("title", str_),
             prop("cwd", str_fn_0),
             prop("exit", proc_exit),
-            prop("stdin", any),
-            prop("stdout", any),
-            prop("stderr", any),
+            prop("stdin", dyn_unres),
+            prop("stdout", dyn_unres),
+            prop("stderr", dyn_unres),
             prop("nextTick", next_tick),
             prop("hrtime", hrtime_fn),
             prop("on", ev_on),
@@ -606,16 +614,16 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             prop("isBuffer", unknown_to_bool),
         ]);
         let module_ty = store.object(vec![
-            prop("exports", any),
+            prop("exports", dyn_open),
             prop("id", str_),
             prop("filename", str_),
             prop("loaded", bool_),
         ]);
-        let require_fn = fn_ty(store, vec![param("id", str_)], any);
+        let require_fn = fn_ty(store, vec![param("id", str_)], dyn_unres);
         for (k, v) in [
             ("process", process_ty),
             ("Buffer", buffer_ctor),
-            ("global", any),
+            ("global", dyn_open),
         ] {
             globals.insert(k.into(), v);
         }
@@ -623,7 +631,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
             for (k, v) in [
                 ("require", require_fn),
                 ("module", module_ty),
-                ("exports", any),
+                ("exports", dyn_open),
                 ("__dirname", str_),
                 ("__filename", str_),
             ] {
@@ -636,7 +644,7 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         "globalThis".into(),
         match env {
             EnvKind::Browser => dom.window_ty,
-            EnvKind::NodeCjs | EnvKind::IsomorphicEsm | EnvKind::Universal => any,
+            EnvKind::NodeCjs | EnvKind::IsomorphicEsm | EnvKind::Universal => dyn_open,
         },
     );
 

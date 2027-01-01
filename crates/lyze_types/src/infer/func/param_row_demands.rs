@@ -115,7 +115,7 @@ impl<'a> InferCtx<'a> {
         has_spread: bool,
     ) -> FnSig {
         if has_spread {
-            let mut sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), TypeStore::UNKNOWN);
+            let mut sig = FnSig::simple(Vec::new(), Some(TypeStore::NEVER), TypeStore::UNKNOWN);
             sig.arity = ArityMode::PlainJs;
             return sig;
         }
@@ -127,7 +127,7 @@ impl<'a> InferCtx<'a> {
                     || matches!(self.store.get(at), Ty::Unknown)
                     || self.store.contains_type_param(at)
                 {
-                    TypeStore::ANY
+                    TypeStore::NEVER
                 } else {
                     at
                 };

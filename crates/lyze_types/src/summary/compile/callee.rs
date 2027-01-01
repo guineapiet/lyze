@@ -9,6 +9,88 @@ use super::super::ir::{
 use super::SummaryCompiler;
 
 impl<'a> SummaryCompiler<'a> {
+    pub(super) fn compile_object_expr(
+        &mut self,
+        props: &[lyze_hir::ObjectProp],
+        path_guard: GuardId,
+    ) -> (SymId, GuardId) {
+        if props.len() > 16
+            || self.nodes.len() >= 64
+            || !props
+                .iter()
+                .all(|p| matches!(p, lyze_hir::ObjectProp::Prop { .. }))
+        {
+            return (self.intern_const(ExportedTy::Unknown), path_guard);
+        }
+        let mut cur_g = path_guard;
+        let mut fields = Vec::with_capacity(props.len());
+        for p in props {
+            if let lyze_hir::ObjectProp::Prop { key, value } = p {
+                let (val_sym, next_g) = self.compile_expr(*value, cur_g);
+                let is_lossy = matches!(
+                    self.nodes.get(val_sym.0 as usize),
+                    Some(SymNode::Const(ExportedTy::Unknown))
+                ) || matches!(
+                    self.nodes.get(val_sym.0 as usize),
+                    Some(SymNode::Const(ExportedTy::Array(elem)))
+                        if matches!(elem.as_ref(), ExportedTy::Never)
+                );
+                if is_lossy {
+                    return (self.intern_const(ExportedTy::Unknown), path_guard);
+                }
+                fields.push((key.clone(), val_sym));
+                cur_g = next_g;
+            }
+        }
+        (self.intern_node(SymNode::Object(fields)), cur_g)
+    }
+
+    pub(super) fn sym_depends_on_input(&self, sym: SymId) -> bool {
+        let mut stack = vec![(sym, 0u8)];
+        let mut seen = Vec::new();
+        while let Some((cur, depth)) = stack.pop() {
+            if depth > 16 || seen.contains(&cur) {
+                continue;
+            }
+            seen.push(cur);
+            let Some(node) = self.nodes.get(cur.0 as usize) else {
+                continue;
+            };
+            match node {
+                SymNode::Param(_) | SymNode::This => return true,
+                SymNode::Prop { base, .. } => stack.push((*base, depth + 1)),
+                SymNode::Unary { arg, .. } => stack.push((*arg, depth + 1)),
+                SymNode::Binary { lhs, rhs, .. } => {
+                    stack.push((*lhs, depth + 1));
+                    stack.push((*rhs, depth + 1));
+                }
+                SymNode::Object(fields) => {
+                    for (_, s) in fields {
+                        stack.push((*s, depth + 1));
+                    }
+                }
+                SymNode::Phi(branches) => {
+                    for (_, s) in branches {
+                        stack.push((*s, depth + 1));
+                    }
+                }
+                SymNode::CallMethod { receiver, args, .. } => {
+                    stack.push((*receiver, depth + 1));
+                    for &a in args {
+                        stack.push((a, depth + 1));
+                    }
+                }
+                SymNode::CallCallee { args, .. } => {
+                    for &a in args {
+                        stack.push((a, depth + 1));
+                    }
+                }
+                SymNode::Const(_) => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn compile_call_expr(
         &mut self,
         callee: ExprId,
@@ -76,8 +158,7 @@ impl<'a> SummaryCompiler<'a> {
             if matches!(
                 prop.as_ref(),
                 "startsWith" | "endsWith" | "includes" | "trim" | "test"
-            ) || (matches!(self.nodes.get(recv.0 as usize), Some(SymNode::Param(_)))
-                && self.nodes.len() < 64)
+            ) || (self.sym_depends_on_input(recv) && self.nodes.len() < 128)
             {
                 return (
                     self.intern_node(SymNode::CallMethod {

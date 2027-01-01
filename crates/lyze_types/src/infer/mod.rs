@@ -15,6 +15,7 @@ mod lifecycle;
 mod narrow;
 mod proof_cert;
 mod stmt;
+mod summary_assign;
 
 use std::collections::{BTreeMap, HashMap};
 

@@ -229,7 +229,18 @@ impl<'a> InferCtx<'a> {
                 TypeStore::NUMBER
             }
         } else if self.store.is_gradual(l_ty) || self.store.is_gradual(r_ty) {
-            TypeStore::ANY
+            if matches!(self.store.get(l_ty), Ty::Any) || matches!(self.store.get(r_ty), Ty::Any) {
+                TypeStore::ANY
+            } else if self.store.is_assignable(l_ty, TypeStore::STRING)
+                && !self.store.is_gradual(l_ty)
+                || self.store.is_assignable(r_ty, TypeStore::STRING) && !self.store.is_gradual(r_ty)
+            {
+                TypeStore::STRING
+            } else if matches!(self.store.get(l_ty), Ty::Dynamic(_)) {
+                l_ty
+            } else {
+                r_ty
+            }
         } else {
             TypeStore::UNKNOWN
         }

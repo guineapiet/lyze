@@ -122,6 +122,14 @@ impl<'a> InferCtx<'a> {
                         deferred_methods.push((key.clone(), *value));
                     } else {
                         let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, key));
+                        if let Some(ctx_ty) = prop_ctx
+                            && matches!(self.store.get(ctx_ty), Ty::Callable(_))
+                            && let Expr::Ident { ref_id } = self.hir.exprs[value.0 as usize]
+                            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                            && self.can_eagerly_infer_frame_fn(b)
+                        {
+                            self.infer_frame_fn_decl(b, env, false);
+                        }
                         let t = self.infer_expr(*value, env, prop_ctx);
                         let has_explicit_cast = self
                             .expr_jsdoc
@@ -215,7 +223,9 @@ impl<'a> InferCtx<'a> {
                         if matches!(self.store.get(t), Ty::Dynamic(_) | Ty::Any) {
                             is_open = true;
                         }
-                        index_sig = Some(TypeStore::ANY);
+                        if index_sig.is_none() {
+                            index_sig = Some(TypeStore::DYNAMIC_OPEN_PROP);
+                        }
                     }
                 }
             }

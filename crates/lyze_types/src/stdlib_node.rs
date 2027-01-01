@@ -58,7 +58,7 @@ fn build_node_module_exports(canonical: &str) -> Option<ExportedNamespace> {
         Some(dt) => convert_stdlib_type(&mut store, dt, 0),
         None => {
             if props.is_empty() {
-                TypeStore::ANY
+                TypeStore::DYNAMIC_UNRESOLVED
             } else {
                 store.object(props)
             }

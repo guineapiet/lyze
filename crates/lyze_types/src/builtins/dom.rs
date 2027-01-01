@@ -206,16 +206,13 @@ pub(super) fn build_dom_overlay(
     globals: &mut HashMap<Box<str>, TypeId>,
     ctor_instances: &mut HashMap<Box<str>, TypeId>,
 ) -> DomOverlay {
-    let (num, str_, null, void, any, unknown) = (
+    let (num, str_, null, void, unknown) = (
         TypeStore::NUMBER,
         TypeStore::STRING,
         TypeStore::NULL,
         TypeStore::VOID,
-        TypeStore::ANY,
         TypeStore::UNKNOWN,
     );
-    let any_arr = store.array(any);
-    let promise_any = store.promise(any);
     let promise_str = store.promise(str_);
     let promise_unknown = store.promise(unknown);
     let non_neg_int = store.refined_number(NumDomain::non_negative_int());
@@ -269,7 +266,7 @@ pub(super) fn build_dom_overlay(
         let item_fn = fn_ty(store, vec![param("index", num)], html_elem_or_null);
         let for_each_fn = fn_ty(
             store,
-            vec![param("callbackfn", cb), opt_param("thisArg", any)],
+            vec![param("callbackfn", cb), opt_param("thisArg", unknown)],
             void,
         );
         let pair = store.intern(Ty::Tuple(vec![num, html_element_ty]));
@@ -392,7 +389,7 @@ pub(super) fn build_dom_overlay(
     let res_json = fn_ty_rejects(
         store,
         vec![],
-        promise_any,
+        promise_unknown,
         vec![abort_err, syn_err, type_err],
     );
     let res_text = fn_ty_rejects(store, vec![], promise_str, body_rej.clone());
@@ -460,7 +457,7 @@ pub(super) fn build_dom_overlay(
     let json_parse = fn_ty_throws(
         store,
         vec![param("text", str_), opt_param("reviver", unknown)],
-        any,
+        TypeStore::DYNAMIC_UNRESOLVED,
         vec![syn_err],
     );
     let json_str = fn_ty_throws(
@@ -503,7 +500,7 @@ pub(super) fn build_dom_overlay(
         window_props.push(prop("webkitAudioContext", audio_ctx_ctor));
     }
     let window_ty = overlay_nominal_props(store, "Window", window_props);
-    let _ = any_arr;
+
     DomOverlay {
         document_ty,
         window_ty,

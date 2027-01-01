@@ -124,13 +124,13 @@ pub(super) fn convert_stdlib_type_subst(
         StdlibType::Boolean => TypeStore::BOOLEAN,
         StdlibType::BigInt => TypeStore::BIGINT,
         StdlibType::Symbol => TypeStore::SYMBOL,
-        StdlibType::Any => TypeStore::ANY,
+        StdlibType::Any => TypeStore::DYNAMIC_UNRESOLVED,
         StdlibType::Unknown => TypeStore::UNKNOWN,
         StdlibType::Void => TypeStore::VOID,
         StdlibType::Never => TypeStore::NEVER,
         StdlibType::Null => TypeStore::NULL,
         StdlibType::Undefined => TypeStore::UNDEFINED,
-        StdlibType::This => self_ty.unwrap_or(TypeStore::ANY),
+        StdlibType::This => self_ty.unwrap_or(TypeStore::UNKNOWN),
         StdlibType::StringLit(id) => store.string_lit(reg.str_at(*id)),
         StdlibType::NumberLit(bits) => store.number_lit(*bits),
         StdlibType::BoolLit(b) => store.bool_lit(*b),
@@ -189,7 +189,7 @@ pub(super) fn convert_stdlib_type_subst(
             let (converted, proto_inst) =
                 convert_props_with_proto(store, props, depth + 1, tp_args, None);
             if let Some(inst) = proto_inst {
-                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::ANY), inst);
+                let ctor_sig = FnSig::simple(Vec::new(), Some(TypeStore::UNKNOWN), inst);
                 store.callable(CallableTy {
                     call_sigs: Vec::new(),
                     ctor_sigs: vec![ctor_sig],
@@ -262,7 +262,7 @@ pub(super) fn convert_stdlib_type_subst(
         StdlibType::TypeParam(idx) => tp_args
             .get(*idx as usize)
             .copied()
-            .unwrap_or(TypeStore::ANY),
+            .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED),
     }
 }
 
@@ -299,7 +299,31 @@ fn convert_named(
         name,
         "Iterable" | "AsyncIterable" | "IterableIterator" | "AsyncIterableIterator" | "ArrayLike"
     ) {
-        return TypeStore::ANY;
+        let elem = args.first().copied().unwrap_or(TypeStore::UNKNOWN);
+        return match name {
+            "Iterable" => store.make_iterable(elem),
+            "AsyncIterable" => store.make_async_iterable(elem),
+            "IterableIterator" => store.make_iterable_iterator(elem),
+            "AsyncIterableIterator" => store.make_async_iterable_iterator(elem),
+            "ArrayLike" => {
+                let len_ty = store.refined_number(NumDomain::non_negative_int());
+                store.object_with_init(
+                    vec![PropTy {
+                        name: "length".into(),
+                        ty: len_ty,
+                        optional: false,
+                        readonly: true,
+                        visibility: crate::ty::PropVisibility::Public,
+                    }],
+                    None,
+                    Some(elem),
+                    None,
+                    Vec::new(),
+                    false,
+                )
+            }
+            _ => TypeStore::UNKNOWN,
+        };
     }
     if is_typed_array_like(name) {
         return ensure_stdlib_nominal(store, name);
@@ -326,7 +350,7 @@ fn convert_named(
                     },
                     ParamTy {
                         name: "parent".into(),
-                        ty: TypeStore::ANY,
+                        ty: TypeStore::UNKNOWN,
                         optional: false,
                     },
                 ],
@@ -352,7 +376,7 @@ fn convert_named(
                     },
                     ParamTy {
                         name: "thisArg".into(),
-                        ty: TypeStore::ANY,
+                        ty: TypeStore::UNKNOWN,
                         optional: true,
                     },
                 ],

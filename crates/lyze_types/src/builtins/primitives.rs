@@ -271,7 +271,7 @@ pub(super) fn lookup_array_member(
             arr,
         )),
         "flat" => {
-            let ret = store.array(TypeStore::ANY);
+            let ret = store.array(TypeStore::UNKNOWN);
             Some(fn_ty(store, vec![opt_param("depth", num)], ret))
         }
         "fill" => Some(fn_ty(
@@ -319,9 +319,9 @@ pub(super) fn lookup_array_member(
                     opt_param("index", num),
                     opt_param("array", arr),
                 ],
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             );
-            let ret = store.array(TypeStore::ANY);
+            let ret = store.array(TypeStore::UNKNOWN);
             Some(fn_ty(store, vec![param("callback", cb)], ret))
         }
         "filter" => {
@@ -389,12 +389,12 @@ pub(super) fn lookup_array_member(
             let cb = fn_ty(
                 store,
                 vec![
-                    param("acc", TypeStore::ANY),
+                    param("acc", TypeStore::UNKNOWN),
                     param("value", elem),
                     opt_param("index", num),
                     opt_param("array", arr),
                 ],
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             );
             Some(fn_ty(
                 store,
@@ -402,7 +402,7 @@ pub(super) fn lookup_array_member(
                     param("callback", cb),
                     opt_param("initialValue", TypeStore::UNKNOWN),
                 ],
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             ))
         }
         "sort" => Some(fn_ty(
@@ -445,13 +445,13 @@ pub(super) fn lookup_promise_member(
     let void_fn = fn_ty(store, vec![], TypeStore::VOID);
     match name {
         "then" => {
-            let on_fulfilled = fn_ty(store, vec![param("value", inner)], TypeStore::ANY);
+            let on_fulfilled = fn_ty(store, vec![param("value", inner)], TypeStore::UNKNOWN);
             let on_rejected = fn_ty(
                 store,
                 vec![param("reason", TypeStore::UNKNOWN)],
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             );
-            let ret = store.promise(TypeStore::ANY);
+            let ret = store.promise(TypeStore::UNKNOWN);
             Some(fn_ty(
                 store,
                 vec![
@@ -465,7 +465,7 @@ pub(super) fn lookup_promise_member(
             let on_rejected = fn_ty(
                 store,
                 vec![param("reason", TypeStore::UNKNOWN)],
-                TypeStore::ANY,
+                TypeStore::UNKNOWN,
             );
             let ret = store.promise(inner);
             Some(fn_ty(
@@ -493,7 +493,12 @@ pub(super) fn lookup_map_member(
         "size" => Some(store.refined_number(NumDomain::non_negative_int())),
         "get" => {
             let ret = if store.is_strict_mode() {
-                store.union([v, TypeStore::UNDEFINED])
+                let inner = if matches!(store.get(v), Ty::Unknown) {
+                    TypeStore::DYNAMIC_OPEN_PROP
+                } else {
+                    v
+                };
+                store.union([inner, TypeStore::UNDEFINED])
             } else {
                 v
             };
@@ -531,7 +536,10 @@ pub(super) fn lookup_map_member(
             );
             Some(fn_ty(
                 store,
-                vec![param("callback", cb), opt_param("thisArg", TypeStore::ANY)],
+                vec![
+                    param("callback", cb),
+                    opt_param("thisArg", TypeStore::UNKNOWN),
+                ],
                 TypeStore::VOID,
             ))
         }
