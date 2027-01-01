@@ -79,10 +79,16 @@ impl<'a> InferCtx<'a> {
         };
         for (i, name) in chain.iter().enumerate().rev() {
             let is_last = i + 1 == chain.len();
+            let opt = is_last && leaf_optional;
+            let prop_ty = if opt {
+                self.store.union([cur_ty, TypeStore::UNDEFINED])
+            } else {
+                cur_ty
+            };
             let prop = PropTy {
                 name: name.clone(),
-                ty: cur_ty,
-                optional: is_last && leaf_optional,
+                ty: prop_ty,
+                optional: opt,
                 readonly: false,
                 visibility: PropVisibility::Public,
             };

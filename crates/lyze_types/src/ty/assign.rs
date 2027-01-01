@@ -695,6 +695,7 @@ impl TypeStore {
             {
                 let reg = lyze_stdlib::StdlibRegistry::global();
                 let iface = self.structural_row_stdlib_iface(src_ty);
+                let mut matched_any = false;
                 for dprop in &do_.properties {
                     let pname = dprop.name.as_ref();
                     if pname == "length"
@@ -715,6 +716,7 @@ impl TypeStore {
                         ) {
                             return false;
                         }
+                        matched_any = true;
                         continue;
                     }
                     let is_obj_proto_fn = matches!(
@@ -738,19 +740,18 @@ impl TypeStore {
                                 return false;
                             }
                         }
+                        matched_any = true;
                         continue;
                     }
                     if is_obj_proto_fn {
-                        if matches!(self.get(dprop.ty), Ty::Callable(_)) {
-                            continue;
-                        }
+                        matched_any = true;
                         continue;
                     }
                     if !dprop.optional {
                         return false;
                     }
                 }
-                true
+                matched_any
             }
             _ => false,
         }

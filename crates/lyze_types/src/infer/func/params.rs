@@ -64,7 +64,15 @@ impl<'a> InferCtx<'a> {
         let mut params = Vec::new();
         let mut rest_param = None;
 
-        let param_count = func.params.len().max(jsdoc.map_or(0, |j| j.params.len()));
+        let top_doc_params: Vec<_> = jsdoc
+            .map(|j| {
+                j.params
+                    .iter()
+                    .filter(|dp| !dp.name.contains('.'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let param_count = func.params.len().max(top_doc_params.len());
         let mut param_doc_exprs: Vec<(Option<BindingId>, Option<&'j TypeExpr>)> = Vec::new();
         let mut synthesized_pred: Option<(u8, Option<TypeId>, bool)> = None;
         for i in 0..param_count {
@@ -74,14 +82,21 @@ impl<'a> InferCtx<'a> {
                         .binding
                         .map(|b| self.hir.bindings[b.0 as usize].name.clone())
                         .unwrap_or_else(|| "_".into());
-                    let dp = jsdoc.and_then(|j| {
-                        j.params
-                            .iter()
-                            .find(|dp| dp.name == pname)
-                            .or_else(|| j.params.get(i))
-                    });
+                    let dp = top_doc_params
+                        .iter()
+                        .copied()
+                        .find(|dp| dp.name == pname)
+                        .or_else(|| top_doc_params.get(i).copied());
+                    let eff_name = if p.is_rest
+                        && let Some(d) = dp
+                        && !d.is_rest
+                    {
+                        d.name.clone()
+                    } else {
+                        pname
+                    };
                     (
-                        pname,
+                        eff_name,
                         dp,
                         p.binding,
                         p.pattern.as_ref(),
@@ -89,12 +104,9 @@ impl<'a> InferCtx<'a> {
                         p.default,
                     )
                 } else {
-                    let Some(dp) = jsdoc.and_then(|j| j.params.get(i)) else {
+                    let Some(dp) = top_doc_params.get(i).copied() else {
                         continue;
                     };
-                    if dp.name.contains('.') {
-                        continue;
-                    }
                     (dp.name.clone(), Some(dp), None, None, false, None)
                 };
             let doc_ty = self.eval_jsdoc_param_type(doc_param, jsdoc);
@@ -122,7 +134,9 @@ impl<'a> InferCtx<'a> {
                 (_, Some(ct)) => ct,
                 (_, None) => self.unannotated_param_ty(),
             };
-            let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
+            let ast_rest_has_positional_jsdoc = ast_rest && doc_param.is_some_and(|dp| !dp.is_rest);
+            let is_rest = (ast_rest && !ast_rest_has_positional_jsdoc)
+                || doc_param.is_some_and(|dp| dp.is_rest);
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
             let param_ty = if let Some(def_expr) = ast_default {
                 let def_ty = self.infer_expr(def_expr, fn_env, None);
@@ -145,6 +159,15 @@ impl<'a> InferCtx<'a> {
                     } else {
                         self.store.widen_union_literals(def_ty)
                     }
+                } else if matches!(
+                    self.store.get(def_ty),
+                    Ty::Object(o) if o.open && o.nominal.is_none() && o.properties.is_empty()
+                ) && (doc_ty.is_some()
+                    || ctx_ty.is_some_and(|ct| {
+                        !self.store.is_gradual(ct) && !matches!(self.store.get(ct), Ty::Unknown)
+                    }))
+                {
+                    base_eff
                 } else {
                     let widened = self.store.widen_union_literals(def_ty);
                     self.store.union([base_eff, widened])
@@ -156,7 +179,27 @@ impl<'a> InferCtx<'a> {
             };
 
             if let Some(b) = binding {
-                let bound_ty = if is_rest {
+                let bound_ty = if ast_rest_has_positional_jsdoc {
+                    let tail_has_rest = top_doc_params[i..].iter().any(|dp| dp.is_rest);
+                    if tail_has_rest {
+                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+                    } else {
+                        let tuple_elems: Vec<TypeId> = top_doc_params[i..]
+                            .iter()
+                            .map(|dp| {
+                                let t = self
+                                    .eval_jsdoc_param_type(Some(*dp), jsdoc)
+                                    .unwrap_or(TypeStore::DYNAMIC_UNRESOLVED);
+                                if dp.optional {
+                                    self.store.union([t, TypeStore::UNDEFINED])
+                                } else {
+                                    t
+                                }
+                            })
+                            .collect();
+                        self.store.intern(Ty::Tuple(tuple_elems))
+                    }
+                } else if is_rest {
                     self.store.array(param_ty)
                 } else {
                     param_ty
@@ -179,7 +222,14 @@ impl<'a> InferCtx<'a> {
                     ty: param_ty,
                     optional: is_optional,
                 });
-                param_doc_exprs.push((binding, doc_param.and_then(|dp| dp.ty.as_ref())));
+                param_doc_exprs.push((
+                    if ast_rest_has_positional_jsdoc {
+                        None
+                    } else {
+                        binding
+                    },
+                    doc_param.and_then(|dp| dp.ty.as_ref()),
+                ));
             }
         }
         if !func.is_arrow

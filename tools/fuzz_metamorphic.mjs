@@ -1092,7 +1092,7 @@ function runM7(lyzeBin, iterations, baseSeed) {
 function makeM8Case(rng, idx) {
   const s = pick(rng, ['"alpha"', '"beta"', '"gamma"']);
   const n = pick(rng, ["10", "42", "99"]);
-  switch (idx % 6) {
+  switch (idx % 7) {
     case 0:
       return {
         name: `m8-template-empty-arr-${idx}`,
@@ -1216,7 +1216,7 @@ function runM8(lyzeBin, iterations, baseSeed) {
 function makeM9Case(rng, idx) {
   const s = pick(rng, ['"hello"', '"world"', '"lyze"']);
   const n = pick(rng, ["7", "21", "42"]);
-  switch (idx % 6) {
+  switch (idx % 7) {
     case 0:
       return {
         name: `m9-hof-compose-${idx}`,
@@ -1246,6 +1246,12 @@ function makeM9Case(rng, idx) {
         name: `m9-promisify-multi-overload-${idx}`,
         good: `import { promisify, styleText } from "node:util";\nimport { execFile } from "node:child_process";\nimport { DatabaseSync } from "node:sqlite";\nconst execFileAsync = promisify(execFile);\nexport async function probe() {\n  const db = new DatabaseSync(":memory:");\n  db.exec("SELECT 1");\n  const { stdout } = await execFileAsync("node", ["-v"], { timeout: 1000 });\n  const u = new URL("./x.mjs", import.meta.url);\n  return styleText(["bold", "green"], stdout.trim() + u.pathname);\n}\n`,
         bad: `import { promisify, styleText } from "node:util";\nimport { execFile } from "node:child_process";\nconst execFileAsync = promisify(execFile);\nvoid execFileAsync(12345);\nvoid styleText("not-a-valid-color", "x");\n`,
+      };
+    case 5:
+      return {
+        name: `m9-destructured-default-options-${idx}`,
+        good: `export function pickOpts(xs, { ascending = false, limit = 2, tag } = {}) {\n  const ordered = xs.toSorted((a, b) => (ascending ? a - b : b - a));\n  return { top: ordered.slice(0, limit), tag };\n}\nexport const a = pickOpts([3, 1, 2]);\nexport const b = pickOpts([3, 1, 2], { ascending: true, tag: ${s} });\n`,
+        bad: `export function pickOpts(xs, { ascending = false } = {}) {\n  return xs.toSorted((a, b) => (ascending ? a - b : b - a));\n}\nvoid pickOpts([1, 2], { ascending: "not-a-boolean" });\n`,
       };
     default:
       return {

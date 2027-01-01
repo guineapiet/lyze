@@ -52,10 +52,7 @@ impl<'a> InferCtx<'a> {
                         }),
                     };
                     if let Some(def) = default_expr {
-                        let def_ty = self.infer_expr(*def, env, None);
-                        let stripped = self.store.remove_undefined(prop_ty);
-                        let widened_def = self.store.widen_union_literals(def_ty);
-                        prop_ty = self.store.union([stripped, widened_def]);
+                        prop_ty = self.resolve_pattern_default(prop_ty, *def, env);
                     }
                     self.bind_pattern(sub_pat, prop_ty, env);
                 }
@@ -81,10 +78,7 @@ impl<'a> InferCtx<'a> {
                 for (i, (sub_pat_opt, default_expr)) in elements.iter().enumerate() {
                     let mut elem_ty = self.extract_array_pattern_elem(ty, i);
                     if let Some(def) = default_expr {
-                        let def_ty = self.infer_expr(*def, env, None);
-                        let stripped = self.store.remove_undefined(elem_ty);
-                        let widened_def = self.store.widen_union_literals(def_ty);
-                        elem_ty = self.store.union([stripped, widened_def]);
+                        elem_ty = self.resolve_pattern_default(elem_ty, *def, env);
                     }
                     if let Some(sub_pat) = sub_pat_opt {
                         self.bind_pattern(sub_pat, elem_ty, env);
@@ -97,6 +91,46 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Pattern::Other => {}
+        }
+    }
+
+    fn resolve_pattern_default(
+        &mut self,
+        base_ty: TypeId,
+        def_expr: lyze_hir::ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        let def_ty = self.infer_expr(def_expr, env, None);
+        let stripped = self.store.remove_undefined(base_ty);
+        let widened_def = self.store.widen_union_literals(def_ty);
+        if matches!(
+            self.store.get(stripped),
+            Ty::Unknown | Ty::Dynamic(_) | Ty::Never
+        ) {
+            if matches!(self.store.get(def_ty), Ty::Null | Ty::Undefined) {
+                base_ty
+            } else if matches!(self.store.get(def_ty), Ty::Array(e) if *e == TypeStore::NEVER) {
+                self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+            } else {
+                widened_def
+            }
+        } else {
+            if !self.store.is_gradual(def_ty)
+                && !matches!(self.store.get(def_ty), Ty::Unknown)
+                && !self.store.is_assignable(def_ty, stripped)
+            {
+                self.emit(
+                    crate::infer::TypeDiagCode::TypeMismatch,
+                    def_expr,
+                    format!(
+                        "Default value of type `{}` is not assignable to parameter property type `{}`",
+                        self.store.display(def_ty),
+                        self.store.display(stripped)
+                    ),
+                    None,
+                );
+            }
+            self.store.union([stripped, widened_def])
         }
     }
 

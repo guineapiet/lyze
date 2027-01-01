@@ -140,7 +140,7 @@ impl<'a> InferCtx<'a> {
                 let steps: Vec<PatternStep> = entry
                     .pattern_prefix
                     .iter()
-                    .map(|k| PatternStep::Prop(k.clone()))
+                    .map(|k| PatternStep::Prop(k.clone(), false))
                     .collect();
                 d_ty = self.wrap_pattern_steps(&steps, d_ty, entry.pattern_optional);
             }

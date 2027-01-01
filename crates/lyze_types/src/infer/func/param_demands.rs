@@ -7,7 +7,7 @@ use super::super::{FlowEnv, InferCtx};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::infer) enum PatternStep {
-    Prop(Box<str>),
+    Prop(Box<str>, bool),
     ArrayElem(usize),
     ArrayRest(usize),
 }
@@ -152,17 +152,32 @@ impl<'a> InferCtx<'a> {
             let mut next_prefix = prefix.to_vec();
             next_prefix.push(key.clone());
             let mut next_steps = steps.to_vec();
-            next_steps.push(PatternStep::Prop(key.clone()));
             let is_opt = parent_opt || default.is_some();
+            next_steps.push(PatternStep::Prop(key.clone(), is_opt));
             match pat {
                 Pattern::Ident(b) => {
                     if !self.jsdoc_map.get(b).is_some_and(|j| j.type_ann.is_some()) {
-                        fn_env.set_binding(*b, TypeStore::DYNAMIC_PARAM);
+                        let cur_ty = fn_env.get_binding(*b);
+                        let concrete_default = if default.is_some()
+                            && !self.store.is_gradual(cur_ty)
+                            && !matches!(
+                                self.store.get(cur_ty),
+                                Ty::Unknown | Ty::Never | Ty::Null | Ty::Undefined | Ty::Error
+                            )
+                            && !matches!(self.store.get(cur_ty), Ty::Array(e) if *e == TypeStore::DYNAMIC_UNRESOLVED)
+                        {
+                            Some(cur_ty)
+                        } else {
+                            None
+                        };
+                        if concrete_default.is_none() {
+                            fn_env.set_binding(*b, TypeStore::DYNAMIC_PARAM);
+                        }
                         out.push(ParamDemandEntry {
                             param_idx,
                             binding: *b,
                             initial_rev: fn_env.get_rev(*b),
-                            demanded_ty: None,
+                            demanded_ty: concrete_default,
                             narrowed_flow_ty: None,
                             pattern_prefix: next_prefix,
                             pattern_steps: next_steps,
