@@ -185,6 +185,8 @@ impl<'a> InferCtx<'a> {
             }
             let final_ty = self.normalize_value_ty(final_ty);
             self.bind_pattern(&decl.pattern, final_ty, env);
+            let is_external_init = decl.init.is_some_and(|e| self.is_external_summary_expr(e));
+            self.record_pattern_callable_summaries(&decl.pattern, env, is_external_init);
             if self.options.trace_flow
                 && let Pattern::Ident(b) = &decl.pattern
             {
@@ -257,11 +259,9 @@ impl<'a> InferCtx<'a> {
                     ));
                     env.heap_mut().set_binding_alloc(*b, Some(alloc));
                 }
-                if let Ty::Callable(c) = self.store.get(final_ty)
-                    && let Some(sig) = c.call_sigs.first()
-                    && sig.summary.is_some()
-                {
-                    self.fn_summaries.insert(*b, sig.summary.clone());
+                self.record_callable_binding_summary(*b, final_ty);
+                if is_external_init {
+                    self.external_fn_summaries.insert(*b);
                 }
                 let rejects = self.lookup_expr_rejects(init_expr);
                 if !rejects.is_empty() {
@@ -299,6 +299,59 @@ impl<'a> InferCtx<'a> {
                     self.capture_tuple_correlation(final_ty, elements, env);
                 }
             }
+        }
+    }
+
+    fn is_external_summary_expr(&self, expr_id: lyze_hir::ExprId) -> bool {
+        match &self.hir.exprs[expr_id.0 as usize] {
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident { ref_id } = &self.hir.exprs[callee.0 as usize] {
+                    let r = &self.hir.references[ref_id.0 as usize];
+                    r.resolved.is_none() && r.name.as_ref() == "require"
+                } else {
+                    false
+                }
+            }
+            Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                .resolved
+                .is_some_and(|b| self.external_fn_summaries.contains(&b)),
+            _ => false,
+        }
+    }
+
+    fn record_pattern_callable_summaries(
+        &mut self,
+        pattern: &Pattern,
+        env: &FlowEnv,
+        is_external: bool,
+    ) {
+        match pattern {
+            Pattern::Ident(b) => {
+                let ty = env.get_binding(*b);
+                self.record_callable_binding_summary(*b, ty);
+                if is_external && self.fn_summaries.contains_key(b) {
+                    self.external_fn_summaries.insert(*b);
+                }
+            }
+            Pattern::Object { props, rest } => {
+                for (_, sub_pat, _) in props {
+                    self.record_pattern_callable_summaries(sub_pat, env, is_external);
+                }
+                if let Some(rest_pat) = rest {
+                    self.record_pattern_callable_summaries(rest_pat, env, is_external);
+                }
+            }
+            Pattern::Array { elements, rest } => {
+                for (sub_pat_opt, _) in elements {
+                    if let Some(sub_pat) = sub_pat_opt {
+                        self.record_pattern_callable_summaries(sub_pat, env, is_external);
+                    }
+                }
+                if let Some(rest_pat) = rest {
+                    self.record_pattern_callable_summaries(rest_pat, env, is_external);
+                }
+            }
+            _ => {}
         }
     }
 }

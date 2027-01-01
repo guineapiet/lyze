@@ -5,6 +5,15 @@ use crate::ty::{Ty, TypeId, TypeStore};
 use super::{FlowEnv, InferCtx, MAX_LIFECYCLE_LITERALS};
 
 impl<'a> InferCtx<'a> {
+    pub(super) fn record_callable_binding_summary(&mut self, b: BindingId, ty: TypeId) {
+        if let Ty::Callable(c) = self.store.get(ty)
+            && c.call_sigs.len() == 1
+            && c.call_sigs[0].summary.is_some()
+        {
+            self.fn_summaries.insert(b, c.call_sigs[0].summary.clone());
+        }
+    }
+
     pub(super) fn define_binding_both(&mut self, env: &mut FlowEnv, id: BindingId, ty: TypeId) {
         env.set_binding(id, ty);
         self.record_write(id, ty, false);

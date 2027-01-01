@@ -182,6 +182,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) next_symbol_id: u32,
     pub(super) loop_thresholds: Vec<f64>,
     pub(super) fn_summaries: FxHashMap<BindingId, Option<std::sync::Arc<ExportedFnSummary>>>,
+    pub(super) external_fn_summaries: FxHashSet<BindingId>,
     pub(super) call_throws: HashMap<ExprId, CallThrowInfo>,
     pub(super) call_rejects: HashMap<ExprId, Vec<Box<str>>>,
     pub(super) expr_rejects: FxHashMap<ExprId, Vec<TypeId>>,
@@ -340,6 +341,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         next_symbol_id: 1,
         loop_thresholds,
         fn_summaries: FxHashMap::default(),
+        external_fn_summaries: FxHashSet::default(),
         call_throws: HashMap::new(),
         call_rejects: HashMap::new(),
         expr_rejects: FxHashMap::default(),
@@ -390,7 +392,9 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
     for (binding_id, exp_ty) in &options.imported_types {
         let ty = import_ty(&mut ctx.store, exp_ty);
         ctx.define_binding_both(&mut env, *binding_id, ty);
+        ctx.record_callable_binding_summary(*binding_id, ty);
         ctx.seeded_imports.insert(*binding_id);
+        ctx.external_fn_summaries.insert(*binding_id);
     }
     for (binding_id, pattern, flags) in &options.imported_regexes {
         ctx.binding_regex

@@ -513,6 +513,8 @@ impl<'a> InferCtx<'a> {
                 &self.store,
                 &self.expr_types,
                 &self.fn_summaries,
+                &self.external_fn_summaries,
+                &self.throw_messages,
                 &class_name,
                 ctor,
                 &[],

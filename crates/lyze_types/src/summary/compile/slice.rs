@@ -8,8 +8,8 @@ use crate::domain::CmpMask;
 use crate::ty::ExportedTy;
 
 use super::super::ir::{
-    BddArena, ErrShape, EscapeKind, GuardAtom, GuardId, GuardedThrow, SymBinOp, SymId, SymNode,
-    SymUnaryOp, ThrowKind,
+    ErrShape, EscapeKind, GuardAtom, GuardId, GuardedThrow, SymBinOp, SymId, SymNode, SymUnaryOp,
+    ThrowKind,
 };
 use super::BreakFrame;
 use super::SummaryCompiler;
@@ -35,28 +35,33 @@ impl<'a> SummaryCompiler<'a> {
         match stmt {
             Stmt::Block(stmts) => self.compile_stmt_list(&stmts, path_guard),
             Stmt::Expr(eid) => {
-                let _ = self.compile_expr(eid, path_guard);
-                path_guard
+                let (_, post_g) = self.compile_expr(eid, path_guard);
+                post_g
             }
             Stmt::VarDecl { declarators, .. } => {
+                let mut cur_g = path_guard;
                 for decl in declarators {
-                    if let (Pattern::Ident(b), Some(init)) = (&decl.pattern, decl.init) {
-                        let s = self.compile_expr(init, path_guard);
-                        self.local_syms.insert(*b, s);
+                    if let Some(init) = decl.init {
+                        let (s, next_g) = self.compile_expr(init, cur_g);
+                        if let Pattern::Ident(b) = &decl.pattern {
+                            self.local_syms.insert(*b, s);
+                        }
+                        cur_g = next_g;
                     }
                 }
-                path_guard
+                cur_g
             }
             Stmt::If {
                 test,
                 consequent,
                 alternate,
             } => {
+                let (_, after_test) = self.compile_expr(test, path_guard);
                 let cond = self.compile_guard(test);
                 let ncond = self.bdd.not(cond);
                 let cond_has_typeof = self.guard_has_typeof(cond);
-                let then_in = self.bdd.and(path_guard, cond);
-                let else_in = self.bdd.and(path_guard, ncond);
+                let then_in = self.bdd.and(after_test, cond);
+                let else_in = self.bdd.and(after_test, ncond);
 
                 let saved = self.local_syms.clone();
                 let saved_field_syms = self.this_field_syms.clone();
@@ -229,17 +234,19 @@ impl<'a> SummaryCompiler<'a> {
                 self.bdd.or(then_out, else_out)
             }
             Stmt::Return(expr_opt) => {
-                let sym = if let Some(eid) = expr_opt {
+                let (sym, ret_g) = if let Some(eid) = expr_opt {
                     self.compile_expr(eid, path_guard)
                 } else {
-                    self.intern_const(ExportedTy::Void)
+                    (self.intern_const(ExportedTy::Void), path_guard)
                 };
-                if let Some(pidx) = self.sym_param_index(sym) {
-                    self.contracts[pidx].escape = EscapeKind::ReturnAlias;
+                if !self.bdd.is_false(ret_g) {
+                    if let Some(pidx) = self.sym_param_index(sym) {
+                        self.contracts[pidx].escape = EscapeKind::ReturnAlias;
+                    }
+                    self.returns
+                        .push((ret_g, sym, self.this_field_deltas.clone()));
+                    self.can_return = self.bdd.or(self.can_return, ret_g);
                 }
-                self.returns
-                    .push((path_guard, sym, self.this_field_deltas.clone()));
-                self.can_return = self.bdd.or(self.can_return, path_guard);
                 GuardId::FALSE
             }
             Stmt::Throw(expr_id) => {
@@ -274,13 +281,19 @@ impl<'a> SummaryCompiler<'a> {
                         && !caught.is_empty()
                     {
                         self.compile_catch_with_subtraction(cp, &cb, &mut caught, caught_guard);
+                        let uncaught_guard = caught
+                            .iter()
+                            .fold(GuardId::FALSE, |acc, gt| self.bdd.or(acc, gt.guard));
                         for gt in caught {
                             self.push_throw(gt.guard, gt.err_shape, gt.kind);
                         }
+                        let not_uncaught = self.bdd.not(uncaught_guard);
+                        let survived_catch = self.bdd.and(caught_guard, not_uncaught);
+                        out_guard = self.bdd.or(out_guard, survived_catch);
                     } else {
-                        let _ = self.compile_stmt_list(&cb, caught_guard);
+                        let catch_out = self.compile_stmt_list(&cb, caught_guard);
+                        out_guard = self.bdd.or(out_guard, catch_out);
                     }
-                    out_guard = self.bdd.or(out_guard, caught_guard);
                 } else {
                     for gt in caught {
                         self.push_throw(gt.guard, gt.err_shape, gt.kind);
@@ -341,8 +354,8 @@ impl<'a> SummaryCompiler<'a> {
                 discriminant,
                 cases,
             } => {
-                let disc_sym = self.compile_expr(discriminant, path_guard);
-                let mut remaining_guard = path_guard;
+                let (disc_sym, after_disc) = self.compile_expr(discriminant, path_guard);
+                let mut remaining_guard = after_disc;
                 let mut fallthrough_guard = GuardId::FALSE;
                 let mut has_default = false;
                 self.break_frames.push(BreakFrame::Switch(GuardId::FALSE));
@@ -351,7 +364,7 @@ impl<'a> SummaryCompiler<'a> {
                 let mut case_match_guards: Vec<GuardId> = Vec::with_capacity(cases.len());
                 for (i, case) in cases.iter().enumerate() {
                     if let Some(t) = case.test {
-                        let test_sym = self.compile_expr(t, path_guard);
+                        let (test_sym, _) = self.compile_expr(t, after_disc);
                         let eq_atom = self.bdd.atom(GuardAtom::RelCmp {
                             mask: CmpMask::eq(),
                             lhs: disc_sym,
@@ -463,8 +476,16 @@ impl<'a> SummaryCompiler<'a> {
                         if is_rethrow {
                             rethrown.insert(err_name);
                         } else {
-                            let sym = self.compile_stmt(*consequent, caught_guard);
-                            if self.bdd.is_false(sym) {
+                            let err_guard = caught
+                                .iter()
+                                .filter(|gt| gt.err_shape.display_name() == err_name.as_ref())
+                                .fold(GuardId::FALSE, |acc, gt| self.bdd.or(acc, gt.guard));
+                            if !self.bdd.is_false(err_guard) {
+                                let sym = self.compile_stmt(*consequent, err_guard);
+                                if self.bdd.is_false(sym) {
+                                    swallowed.insert(err_name);
+                                }
+                            } else {
                                 swallowed.insert(err_name);
                             }
                         }
@@ -518,42 +539,6 @@ impl<'a> SummaryCompiler<'a> {
                 Some(GuardAtom::TypeOf { .. })
             )
         })
-    }
-
-    pub(super) fn import_callee_guard(
-        &mut self,
-        callee_nodes: &[SymNode],
-        callee_bdd: &BddArena,
-        g: GuardId,
-        arg_syms: &[SymId],
-    ) -> GuardId {
-        if g == GuardId::FALSE {
-            return GuardId::FALSE;
-        }
-        if g == GuardId::TRUE {
-            return GuardId::TRUE;
-        }
-        let Some(node) = callee_bdd.node(g).cloned() else {
-            return GuardId::TRUE;
-        };
-        let Some(atom) = callee_bdd.atoms.get(node.atom_idx as usize).cloned() else {
-            return GuardId::TRUE;
-        };
-        let remapped = atom.remap_syms(|s| match callee_nodes.get(s.0 as usize) {
-            Some(SymNode::Param(pidx)) => arg_syms
-                .get(*pidx as usize)
-                .copied()
-                .unwrap_or_else(|| self.intern_const(ExportedTy::Undefined)),
-            Some(SymNode::Const(exp)) => self.intern_const(exp.clone()),
-            _ => self.intern_const(ExportedTy::Unknown),
-        });
-        let a_id = self.bdd.atom(remapped);
-        let na_id = self.bdd.not(a_id);
-        let hi = self.import_callee_guard(callee_nodes, callee_bdd, node.high, arg_syms);
-        let lo = self.import_callee_guard(callee_nodes, callee_bdd, node.low, arg_syms);
-        let t = self.bdd.and(a_id, hi);
-        let f = self.bdd.and(na_id, lo);
-        self.bdd.or(t, f)
     }
 
     pub(super) fn merge_throws(&mut self) {

@@ -65,12 +65,12 @@ impl<'a> SummaryCompiler<'a> {
         prop: &str,
         args: &[lyze_hir::CallArg],
         path_guard: GuardId,
-    ) -> Option<SymId> {
+    ) -> Option<(SymId, GuardId)> {
         if !matches!(prop, "min" | "max") || args.len() != 2 {
             return None;
         }
-        let a = self.compile_expr(args[0].expr_id(), path_guard);
-        let b = self.compile_expr(args[1].expr_id(), path_guard);
+        let (a, g1) = self.compile_expr(args[0].expr_id(), path_guard);
+        let (b, g2) = self.compile_expr(args[1].expr_id(), g1);
         let mask = if prop == "min" {
             CmpMask::lte()
         } else {
@@ -92,16 +92,19 @@ impl<'a> SummaryCompiler<'a> {
         });
         let any_nan = self.bdd.or(a_nan, b_nan);
         let no_nan = self.bdd.not(any_nan);
-        let nan_g = self.bdd.and(path_guard, any_nan);
+        let nan_g = self.bdd.and(g2, any_nan);
         let nan_sym = self.intern_const(ExportedTy::NumberLiteral(f64::NAN.to_bits()));
-        let safe_path = self.bdd.and(path_guard, no_nan);
+        let safe_path = self.bdd.and(g2, no_nan);
         let then_g = self.bdd.and(safe_path, cond);
         let else_g = self.bdd.and(safe_path, ncond);
-        Some(self.intern_node(SymNode::Phi(vec![
-            (nan_g, nan_sym),
-            (then_g, a),
-            (else_g, b),
-        ])))
+        Some((
+            self.intern_node(SymNode::Phi(vec![
+                (nan_g, nan_sym),
+                (then_g, a),
+                (else_g, b),
+            ])),
+            g2,
+        ))
     }
 
     pub(super) fn try_compile_string_set_has_guard(
@@ -114,7 +117,7 @@ impl<'a> SummaryCompiler<'a> {
         };
         let b = self.hir.references[ref_id.0 as usize].resolved?;
         let allowed = self.string_sets.get(&b)?.clone();
-        let sym = self.compile_expr(arg0, GuardId::TRUE);
+        let (sym, _) = self.compile_expr(arg0, GuardId::FALSE);
         Some(self.bdd.atom(GuardAtom::InStringSet { sym, allowed }))
     }
 }

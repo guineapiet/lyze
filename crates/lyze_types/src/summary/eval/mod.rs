@@ -431,6 +431,11 @@ fn eval_node(
                 *implicit_always = true;
                 return TypeStore::NEVER;
             }
+            if key.as_ref() == "length"
+                && let crate::ty::Ty::StringLiteral(s) = store.get(b_ty)
+            {
+                return store.number_lit((s.encode_utf16().count() as f64).to_bits());
+            }
             crate::builtins::lookup_member_on_type(store, b_ty, key).unwrap_or(TypeStore::UNKNOWN)
         }
         SymNode::Unary { op, arg } => {

@@ -12,11 +12,11 @@ impl<'a> SummaryCompiler<'a> {
         op: AssignOp,
         value: ExprId,
         path_guard: GuardId,
-    ) -> SymId {
+    ) -> (SymId, GuardId) {
         match target {
             AssignTarget::Member { object, prop } => {
-                let obj = self.compile_expr(object, path_guard);
-                let rhs = self.compile_expr(value, path_guard);
+                let (obj, g1) = self.compile_expr(object, path_guard);
+                let (rhs, g2) = self.compile_expr(value, g1);
                 let val = if matches!(op, AssignOp::AddAssign) {
                     let prev = self.intern_node(SymNode::Prop {
                         base: obj,
@@ -75,12 +75,12 @@ impl<'a> SummaryCompiler<'a> {
                         }
                     }
                 }
-                val
+                (val, g2)
             }
             AssignTarget::Binding {
                 binding: Some(b), ..
             } => {
-                let rhs = self.compile_expr(value, path_guard);
+                let (rhs, g1) = self.compile_expr(value, path_guard);
                 let val = if matches!(op, AssignOp::AddAssign) {
                     let prev = self
                         .local_syms
@@ -96,9 +96,12 @@ impl<'a> SummaryCompiler<'a> {
                     rhs
                 };
                 self.local_syms.insert(b, val);
-                val
+                (val, g1)
             }
-            _ => self.intern_const(ExportedTy::Unknown),
+            _ => {
+                let (_, g1) = self.compile_expr(value, path_guard);
+                (self.intern_const(ExportedTy::Unknown), g1)
+            }
         }
     }
 
