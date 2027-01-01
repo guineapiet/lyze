@@ -149,6 +149,7 @@ impl<'a> InferCtx<'a> {
             }
             let mut results = vec![TypeStore::UNKNOWN; args.len()];
             let mut deferred_indices = Vec::new();
+            let mut non_fn_indices = Vec::new();
             let mut next_fresh_tp = sig.tp_base.saturating_add(sig.tp_count);
             for (i, &arg) in args.iter().enumerate() {
                 let a = arg.expr_id();
@@ -173,8 +174,39 @@ impl<'a> InferCtx<'a> {
                     sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
                 };
                 let ctx = pat.and_then(|p| self.store.contextual_generic_param_hint(p, &subst, 0));
-                let at = self.infer_call_arg_expr(callee, args, i, a, env, ctx);
+                results[i] = self.infer_call_arg_expr(callee, args, i, a, env, ctx);
+                non_fn_indices.push(i);
+            }
+            for &i in &non_fn_indices {
+                let arg = args[i];
+                let pat = if arg.is_spread() {
+                    None
+                } else {
+                    sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
+                };
+                let mut at = results[i];
                 if let Some(p_ty) = pat {
+                    if !arg.is_spread()
+                        && let Some((_, cur_elem)) =
+                            self.widening_eligible_unannotated_array(arg.expr_id(), env)
+                        && let Some(written_elem) =
+                            self.written_elem_ty_for_param(sig, i, p_ty, &results)
+                        && !matches!(self.store.get(written_elem), Ty::Unknown | Ty::Never)
+                    {
+                        let widened_elem = if cur_elem == TypeStore::NEVER
+                            || cur_elem == TypeStore::DYNAMIC_UNRESOLVED
+                        {
+                            written_elem
+                        } else {
+                            self.store.union([cur_elem, written_elem])
+                        };
+                        let widened_arr = self.store.array(widened_elem);
+                        if self.store.contains_type_param(p_ty)
+                            || self.store.is_assignable(widened_arr, p_ty)
+                        {
+                            at = widened_arr;
+                        }
+                    }
                     let unify_at = if let Ty::Callable(mut c) = self.store.get(at).clone()
                         && c.call_sigs.len() == 1
                         && c.call_sigs[0].tp_count > 0
@@ -207,7 +239,6 @@ impl<'a> InferCtx<'a> {
                     self.store
                         .unify_type_param_widen(p_ty, unify_at, &mut subst);
                 }
-                results[i] = at;
             }
             for i in deferred_indices {
                 let arg = args[i];

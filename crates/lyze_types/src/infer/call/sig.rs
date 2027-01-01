@@ -276,6 +276,31 @@ impl<'a> InferCtx<'a> {
                 {
                     self.mark_unguarded_dynamic_param_use(arg_expr, env);
                 }
+                if let Some((arr_b, cur_elem)) =
+                    self.widening_eligible_unannotated_array(arg_expr, env)
+                    && let Some(written_elem) = self.written_elem_ty_for_param(sig, i, exp, arg_tys)
+                    && !matches!(self.store.get(written_elem), Ty::Unknown | Ty::Never)
+                {
+                    let widened_elem = if cur_elem == TypeStore::NEVER
+                        || cur_elem == TypeStore::DYNAMIC_UNRESOLVED
+                    {
+                        written_elem
+                    } else {
+                        self.store.union([cur_elem, written_elem])
+                    };
+                    let widened_arr = self.store.array(widened_elem);
+                    self.hydrate_structural_members(widened_arr, exp);
+                    if self.store.is_assignable(widened_arr, exp) {
+                        self.empty_arr_bindings.remove(&arr_b);
+                        if let Some(alloc) = env.heap.binding_alloc(arr_b) {
+                            std::sync::Arc::make_mut(&mut env.heap)
+                                .invalidate_alloc(alloc, &self.store);
+                        }
+                        self.define_binding_both(env, arr_b, widened_arr);
+                        self.record_expr(arg_expr, widened_arr);
+                        continue;
+                    }
+                }
                 self.hydrate_structural_members(at, exp);
                 self.check_certified_downcast_in_env(arg_expr, at, exp, "call argument", env);
                 let empty_obj_violation = self.is_provably_empty_object_arg(arg_expr, env)
@@ -317,6 +342,9 @@ impl<'a> InferCtx<'a> {
                         exp,
                         self.is_fresh_literal_expr(arg_expr),
                     );
+                    if !self.is_fresh_literal_expr(arg_expr) {
+                        self.check_mutable_container_invariance(arg_expr, at, exp, sig, i, arg_tys);
+                    }
                 }
             }
         }

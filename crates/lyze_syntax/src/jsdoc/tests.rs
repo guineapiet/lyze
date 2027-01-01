@@ -80,3 +80,21 @@ fn parse_multiline_param_and_rest_param() {
     assert!(parsed.info.params[1].is_rest);
     assert_eq!(parsed.info.params[1].ty, Some(TypeExpr::Number));
 }
+
+#[test]
+fn parse_braceless_type_tag() {
+    let single = parse_jsdoc_block("/** @type number[] */").expect("single-line braceless");
+    assert_eq!(
+        single.info.type_ann,
+        Some(TypeExpr::Array(Box::new(TypeExpr::Number)))
+    );
+
+    let multi = parse_jsdoc_block("/**\n * @type (string | number)\n */").expect("multi-line");
+    assert_eq!(
+        multi.info.type_ann,
+        Some(TypeExpr::Union(vec![TypeExpr::String, TypeExpr::Number]))
+    );
+
+    let malformed = parse_jsdoc_block("/** @type } */");
+    assert!(malformed.is_none_or(|p| p.info.type_ann.is_none()));
+}

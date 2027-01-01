@@ -1,6 +1,7 @@
 pub(super) mod callee;
 mod const_sets;
 mod deltas;
+pub(crate) use deltas::compile_fn_summary_with_outer_tps;
 mod finish;
 mod havoc;
 mod slice;
@@ -16,7 +17,7 @@ use crate::domain::{BigIntDomain, CmpMask, NumDomain, StrDomain};
 use crate::ty::{ExportedTy, TypeId, TypeStore};
 
 use super::ir::{
-    BddArena, ErrShape, EscapeKind, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, HeapDelta,
+    BddArena, ErrShape, ExportedFnSummary, GuardAtom, GuardId, GuardedThrow, HeapDelta,
     MAX_SYM_NODES, ParamContract, SymBinOp, SymId, SymNode, SymUnaryOp, ThrowKind,
 };
 
@@ -48,6 +49,7 @@ pub(super) struct SummaryCompiler<'a> {
     mutated_this_fields: HashSet<Box<str>>,
     this_field_deltas: HeapDelta,
     param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
+    param_elem_writes: Vec<super::ir::ParamElemWrite>,
     branch_field_deltas: Vec<(GuardId, HeapDelta)>,
     returns: Vec<(GuardId, SymId, HeapDelta)>,
     effects: Vec<(GuardId, SymId)>,
@@ -130,6 +132,7 @@ impl<'a> SummaryCompiler<'a> {
             mutated_this_fields: HashSet::new(),
             this_field_deltas: Vec::new(),
             param_field_deltas: Vec::new(),
+            param_elem_writes: Vec::new(),
             branch_field_deltas: Vec::new(),
             returns: Vec::new(),
             effects: Vec::new(),
@@ -721,75 +724,4 @@ impl<'a> SummaryCompiler<'a> {
         let a = self.bdd.atom(GuardAtom::TypeOf { sym, tag });
         Some(if negated { self.bdd.not(a) } else { a })
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_fn_summary_with_outer_tps(
-    hir: &lyze_hir::HirUnit,
-    store: &TypeStore,
-    expr_types: &[TypeId],
-    known_summaries: &FxHashMap<BindingId, Option<Arc<ExportedFnSummary>>>,
-    external_summaries: &FxHashSet<BindingId>,
-    existing_throw_messages: &HashMap<Box<str>, Box<str>>,
-    fn_name: &str,
-    func: &FunctionData,
-    jsdoc_throws: &[TypeId],
-    outer_prov_tps: &FxHashMap<BindingId, u8>,
-) -> CompiledSummary {
-    let mut compiler = SummaryCompiler::new(
-        hir,
-        store,
-        expr_types,
-        known_summaries,
-        external_summaries,
-        existing_throw_messages,
-        fn_name,
-        func,
-        outer_prov_tps,
-    );
-    for (i, p) in func.params.iter().enumerate() {
-        if let Some(def_expr) = p.default {
-            let param_sym = compiler.intern_node(SymNode::Param(i as u16));
-            let is_nullish = compiler.bdd.atom(GuardAtom::Nullish(param_sym));
-            let not_nullish = compiler.bdd.not(is_nullish);
-            let (def_sym, _) = compiler.compile_expr(def_expr, is_nullish);
-            let phi = compiler.intern_node(SymNode::Phi(vec![
-                (is_nullish, def_sym),
-                (not_nullish, param_sym),
-            ]));
-            if let Some(b) = p.binding {
-                compiler.local_syms.insert(b, phi);
-            }
-        }
-    }
-    if let Some(expr_body) = func.expr_body {
-        let (sym, ret_g) = compiler.compile_expr(expr_body, GuardId::TRUE);
-        if !compiler.bdd.is_false(ret_g) {
-            if let Some(pidx) = compiler.sym_param_index(sym) {
-                compiler.contracts[pidx].escape = EscapeKind::ReturnAlias;
-            }
-            compiler.returns.push((ret_g, sym, Vec::new()));
-            compiler.can_return = ret_g;
-        }
-    } else {
-        let fallthrough = compiler.compile_stmt_list(&func.body, GuardId::TRUE);
-        if !compiler.bdd.is_false(fallthrough) {
-            let void_sym = compiler.intern_const(ExportedTy::Void);
-            if !compiler.branch_field_deltas.is_empty() {
-                let branches = std::mem::take(&mut compiler.branch_field_deltas);
-                for (bg, bdelta) in branches {
-                    let g = compiler.bdd.and(fallthrough, bg);
-                    if !compiler.bdd.is_false(g) {
-                        compiler.returns.push((g, void_sym, bdelta));
-                        compiler.can_return = compiler.bdd.or(compiler.can_return, g);
-                    }
-                }
-            } else {
-                let deltas = compiler.this_field_deltas.clone();
-                compiler.returns.push((fallthrough, void_sym, deltas));
-                compiler.can_return = compiler.bdd.or(compiler.can_return, fallthrough);
-            }
-        }
-    }
-    compiler.finish(jsdoc_throws)
 }

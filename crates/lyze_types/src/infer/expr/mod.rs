@@ -248,6 +248,12 @@ impl<'a> InferCtx<'a> {
                                 let item_ctx = unique_tuple
                                     .and_then(|ts| ts.get(idx).copied())
                                     .or(array_elem_ctx);
+                                if let Expr::Ident { ref_id } = self.hir.exprs[e.0 as usize]
+                                    && let Some(aliased_b) =
+                                        self.hir.references[ref_id.0 as usize].resolved
+                                {
+                                    self.unannotated_arr_lit_bindings.remove(&aliased_b);
+                                }
                                 let t = self.infer_expr(e, env, item_ctx);
                                 let should_keep_lit =
                                     item_ctx.is_some_and(|c| self.has_literal_type(c));

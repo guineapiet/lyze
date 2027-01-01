@@ -254,6 +254,7 @@ pub enum ParamMutation {
     ReadOnly,
     PropWrite,
     LengthGrowOnly,
+    ElemWrite,
     MayMutate,
 }
 
@@ -305,6 +306,27 @@ pub struct BddArena {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ParamElemWrite {
+    Elem {
+        param: u8,
+        sym: Option<SymId>,
+        fallback: ExportedTy,
+    },
+    SpreadElem {
+        param: u8,
+        sym: Option<SymId>,
+        fallback: ExportedTy,
+    },
+    MapEntry {
+        param: u8,
+        key_sym: Option<SymId>,
+        val_sym: Option<SymId>,
+        key_fallback: ExportedTy,
+        val_fallback: ExportedTy,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ExportedFnSummary {
     pub nodes: Vec<SymNode>,
     pub bdd: BddArena,
@@ -317,6 +339,7 @@ pub struct ExportedFnSummary {
     pub params: Vec<ParamContract>,
     pub inferred_params: Vec<Option<ExportedTy>>,
     pub param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
+    pub param_elem_writes: Vec<ParamElemWrite>,
     pub this_field_deltas: Vec<(Box<str>, ExportedTy)>,
     pub is_async: bool,
     pub has_opaque_return: bool,

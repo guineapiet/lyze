@@ -103,6 +103,12 @@ impl<'a> InferCtx<'a> {
                     let result_ty = match op {
                         AssignOp::Assign => {
                             if let Some(&declared_ty) = self.annotated_var_types.get(&b) {
+                                if let Expr::Ident { ref_id } = self.hir.exprs[value.0 as usize]
+                                    && let Some(aliased_b) =
+                                        self.hir.references[ref_id.0 as usize].resolved
+                                {
+                                    self.unannotated_arr_lit_bindings.remove(&aliased_b);
+                                }
                                 let (is_ok, disp_src) =
                                     match self.is_assignable_with_summary(val_ty, declared_ty) {
                                         Ok(ok) => (ok, val_ty),
@@ -122,6 +128,11 @@ impl<'a> InferCtx<'a> {
                                 }
                                 declared_ty
                             } else {
+                                if matches!(self.hir.exprs[value.0 as usize], Expr::Array(_)) {
+                                    self.unannotated_arr_lit_bindings.insert(b);
+                                } else {
+                                    self.unannotated_arr_lit_bindings.remove(&b);
+                                }
                                 val_ty
                             }
                         }

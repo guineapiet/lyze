@@ -251,6 +251,15 @@ impl<'a> InferCtx<'a> {
                     let updated = self.store.merge_object_prop(outer_ty, prop, delta_ty);
                     env.narrow_path(target_path, updated);
                 }
+            } else if !is_unknown_delta
+                && let lyze_hir::Expr::Index { object, .. } = &self.hir.exprs[arg_expr.0 as usize]
+                && let Some((arr_b, cur_elem)) =
+                    self.widening_eligible_unannotated_array(*object, env)
+                && !matches!(self.store.get(cur_elem), Ty::Never | Ty::Unknown)
+            {
+                let updated_elem = self.store.merge_object_prop(cur_elem, prop, delta_ty);
+                let updated_arr = self.store.array(updated_elem);
+                self.define_binding_both(env, arr_b, updated_arr);
             }
         }
     }

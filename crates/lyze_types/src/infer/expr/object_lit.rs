@@ -123,6 +123,13 @@ impl<'a> InferCtx<'a> {
                     } else {
                         let prop_ctx = contextual.and_then(|ctx| self.expected_prop_ty(ctx, key));
                         if let Some(ctx_ty) = prop_ctx
+                            && matches!(self.store.get(ctx_ty), Ty::Array(_))
+                            && let Expr::Ident { ref_id } = self.hir.exprs[value.0 as usize]
+                            && let Some(aliased_b) = self.hir.references[ref_id.0 as usize].resolved
+                        {
+                            self.unannotated_arr_lit_bindings.remove(&aliased_b);
+                        }
+                        if let Some(ctx_ty) = prop_ctx
                             && matches!(self.store.get(ctx_ty), Ty::Callable(_))
                             && let Expr::Ident { ref_id } = self.hir.exprs[value.0 as usize]
                             && let Some(b) = self.hir.references[ref_id.0 as usize].resolved

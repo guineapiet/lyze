@@ -305,25 +305,69 @@ impl<'a> SummaryCompiler<'a> {
                 }
             }
             let (recv, mut cur_guard) = self.compile_expr(*object, path_guard);
-            if let Some(pidx) = self.sym_param_index(recv) {
-                self.contracts[pidx].calls_methods = true;
-                if matches!(prop.as_ref(), "push" | "unshift") {
-                    self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
-                        ParamMutation::ReadOnly => ParamMutation::LengthGrowOnly,
-                        other => other,
-                    };
-                } else if matches!(
-                    prop.as_ref(),
-                    "pop" | "shift" | "splice" | "sort" | "reverse"
-                ) {
-                    self.contracts[pidx].mutation = ParamMutation::MayMutate;
-                }
-            }
             let mut arg_syms = Vec::with_capacity(args.len());
             for &a in args {
                 let (s, next_g) = self.compile_expr(a.expr_id(), cur_guard);
                 arg_syms.push(s);
                 cur_guard = next_g;
+            }
+            if let Some(pidx) = self.sym_param_index(recv) {
+                self.contracts[pidx].calls_methods = true;
+                match prop.as_ref() {
+                    "push" | "unshift" if !args.is_empty() => {
+                        for (&a, &s) in args.iter().zip(arg_syms.iter()) {
+                            if a.is_spread() {
+                                let fb = self
+                                    .expr_types
+                                    .get(a.expr_id().0 as usize)
+                                    .and_then(|&t| match self.store.get(t) {
+                                        crate::ty::Ty::Array(e) | crate::ty::Ty::Set(e) => Some(*e),
+                                        _ => None,
+                                    })
+                                    .map(|e| crate::ty::export_ty_nominal_ref(self.store, e))
+                                    .unwrap_or(ExportedTy::Unknown);
+                                self.record_param_spread_elem_write(pidx as u8, Some(s), fb);
+                            } else {
+                                let d_ty = self.resolve_widen_delta_ty(s, a.expr_id());
+                                self.record_param_elem_write(pidx as u8, Some(s), d_ty);
+                            }
+                        }
+                    }
+                    "push" | "unshift" => {
+                        self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
+                            ParamMutation::ReadOnly => ParamMutation::LengthGrowOnly,
+                            other => other,
+                        };
+                    }
+                    "splice" if args.len() > 2 => {
+                        for (&a, &s) in args[2..].iter().zip(arg_syms[2..].iter()) {
+                            let d_ty = self.resolve_widen_delta_ty(s, a.expr_id());
+                            self.record_param_elem_write(pidx as u8, Some(s), d_ty);
+                        }
+                    }
+                    "fill" | "add" if !args.is_empty() => {
+                        let d_ty = self.resolve_widen_delta_ty(arg_syms[0], args[0].expr_id());
+                        self.record_param_elem_write(pidx as u8, Some(arg_syms[0]), d_ty);
+                    }
+                    "set" | "getOrInsert" if args.len() >= 2 => {
+                        let k_ty = self.resolve_widen_delta_ty(arg_syms[0], args[0].expr_id());
+                        let v_ty = self.resolve_widen_delta_ty(arg_syms[1], args[1].expr_id());
+                        self.record_param_map_entry_write(
+                            pidx as u8,
+                            Some(arg_syms[0]),
+                            Some(arg_syms[1]),
+                            k_ty,
+                            v_ty,
+                        );
+                    }
+                    "pop" | "shift" | "splice" | "sort" | "reverse" => {
+                        self.contracts[pidx].mutation = match self.contracts[pidx].mutation {
+                            ParamMutation::ElemWrite => ParamMutation::ElemWrite,
+                            _ => ParamMutation::MayMutate,
+                        };
+                    }
+                    _ => {}
+                }
             }
             if matches!(prop.as_ref(), "take" | "drop")
                 && let Some(&limit_sym) = arg_syms.first()
@@ -408,6 +452,84 @@ impl<'a> SummaryCompiler<'a> {
                 );
             }
             if let Some(Some(callee_sum)) = self.known_summaries.get(&b).cloned() {
+                for (callee_pidx, c_contract) in callee_sum.params.iter().enumerate() {
+                    let Some(&arg_sym) = arg_syms.get(callee_pidx) else {
+                        continue;
+                    };
+                    let Some(caller_pidx) = self.sym_param_index(arg_sym) else {
+                        continue;
+                    };
+                    if c_contract.mutation == ParamMutation::ElemWrite {
+                        self.contracts[caller_pidx].mutation = ParamMutation::ElemWrite;
+                    } else if c_contract.mutation != ParamMutation::ReadOnly
+                        && self.contracts[caller_pidx].mutation == ParamMutation::ReadOnly
+                    {
+                        self.contracts[caller_pidx].mutation = c_contract.mutation;
+                    }
+                    for w in &callee_sum.param_elem_writes {
+                        match w {
+                            super::super::ir::ParamElemWrite::SpreadElem {
+                                param,
+                                sym,
+                                fallback,
+                            } if *param as usize == callee_pidx => {
+                                let remapped = sym.map(|s| {
+                                    self.import_callee_sym(&callee_sum.nodes, s, &arg_syms, 0)
+                                });
+                                self.record_param_spread_elem_write(
+                                    caller_pidx as u8,
+                                    remapped,
+                                    fallback.clone(),
+                                );
+                            }
+                            super::super::ir::ParamElemWrite::Elem {
+                                param,
+                                sym,
+                                fallback,
+                            } if *param as usize == callee_pidx => {
+                                let remapped = sym.map(|s| {
+                                    self.import_callee_sym(&callee_sum.nodes, s, &arg_syms, 0)
+                                });
+                                self.record_param_elem_write(
+                                    caller_pidx as u8,
+                                    remapped,
+                                    fallback.clone(),
+                                );
+                            }
+                            super::super::ir::ParamElemWrite::MapEntry {
+                                param,
+                                key_sym,
+                                val_sym,
+                                key_fallback,
+                                val_fallback,
+                            } if *param as usize == callee_pidx => {
+                                let rk = key_sym.map(|s| {
+                                    self.import_callee_sym(&callee_sum.nodes, s, &arg_syms, 0)
+                                });
+                                let rv = val_sym.map(|s| {
+                                    self.import_callee_sym(&callee_sum.nodes, s, &arg_syms, 0)
+                                });
+                                self.record_param_map_entry_write(
+                                    caller_pidx as u8,
+                                    rk,
+                                    rv,
+                                    key_fallback.clone(),
+                                    val_fallback.clone(),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    for (cp, prop, d_ty) in &callee_sum.param_field_deltas {
+                        if *cp as usize == callee_pidx {
+                            self.record_param_field_delta(
+                                caller_pidx as u8,
+                                prop.clone(),
+                                d_ty.clone(),
+                            );
+                        }
+                    }
+                }
                 let callee_name = self.hir.bindings[b.0 as usize].name.as_ref();
                 for gt in &callee_sum.throws {
                     let remapped_g = self.import_callee_guard(

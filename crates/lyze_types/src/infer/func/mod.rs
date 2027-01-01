@@ -235,6 +235,7 @@ impl<'a> InferCtx<'a> {
                     params: Vec::new(),
                     inferred_params: Vec::new(),
                     param_field_deltas: Vec::new(),
+                    param_elem_writes: Vec::new(),
                     this_field_deltas,
                     is_async: func.is_async,
                     has_opaque_return: true,

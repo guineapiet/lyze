@@ -14,6 +14,7 @@ mod regex;
 mod sig;
 mod special;
 mod special_builtins;
+mod variance;
 mod weak_checks;
 
 use lyze_hir::{CallArg, Expr, ExprId};

@@ -173,11 +173,20 @@ impl<'a> InferCtx<'a> {
                 && let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
             {
                 self.register_chain_node_binding(*b, init_expr);
-                if let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize]
-                    && items.is_empty()
-                {
-                    self.empty_arr_bindings.insert(*b, Vec::new());
+                if let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize] {
+                    if !jsdoc.is_some_and(|j| j.type_ann.is_some()) {
+                        self.unannotated_arr_lit_bindings.insert(*b);
+                    }
+                    if items.is_empty() {
+                        self.empty_arr_bindings.insert(*b, Vec::new());
+                    }
                 }
+            }
+            if let Some(init_expr) = decl.init
+                && let Expr::Ident { ref_id } = self.hir.exprs[init_expr.0 as usize]
+                && let Some(aliased_b) = self.hir.references[ref_id.0 as usize].resolved
+            {
+                self.unannotated_arr_lit_bindings.remove(&aliased_b);
             }
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
                 && let Expr::Object(props) = &self.hir.exprs[init_expr.0 as usize]

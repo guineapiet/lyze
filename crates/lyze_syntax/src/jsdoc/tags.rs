@@ -105,6 +105,17 @@ pub fn parse_jsdoc_block(raw: &str) -> Option<ParsedJsDoc> {
                 "type" => {
                     if let Some((type_str, _)) = extract_braced(after_tag) {
                         info.type_ann = Some(parse_type_expr(type_str));
+                    } else if !after_tag.trim_start().starts_with('{') {
+                        let end = next_cur
+                            .map(|rem| after_tag.len().saturating_sub(rem.len()))
+                            .unwrap_or(after_tag.len());
+                        let raw = after_tag[..end].trim();
+                        if !raw.is_empty() {
+                            let parsed = parse_type_expr(raw);
+                            if !matches!(parsed, TypeExpr::UnsupportedDts) {
+                                info.type_ann = Some(parsed);
+                            }
+                        }
                     }
                 }
                 "param" | "arg" | "argument" => {

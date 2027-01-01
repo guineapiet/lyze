@@ -227,6 +227,7 @@ pub(super) struct InferCtx<'a> {
     pub(super) poly_tp_offset: u8,
     pub(super) provisional_outer_param_tps: FxHashMap<BindingId, u8>,
     pub(super) unpopulated_map_probe_allocs: FxHashSet<crate::heap::AllocId>,
+    pub(super) unannotated_arr_lit_bindings: FxHashSet<BindingId>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -397,6 +398,7 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         poly_tp_offset: 0,
         provisional_outer_param_tps: FxHashMap::default(),
         unpopulated_map_probe_allocs: FxHashSet::default(),
+        unannotated_arr_lit_bindings: FxHashSet::default(),
     };
 
     let init_ty = if options.strict {

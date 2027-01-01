@@ -41,6 +41,31 @@ impl<'a> SummaryCompiler<'a> {
                 worklist.push(s);
             }
         }
+        for w in &self.param_elem_writes {
+            match w {
+                super::super::ir::ParamElemWrite::Elem { sym: Some(s), .. }
+                | super::super::ir::ParamElemWrite::SpreadElem { sym: Some(s), .. } => {
+                    if reachable.insert(*s) {
+                        worklist.push(*s);
+                    }
+                }
+                super::super::ir::ParamElemWrite::MapEntry {
+                    key_sym, val_sym, ..
+                } => {
+                    if let Some(s) = key_sym
+                        && reachable.insert(*s)
+                    {
+                        worklist.push(*s);
+                    }
+                    if let Some(s) = val_sym
+                        && reachable.insert(*s)
+                    {
+                        worklist.push(*s);
+                    }
+                }
+                _ => {}
+            }
+        }
         for &r in &roots {
             self.bdd.collect_syms(r, &mut |s| {
                 if reachable.insert(s) {
@@ -213,6 +238,43 @@ impl<'a> SummaryCompiler<'a> {
                 kind: gt.kind,
             })
             .collect();
+        let param_elem_writes: Vec<super::super::ir::ParamElemWrite> = self
+            .param_elem_writes
+            .into_iter()
+            .map(|w| match w {
+                super::super::ir::ParamElemWrite::Elem {
+                    param,
+                    sym,
+                    fallback,
+                } => super::super::ir::ParamElemWrite::Elem {
+                    param,
+                    sym: sym.map(remap_sym),
+                    fallback,
+                },
+                super::super::ir::ParamElemWrite::SpreadElem {
+                    param,
+                    sym,
+                    fallback,
+                } => super::super::ir::ParamElemWrite::SpreadElem {
+                    param,
+                    sym: sym.map(remap_sym),
+                    fallback,
+                },
+                super::super::ir::ParamElemWrite::MapEntry {
+                    param,
+                    key_sym,
+                    val_sym,
+                    key_fallback,
+                    val_fallback,
+                } => super::super::ir::ParamElemWrite::MapEntry {
+                    param,
+                    key_sym: key_sym.map(remap_sym),
+                    val_sym: val_sym.map(remap_sym),
+                    key_fallback,
+                    val_fallback,
+                },
+            })
+            .collect();
         let pred_corr = pred_corr.map(|(wt, wf)| (remap_g(wt), remap_g(wf)));
 
         let mut declared_throws: Vec<Box<str>> = throws
@@ -312,6 +374,7 @@ impl<'a> SummaryCompiler<'a> {
                 params: self.contracts,
                 inferred_params,
                 param_field_deltas: self.param_field_deltas,
+                param_elem_writes,
                 this_field_deltas: common_this_field_deltas,
                 is_async: self.is_async,
                 has_opaque_return,

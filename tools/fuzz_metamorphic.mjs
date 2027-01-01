@@ -1216,7 +1216,7 @@ function runM8(lyzeBin, iterations, baseSeed) {
 function makeM9Case(rng, idx) {
   const s = pick(rng, ['"hello"', '"world"', '"lyze"']);
   const n = pick(rng, ["7", "21", "42"]);
-  switch (idx % 8) {
+  switch (idx % 9) {
     case 0:
       return {
         name: `m9-hof-compose-${idx}`,
@@ -1258,6 +1258,12 @@ function makeM9Case(rng, idx) {
         name: `m9-chain-demand-${idx}`,
         good: `export function parseLines(input) {\n  const lines = input.split("\\n").map((l) => l.trim()).filter((l) => l !== "");\n  const out = [];\n  for (const line of lines) { out.push(Number(line)); }\n  return out;\n}\nexport const a = parseLines("1\\n 2 \\n\\n3");\n`,
         bad: `export function parseLines(input) {\n  const lines = input.split("\\n").map((l) => l.trim()).filter((l) => l !== "");\n  const out = [];\n  for (const line of lines) { out.push(Number(line)); }\n  return out;\n}\nvoid parseLines({ split: () => [1, 2, 3] });\n`,
+      };
+    case 7:
+      return {
+        name: `m9-mutable-container-variance-${idx}`,
+        good: `/** @param {(number | string)[]} items */\nfunction printAll(items) { for (const x of items) { void x; } }\n/** @type {number[]} */\nconst nums = [1, 2, 3];\nprintAll(nums);\n`,
+        bad: `/** @param {(number | string)[]} items */\nfunction mutateArray(items) { items.push("x"); }\n/** @type {number[]} */\nconst nums = [1, 2, 3];\nmutateArray(nums);\n`,
       };
     default:
       return {

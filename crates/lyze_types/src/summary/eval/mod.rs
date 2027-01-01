@@ -93,6 +93,40 @@ pub fn eval_fn_summary(
     eval_fn_summary_with_this(store, summary, args, None, depth)
 }
 
+pub(crate) fn eval_summary_sym(
+    store: &mut TypeStore,
+    summary: &ExportedFnSummary,
+    sym: SymId,
+    args: &[TypeId],
+) -> TypeId {
+    let target = sym.0 as usize;
+    if target >= summary.nodes.len() {
+        return TypeStore::UNKNOWN;
+    }
+    let mut vals = Vec::with_capacity(target + 1);
+    let mut implicit_throws = Vec::new();
+    let mut implicit_domain_throws = Vec::new();
+    let mut violations = Vec::new();
+    let mut implicit_always = false;
+    for node in &summary.nodes[..=target] {
+        let v = eval_node(
+            store,
+            summary,
+            node,
+            &vals,
+            args,
+            None,
+            0,
+            &mut implicit_throws,
+            &mut implicit_domain_throws,
+            &mut violations,
+            &mut implicit_always,
+        );
+        vals.push(v);
+    }
+    vals.get(target).copied().unwrap_or(TypeStore::UNKNOWN)
+}
+
 pub fn eval_fn_summary_with_this(
     store: &mut TypeStore,
     summary: &ExportedFnSummary,

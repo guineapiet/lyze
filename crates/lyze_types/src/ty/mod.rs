@@ -1,4 +1,5 @@
 mod assign;
+mod assign_fn;
 mod assign_obj;
 mod assign_structural;
 mod disjoint;
