@@ -2,7 +2,9 @@ use lyze_hir::ExprId;
 
 use crate::infer::narrow::NarrowTarget;
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
-use crate::summary::{CallThrowInfo, ErrShape, ThrowState, eval_fn_summary};
+use crate::summary::{
+    CallThrowInfo, ErrShape, ThrowState, eval_fn_summary, eval_fn_summary_with_this,
+};
 use crate::ty::{FnSig, Ty, TypeId, TypeStore, import_ty};
 
 pub(super) struct SummaryCallOutcome {
@@ -194,7 +196,80 @@ impl<'a> InferCtx<'a> {
                 may_throw_names: Vec::new(),
             };
         };
-        let eval_res = eval_fn_summary(&mut self.store, summary, arg_tys, 0);
+        let this_ty = match &self.hir.exprs[expr_id.0 as usize] {
+            lyze_hir::Expr::Call { callee, .. } => match &self.hir.exprs[callee.0 as usize] {
+                lyze_hir::Expr::Member { object: recv, .. } => {
+                    self.expr_types.get(recv.0 as usize).copied()
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let eval_res = eval_fn_summary_with_this(&mut self.store, summary, arg_tys, this_ty, 0);
+        for v in eval_res.violations {
+            match v {
+                crate::summary::SummaryContractViolation::ArgMismatch {
+                    actual,
+                    expected,
+                    param_name,
+                } => {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        expr_id,
+                        format!(
+                            "Argument of type `{}` is not assignable to parameter `{}` of type `{}`",
+                            self.store.display(actual),
+                            param_name,
+                            self.store.display(expected)
+                        ),
+                        None,
+                    );
+                }
+                crate::summary::SummaryContractViolation::NanArith { op_str, lhs, rhs } => {
+                    self.emit(
+                        TypeDiagCode::NanArithmetic,
+                        expr_id,
+                        format!(
+                            "Arithmetic `{}` on `{}` and `{}` always produces `NaN`",
+                            op_str,
+                            self.store.display(lhs),
+                            self.store.display(rhs)
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+        if self.options.certified {
+            for node in &summary.nodes {
+                if let crate::summary::SymNode::Binary { op, lhs, rhs } = node
+                    && matches!(
+                        op,
+                        crate::summary::SymBinOp::JsAdd
+                            | crate::summary::SymBinOp::Sub
+                            | crate::summary::SymBinOp::Mul
+                            | crate::summary::SymBinOp::Div
+                            | crate::summary::SymBinOp::Mod
+                            | crate::summary::SymBinOp::Pow
+                            | crate::summary::SymBinOp::Lt
+                            | crate::summary::SymBinOp::Lte
+                            | crate::summary::SymBinOp::Gt
+                            | crate::summary::SymBinOp::Gte
+                    )
+                {
+                    for s in [lhs, rhs] {
+                        if let Some(crate::summary::SymNode::Param(pidx)) =
+                            summary.nodes.get(s.0 as usize)
+                            && let (Some(&ae), Some(&at)) =
+                                (args.get(*pidx as usize), arg_tys.get(*pidx as usize))
+                            && matches!(self.store.get(at), Ty::Object(_) | Ty::Unknown)
+                        {
+                            self.check_certified_impure_coercion(ae, at, "summary binary operator");
+                        }
+                    }
+                }
+            }
+        }
         let info = CallThrowInfo::from_state(&eval_res.throw_state);
         self.call_throws.insert(expr_id, info);
         let mut may_throw_names: Vec<Box<str>> = Vec::new();

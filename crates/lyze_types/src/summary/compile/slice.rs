@@ -35,7 +35,14 @@ impl<'a> SummaryCompiler<'a> {
         match stmt {
             Stmt::Block(stmts) => self.compile_stmt_list(&stmts, path_guard),
             Stmt::Expr(eid) => {
-                let (_, post_g) = self.compile_expr(eid, path_guard);
+                let (s, post_g) = self.compile_expr(eid, path_guard);
+                if self.in_try_depth == 0
+                    && !self.bdd.is_false(path_guard)
+                    && self.effects.len() < 32
+                    && self.should_record_effect(s)
+                {
+                    self.effects.push((path_guard, s));
+                }
                 post_g
             }
             Stmt::VarDecl { declarators, .. } => {
@@ -43,6 +50,13 @@ impl<'a> SummaryCompiler<'a> {
                 for decl in declarators {
                     if let Some(init) = decl.init {
                         let (s, next_g) = self.compile_expr(init, cur_g);
+                        if self.in_try_depth == 0
+                            && !self.bdd.is_false(cur_g)
+                            && self.effects.len() < 32
+                            && self.should_record_effect(s)
+                        {
+                            self.effects.push((cur_g, s));
+                        }
                         if let Pattern::Ident(b) = &decl.pattern {
                             self.local_syms.insert(*b, s);
                         }
@@ -235,7 +249,13 @@ impl<'a> SummaryCompiler<'a> {
             }
             Stmt::Return(expr_opt) => {
                 let (sym, ret_g) = if let Some(eid) = expr_opt {
-                    self.compile_expr(eid, path_guard)
+                    let (s, g) = self.compile_expr(eid, path_guard);
+                    if self.in_try_depth > 0 {
+                        self.has_opaque_return = true;
+                        (self.intern_const(ExportedTy::Unknown), g)
+                    } else {
+                        (s, g)
+                    }
                 } else {
                     (self.intern_const(ExportedTy::Void), path_guard)
                 };
@@ -269,7 +289,13 @@ impl<'a> SummaryCompiler<'a> {
                 finally_body,
             } => {
                 self.throw_frames.push(Vec::new());
+                if catch_body.is_some() {
+                    self.in_try_depth += 1;
+                }
                 let try_out = self.compile_stmt_list(&block, path_guard);
+                if catch_body.is_some() {
+                    self.in_try_depth -= 1;
+                }
                 let mut caught = self.throw_frames.pop().unwrap_or_default();
 
                 let mut out_guard = try_out;
@@ -291,7 +317,8 @@ impl<'a> SummaryCompiler<'a> {
                         let survived_catch = self.bdd.and(caught_guard, not_uncaught);
                         out_guard = self.bdd.or(out_guard, survived_catch);
                     } else {
-                        let catch_out = self.compile_stmt_list(&cb, caught_guard);
+                        let eff_caught = self.bdd.or(caught_guard, path_guard);
+                        let catch_out = self.compile_stmt_list(&cb, eff_caught);
                         out_guard = self.bdd.or(out_guard, catch_out);
                     }
                 } else {
@@ -322,6 +349,13 @@ impl<'a> SummaryCompiler<'a> {
                 self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
                 self.break_frames.pop();
+                if !self.bdd.is_false(path_guard) && self.stmt_may_return(body) {
+                    self.has_opaque_return = true;
+                    let unk = self.intern_const(ExportedTy::Unknown);
+                    self.returns
+                        .push((path_guard, unk, self.this_field_deltas.clone()));
+                    self.can_return = self.bdd.or(self.can_return, path_guard);
+                }
                 path_guard
             }
             Stmt::ForIn { right, body, .. } | Stmt::ForOf { right, body, .. } => {
@@ -329,10 +363,24 @@ impl<'a> SummaryCompiler<'a> {
                 self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
                 self.break_frames.pop();
+                if !self.bdd.is_false(path_guard) && self.stmt_may_return(body) {
+                    self.has_opaque_return = true;
+                    let unk = self.intern_const(ExportedTy::Unknown);
+                    self.returns
+                        .push((path_guard, unk, self.this_field_deltas.clone()));
+                    self.can_return = self.bdd.or(self.can_return, path_guard);
+                }
                 path_guard
             }
             Stmt::Labeled { body, .. } => {
                 self.havoc_written_in_stmt(body);
+                if !self.bdd.is_false(path_guard) && self.stmt_may_return(body) {
+                    self.has_opaque_return = true;
+                    let unk = self.intern_const(ExportedTy::Unknown);
+                    self.returns
+                        .push((path_guard, unk, self.this_field_deltas.clone()));
+                    self.can_return = self.bdd.or(self.can_return, path_guard);
+                }
                 path_guard
             }
             Stmt::While { test, body } | Stmt::DoWhile { test, body } => {
@@ -340,6 +388,13 @@ impl<'a> SummaryCompiler<'a> {
                 self.break_frames.push(BreakFrame::Loop);
                 self.havoc_written_in_stmt(body);
                 self.break_frames.pop();
+                if !self.bdd.is_false(path_guard) && self.stmt_may_return(body) {
+                    self.has_opaque_return = true;
+                    let unk = self.intern_const(ExportedTy::Unknown);
+                    self.returns
+                        .push((path_guard, unk, self.this_field_deltas.clone()));
+                    self.can_return = self.bdd.or(self.can_return, path_guard);
+                }
                 path_guard
             }
             Stmt::Break(None) => {
@@ -527,6 +582,57 @@ impl<'a> SummaryCompiler<'a> {
             }
             Expr::Str(s) => (ErrShape::Arbitrary(ExportedTy::String), Some(s.to_string())),
             _ => (ErrShape::Nominal("Error".into()), None),
+        }
+    }
+
+    fn should_record_effect(&self, s: SymId) -> bool {
+        matches!(
+            self.nodes.get(s.0 as usize),
+            Some(
+                SymNode::CallCallee { .. }
+                    | SymNode::CallMethod { .. }
+                    | SymNode::Binary { .. }
+                    | SymNode::Unary { .. }
+            )
+        )
+    }
+
+    fn stmt_may_return(&self, sid: StmtId) -> bool {
+        match &self.hir.stmts[sid.0 as usize] {
+            Stmt::Return(_) => true,
+            Stmt::Block(stmts) => stmts.iter().any(|&s| self.stmt_may_return(s)),
+            Stmt::If {
+                consequent,
+                alternate,
+                ..
+            } => {
+                self.stmt_may_return(*consequent)
+                    || alternate.is_some_and(|a| self.stmt_may_return(a))
+            }
+            Stmt::Switch { cases, .. } => cases
+                .iter()
+                .any(|c| c.stmts.iter().any(|&s| self.stmt_may_return(s))),
+            Stmt::Try {
+                block,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                block.iter().any(|&s| self.stmt_may_return(s))
+                    || catch_body
+                        .as_ref()
+                        .is_some_and(|b| b.iter().any(|&s| self.stmt_may_return(s)))
+                    || finally_body
+                        .as_ref()
+                        .is_some_and(|b| b.iter().any(|&s| self.stmt_may_return(s)))
+            }
+            Stmt::Labeled { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::ForIn { body, .. }
+            | Stmt::ForOf { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::DoWhile { body, .. } => self.stmt_may_return(*body),
+            _ => false,
         }
     }
 

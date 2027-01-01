@@ -93,12 +93,14 @@ impl<'a> InferCtx<'a> {
                     self.annotated_var_types.insert(b, expected_ty);
                 }
                 if let Some(init_expr) = decl.init {
+                    self.record_chain_demand(init_expr, expected_ty, false, env);
                     let is_fresh = self.is_fresh_literal_expr(init_expr);
-                    let certified_downcast = self.check_certified_downcast(
+                    let certified_downcast = self.check_certified_downcast_in_env(
                         init_expr,
                         init_ty,
                         expected_ty,
                         "variable initialization",
+                        env,
                     );
                     let certified_var = self.check_certified_container_invariance(
                         init_expr,

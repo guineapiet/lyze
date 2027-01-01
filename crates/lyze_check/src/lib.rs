@@ -215,7 +215,7 @@ fn check_file_impl(
                     HostContextKind::Standalone => Vec::new(),
                 };
                 let infer_opts = InferOptions {
-                    strict: options.strict || options.certified,
+                    strict: options.strict,
                     strict_null: options.strict_null || options.certified,
                     strict_throws: options.strict_throws || options.certified,
                     certified: options.certified,
@@ -363,7 +363,7 @@ fn infer_file_units_impl(
             let inference = infer_unit(
                 &hir,
                 &InferOptions {
-                    strict: options.strict || options.certified,
+                    strict: options.strict,
                     strict_null: options.strict_null || options.certified,
                     strict_throws: options.strict_throws || options.certified,
                     certified: options.certified,

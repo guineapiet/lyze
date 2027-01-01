@@ -76,7 +76,9 @@ impl<'a> SummaryCompiler<'a> {
             if matches!(
                 prop.as_ref(),
                 "startsWith" | "endsWith" | "includes" | "trim" | "test"
-            ) {
+            ) || (matches!(self.nodes.get(recv.0 as usize), Some(SymNode::Param(_)))
+                && self.nodes.len() < 64)
+            {
                 return (
                     self.intern_node(SymNode::CallMethod {
                         receiver: recv,

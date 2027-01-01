@@ -503,7 +503,7 @@ pub fn module_summary_with_mode<'db>(
     let (strict, strict_null, strict_throws, interface_only) = match mode {
         AnalysisMode::Default => (false, false, false, file.text(db).len() > 256 * 1024),
         AnalysisMode::Strict => (true, true, false, file.text(db).len() > 256 * 1024),
-        AnalysisMode::Certified => (true, true, true, false),
+        AnalysisMode::Certified => (false, true, true, false),
     };
     let inference = infer_unit(
         &hir,

@@ -15,7 +15,7 @@ fn check_certified(path: &str, src: &str) -> Vec<String> {
         Durability::LOW,
     );
     let opts = CheckOptions {
-        strict: true,
+        strict: false,
         strict_null: true,
         strict_throws: true,
         verify_invariants: true,
@@ -360,5 +360,39 @@ export function bad() {
             .iter()
             .any(|c| c == "certified-variance-violation"),
         "expected unfrozen aliased object to trigger certified-variance-violation, got {mutable_codes:?}"
+    );
+}
+
+#[test]
+fn certified_proxy_handler_reinfer_has_zero_orphaned_escape_hatches() {
+    let src = r#"
+const handler = {
+  has(target, prop) {
+    return Reflect.has(target, prop);
+  }
+};
+export const p = new Proxy({ a: 1 }, handler);
+"#;
+    let mut db = RootDatabase::new();
+    let file = db.set_file(
+        PathBuf::from("/proxy_cert.js"),
+        FileKind::Js,
+        Arc::<str>::from(src),
+        Durability::LOW,
+    );
+    let hir = (*lyze_hir::unit_hir(&db, JsUnit::Standalone(file))).clone();
+    let opts = lyze_types::InferOptions {
+        strict: false,
+        strict_null: true,
+        strict_throws: true,
+        certified: true,
+        emit_proof_cert: true,
+        ..lyze_types::InferOptions::default()
+    };
+    let res = lyze_types::infer_unit(&hir, &opts);
+    let violations = lyze_proof::verify_unit_proof(&hir, &res, lyze_proof::ProofMode::Certified);
+    assert!(
+        violations.is_empty(),
+        "expected 0 proof violations on Proxy handler re-infer, got: {violations:?}"
     );
 }

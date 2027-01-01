@@ -184,6 +184,15 @@ impl TypeStore {
                     return false;
                 }
             } else if !dprop.optional {
+                if do_.open
+                    && do_.nominal.is_none()
+                    && so.open
+                    && !so.nominal.is_some_and(|sn| {
+                        self.is_stdlib_nominal(sn) || self.is_nominal_strict_closed(sn)
+                    })
+                {
+                    continue;
+                }
                 return false;
             }
         }

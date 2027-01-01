@@ -106,9 +106,15 @@ pub(crate) fn format_fn_sig_param_ty(
     idx: usize,
     ty: TypeId,
 ) -> String {
-    if matches!(store.get(ty), Ty::Dynamic(_))
-        && let Some(summary) = &sig.summary
+    if let Some(summary) = &sig.summary
         && let Some(Some(exp)) = summary.inferred_params.get(idx)
+        && (matches!(store.get(ty), Ty::Dynamic(_))
+            || matches!(
+                (store.get(ty), exp),
+                (Ty::Number, ExportedTy::RefinedNumber(_))
+                    | (Ty::String, ExportedTy::RefinedString(_))
+                    | (Ty::BigInt, ExportedTy::RefinedBigInt(_))
+            ))
     {
         return format_exported_param_ty_mode(store, exp, false);
     }
@@ -121,9 +127,15 @@ pub(crate) fn format_fn_sig_param_ty_jsdoc(
     idx: usize,
     ty: TypeId,
 ) -> String {
-    if matches!(store.get(ty), Ty::Dynamic(_))
-        && let Some(summary) = &sig.summary
+    if let Some(summary) = &sig.summary
         && let Some(Some(exp)) = summary.inferred_params.get(idx)
+        && (matches!(store.get(ty), Ty::Dynamic(_))
+            || matches!(
+                (store.get(ty), exp),
+                (Ty::Number, ExportedTy::RefinedNumber(_))
+                    | (Ty::String, ExportedTy::RefinedString(_))
+                    | (Ty::BigInt, ExportedTy::RefinedBigInt(_))
+            ))
     {
         return format_exported_param_ty_mode(store, exp, true);
     }

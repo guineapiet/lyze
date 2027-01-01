@@ -1,4 +1,4 @@
-use lyze_hir::{Expr, ExprId, UnaryOp};
+use lyze_hir::{Expr, ExprId, LogicalOp, UnaryOp};
 
 use crate::ty::{Ty, TypeId, TypeStore};
 
@@ -297,5 +297,54 @@ impl<'a> InferCtx<'a> {
             }
             _ => false,
         }
+    }
+
+    pub(in crate::infer) fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
+        match self.store.get(ty) {
+            Ty::Number
+            | Ty::NumberLiteral(_)
+            | Ty::RefinedNumber(_)
+            | Ty::Boolean
+            | Ty::BoolLiteral(_) => true,
+            Ty::Union(members) => {
+                !members.is_empty() && members.iter().all(|&m| self.is_number_or_bool_like(m))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn infer_logical(
+        &mut self,
+        op: LogicalOp,
+        left: ExprId,
+        right: ExprId,
+        env: &mut FlowEnv,
+    ) -> TypeId {
+        self.probe_eval_depth += 1;
+        let l_ty = self.infer_expr(left, env, None);
+        self.probe_eval_depth -= 1;
+        let mut r_env = env.clone();
+        self.cond_eval_depth += 1;
+        let out = match op {
+            LogicalOp::And => {
+                self.apply_condition_narrowing(left, true, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let falsy_l = self.store.keep_falsy(l_ty);
+                self.store.union([falsy_l, r_ty])
+            }
+            LogicalOp::Or => {
+                self.apply_condition_narrowing(left, false, &mut r_env);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let truthy_l = self.store.keep_truthy(l_ty);
+                self.store.union([truthy_l, r_ty])
+            }
+            LogicalOp::NullishCoalesce => {
+                let non_null_l = self.store.remove_nullish(l_ty);
+                let r_ty = self.infer_expr(right, &mut r_env, None);
+                self.store.union([non_null_l, r_ty])
+            }
+        };
+        self.cond_eval_depth -= 1;
+        out
     }
 }

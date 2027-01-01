@@ -348,6 +348,24 @@ impl<'a> InferCtx<'a> {
             .any(|f| f.fn_decls.contains_key(&b))
     }
 
+    pub(super) fn can_eagerly_infer_frame_fn(&self, b: BindingId) -> bool {
+        let Some(func) = self
+            .lifecycle_frames
+            .iter()
+            .rev()
+            .find_map(|f| f.fn_decls.get(&b))
+        else {
+            return false;
+        };
+        if self.binding_states.is_empty() {
+            return true;
+        }
+        !deps::collect_fn_deps(self.hir, func)
+            .reads
+            .iter()
+            .any(|rb| self.is_uninit_placeholder(*rb))
+    }
+
     pub(super) fn infer_frame_fn_decl(
         &mut self,
         b: BindingId,
@@ -433,6 +451,15 @@ impl<'a> InferCtx<'a> {
             _ => fn_ty,
         };
         self.define_binding_both(env, b, merged_fn_ty);
+        self.inferred_fn_tys.insert(b, merged_fn_ty);
+        for (&b2, &full_ty) in &self.inferred_fn_tys {
+            if b2 != b
+                && (b2.0 as usize) < env.bindings.len()
+                && env.bindings[b2.0 as usize] != full_ty
+            {
+                env.set_binding(b2, full_ty);
+            }
+        }
         if self.hir.root_stmts.iter().any(|&sid| {
             matches!(
                 self.hir.stmts[sid.0 as usize],

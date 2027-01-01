@@ -180,71 +180,92 @@ impl<'a> InferCtx<'a> {
             Expr::Array(items) => {
                 let has_spread = items.iter().any(|i| matches!(i, ArrayItem::Spread(_)));
                 let count = items.len();
-                let array_elem_ctx = contextual.and_then(|ctx_ty| match self.store.get(ctx_ty) {
-                    Ty::Array(elem) => Some(*elem),
-                    _ => None,
-                });
-                let tuple_candidates: Vec<Vec<TypeId>> =
-                    if !has_spread && let Some(ctx_ty) = contextual {
-                        match self.store.get(ctx_ty).clone() {
-                            Ty::Tuple(ts) if ts.len() == count => vec![ts],
-                            Ty::Union(members) => members
-                                .into_iter()
-                                .filter_map(|m| match self.store.get(m).clone() {
-                                    Ty::Tuple(ts) if ts.len() == count => Some(ts),
-                                    _ => None,
-                                })
-                                .collect(),
-                            _ => Vec::new(),
-                        }
-                    } else {
-                        Vec::new()
-                    };
-                let unique_tuple = (tuple_candidates.len() == 1).then(|| &tuple_candidates[0]);
-                let mut elem_tys = Vec::new();
-                for (idx, item) in items.iter().enumerate() {
-                    match *item {
-                        ArrayItem::Expr(e) => {
-                            let item_ctx = unique_tuple
-                                .and_then(|ts| ts.get(idx).copied())
-                                .or(array_elem_ctx);
-                            let t = self.infer_expr(e, env, item_ctx);
-                            let should_keep_lit =
-                                item_ctx.is_some_and(|c| self.has_literal_type(c));
-                            if should_keep_lit {
-                                elem_tys.push(t);
-                            } else {
-                                elem_tys.push(self.store.widen_union_literals(t));
+                let tuple_table_ty = if contextual.is_none() && !has_spread && count >= 2 {
+                    self.try_infer_heterogeneous_tuple_table(items, env)
+                } else {
+                    None
+                };
+                if let Some(table_ty) = tuple_table_ty {
+                    self.pending_expr_fact = Some((
+                        expr_id,
+                        crate::heap::HeapFact::Array(crate::heap::ArrayFact::literal(count)),
+                    ));
+                    table_ty
+                } else {
+                    let array_elem_ctx =
+                        contextual.and_then(|ctx_ty| match self.store.get(ctx_ty) {
+                            Ty::Array(elem) => Some(*elem),
+                            _ => None,
+                        });
+                    let tuple_candidates: Vec<Vec<TypeId>> =
+                        if !has_spread && let Some(ctx_ty) = contextual {
+                            match self.store.get(ctx_ty).clone() {
+                                Ty::Tuple(ts) if ts.len() == count => vec![ts],
+                                Ty::Union(members) => members
+                                    .into_iter()
+                                    .filter_map(|m| match self.store.get(m).clone() {
+                                        Ty::Tuple(ts) if ts.len() == count => Some(ts),
+                                        _ => None,
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
                             }
-                        }
-                        ArrayItem::Spread(e) => {
-                            let t = self.infer_expr(e, env, None);
-                            match self.store.get(t).clone() {
-                                Ty::Array(et) => elem_tys.push(et),
-                                Ty::Tuple(ts) => elem_tys.extend(ts),
-                                _ => {
-                                    if let Some(et) = self.store.iterable_elem_ty(t) {
-                                        elem_tys.push(et);
-                                    } else {
-                                        elem_tys.push(TypeStore::UNKNOWN);
+                        } else {
+                            Vec::new()
+                        };
+                    let unique_tuple = (tuple_candidates.len() == 1).then(|| &tuple_candidates[0]);
+                    let mut elem_tys = Vec::new();
+                    for (idx, item) in items.iter().enumerate() {
+                        match *item {
+                            ArrayItem::Expr(e) => {
+                                let item_ctx = unique_tuple
+                                    .and_then(|ts| ts.get(idx).copied())
+                                    .or(array_elem_ctx);
+                                let t = self.infer_expr(e, env, item_ctx);
+                                let should_keep_lit =
+                                    item_ctx.is_some_and(|c| self.has_literal_type(c));
+                                if should_keep_lit {
+                                    elem_tys.push(t);
+                                } else {
+                                    elem_tys.push(self.store.widen_union_literals(t));
+                                }
+                            }
+                            ArrayItem::Spread(e) => {
+                                let t = self.infer_expr(e, env, None);
+                                match self.store.get(t).clone() {
+                                    Ty::Array(et) => elem_tys.push(et),
+                                    Ty::Tuple(ts) => elem_tys.extend(ts),
+                                    _ => {
+                                        if let Some(et) = self.store.iterable_elem_ty(t) {
+                                            elem_tys.push(et);
+                                        } else {
+                                            elem_tys.push(TypeStore::UNKNOWN);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                let fact = if has_spread {
-                    crate::heap::ArrayFact::unknown()
-                } else {
-                    crate::heap::ArrayFact::literal(count)
-                };
-                self.pending_expr_fact = Some((expr_id, crate::heap::HeapFact::Array(fact)));
-                if !tuple_candidates.is_empty() && elem_tys.len() == count {
-                    let cand_tuple = self.store.intern(Ty::Tuple(elem_tys.clone()));
-                    if let Some(ctx_ty) = contextual
-                        && self.store.is_assignable(cand_tuple, ctx_ty)
-                    {
-                        cand_tuple
+                    let fact = if has_spread {
+                        crate::heap::ArrayFact::unknown()
+                    } else {
+                        crate::heap::ArrayFact::literal(count)
+                    };
+                    self.pending_expr_fact = Some((expr_id, crate::heap::HeapFact::Array(fact)));
+                    if !tuple_candidates.is_empty() && elem_tys.len() == count {
+                        let cand_tuple = self.store.intern(Ty::Tuple(elem_tys.clone()));
+                        if let Some(ctx_ty) = contextual
+                            && self.store.is_assignable(cand_tuple, ctx_ty)
+                        {
+                            cand_tuple
+                        } else {
+                            let elem = if elem_tys.is_empty() {
+                                TypeStore::NEVER
+                            } else {
+                                self.store.union(elem_tys)
+                            };
+                            self.store.array(elem)
+                        }
                     } else {
                         let elem = if elem_tys.is_empty() {
                             TypeStore::NEVER
@@ -253,13 +274,6 @@ impl<'a> InferCtx<'a> {
                         };
                         self.store.array(elem)
                     }
-                } else {
-                    let elem = if elem_tys.is_empty() {
-                        TypeStore::NEVER
-                    } else {
-                        self.store.union(elem_tys)
-                    };
-                    self.store.array(elem)
                 }
             }
             Expr::Object(props) => {
@@ -357,6 +371,29 @@ impl<'a> InferCtx<'a> {
                     if in_bounds && let Some(elem) = unwrap_array_elem(&mut self.store, base) {
                         elem
                     } else {
+                        if !*optional {
+                            self.check_certified_dynamic_use(
+                                expr_id,
+                                *object,
+                                base,
+                                env,
+                                "index access",
+                            );
+                            if self.options.certified
+                                && let Some(elem) = unwrap_array_elem(&mut self.store, base)
+                                && self.store.is_gradual(elem)
+                            {
+                                self.emit(
+                                    TypeDiagCode::CertifiedGradualDowncast,
+                                    expr_id,
+                                    format!(
+                                        "Unchecked index into gradual array `{}` may be `undefined` in certified mode",
+                                        self.store.display(base)
+                                    ),
+                                    Some("Check index bounds or narrow the element before using it".to_string()),
+                                );
+                            }
+                        }
                         self.infer_index_access(base, idx_ty, *index)
                     }
                 }
@@ -392,14 +429,18 @@ impl<'a> InferCtx<'a> {
                 consequent,
                 alternate,
             } => {
+                self.probe_eval_depth += 1;
                 let test_ty = self.infer_expr(test, env, None);
+                self.probe_eval_depth -= 1;
                 self.check_misused_promise(test, test_ty);
                 let mut then_env = env.clone();
                 let mut else_env = env.clone();
                 self.apply_condition_narrowing(test, true, &mut then_env);
                 self.apply_condition_narrowing(test, false, &mut else_env);
+                self.cond_eval_depth += 1;
                 let t_ty = self.infer_expr(consequent, &mut then_env, contextual);
                 let e_ty = self.infer_expr(alternate, &mut else_env, contextual);
+                self.cond_eval_depth -= 1;
                 self.store.union([t_ty, e_ty])
             }
             Expr::Assign { target, op, value } => {

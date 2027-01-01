@@ -6,6 +6,36 @@ use crate::ty::{ArityMode, FnSig, Ty, TypeId, TypeStore};
 use crate::infer::{InferCtx, TypeDiagCode};
 
 impl<'a> InferCtx<'a> {
+    fn is_provably_empty_object_arg(&self, arg_expr: ExprId, env: &crate::infer::FlowEnv) -> bool {
+        match &self.hir.exprs[arg_expr.0 as usize] {
+            Expr::Object(props) => props.is_empty(),
+            Expr::Ident { ref_id } => {
+                let Some(b) = self.hir.references[ref_id.0 as usize].resolved else {
+                    return false;
+                };
+                let ty = env.get_binding(b);
+                let base_empty = matches!(
+                    self.store.get(ty),
+                    Ty::Object(o)
+                        if o.nominal.is_none()
+                            && o.properties.is_empty()
+                            && o.string_index.is_none()
+                            && o.number_index.is_none()
+                ) && !self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some());
+                if !base_empty {
+                    return false;
+                }
+                if let Some(alloc) = self.expr_alloc_id(arg_expr, env)
+                    && let Some(crate::heap::HeapFact::Shape(sf)) = env.heap.get(alloc)
+                {
+                    return sf.added_props.is_empty();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn infer_call_arg_expr(
         &mut self,
         callee: ExprId,
@@ -18,6 +48,12 @@ impl<'a> InferCtx<'a> {
         if self.is_assert_eq_nullish_probe(callee, args, arg_idx) {
             self.infer_optional_chain_base(arg_expr, env)
         } else {
+            if let Expr::Ident { ref_id } = self.hir.exprs[arg_expr.0 as usize]
+                && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                && self.can_eagerly_infer_frame_fn(b)
+            {
+                self.infer_frame_fn_decl(b, env, false);
+            }
             self.infer_expr(arg_expr, env, ctx)
         }
     }
@@ -211,7 +247,17 @@ impl<'a> InferCtx<'a> {
                     self.record_expr(arg_expr, new_arr);
                     continue;
                 }
-                let ok = if is_optional {
+                self.hydrate_structural_members(at, exp);
+                self.check_certified_downcast_in_env(arg_expr, at, exp, "call argument", env);
+                let empty_obj_violation = self.is_provably_empty_object_arg(arg_expr, env)
+                    && matches!(
+                        self.store.get(exp),
+                        Ty::Object(do_)
+                            if do_.nominal.is_none() && do_.properties.iter().any(|p| !p.optional)
+                    );
+                let ok = if empty_obj_violation {
+                    false
+                } else if is_optional {
                     self.store.is_assignable_to_optional(at, exp)
                 } else {
                     self.store.is_assignable(at, exp)

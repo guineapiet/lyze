@@ -69,7 +69,7 @@ fn process_embedded_script(
     let inference = infer_unit(
         &hir,
         &InferOptions {
-            strict: options.strict || options.certified,
+            strict: options.strict,
             strict_null: options.strict_null || options.certified,
             strict_throws: options.strict_throws || options.certified,
             certified: options.certified,

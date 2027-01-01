@@ -272,7 +272,110 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(super) fn check_certified_downcast(
+    pub(in crate::infer) fn check_certified_dynamic_use(
+        &mut self,
+        expr_id: ExprId,
+        target_expr: ExprId,
+        ty: TypeId,
+        env: &super::FlowEnv,
+        context: &str,
+    ) -> bool {
+        if !self.options.certified {
+            return false;
+        }
+        if !matches!(self.store.get(ty), Ty::Any | Ty::Dynamic(_)) {
+            return false;
+        }
+        if matches!(
+            self.store.get(ty),
+            Ty::Dynamic(crate::ty::DynamicReason::UnannotatedParam)
+        ) && self.is_unconditional_entry_flow()
+            && self
+                .extract_non_optional_param_chain(target_expr, env)
+                .is_some()
+        {
+            return false;
+        }
+        self.record_escape_hatch(
+            EscapeHatchKind::GradualDowncast,
+            Some(expr_id),
+            None,
+            format!("{} in {context}", self.store.display(ty)),
+        );
+        self.emit(
+            TypeDiagCode::CertifiedGradualDowncast,
+            expr_id,
+            format!(
+                "Unchecked dynamic `{}` used in {context} is forbidden in certified mode",
+                self.store.display(ty)
+            ),
+            Some("Narrow or validate the value before using it".to_string()),
+        );
+        true
+    }
+
+    pub(super) fn check_certified_downcast_in_env(
+        &mut self,
+        expr_id: ExprId,
+        actual: TypeId,
+        expected: TypeId,
+        context: &str,
+        env: &super::FlowEnv,
+    ) -> bool {
+        if !self.options.certified {
+            return false;
+        }
+        if matches!(
+            self.store.get(actual),
+            Ty::Dynamic(crate::ty::DynamicReason::UnannotatedParam)
+        ) && self.is_unconditional_entry_flow()
+            && self
+                .extract_non_optional_param_chain(expr_id, env)
+                .is_some()
+        {
+            return false;
+        }
+        if let (Ty::Object(so), Ty::Object(do_)) = (
+            self.store.get(actual).clone(),
+            self.store.get(expected).clone(),
+        ) && so.open
+            && do_.nominal.is_none()
+            && do_.properties.iter().any(|dp| {
+                !dp.optional
+                    && !so.properties.iter().any(|sp| sp.name == dp.name)
+                    && so
+                        .nominal
+                        .is_none_or(|sn| self.store.peek_nominal_member(sn, &dp.name).is_none())
+            })
+        {
+            self.record_escape_hatch(
+                EscapeHatchKind::GradualDowncast,
+                Some(expr_id),
+                None,
+                format!(
+                    "{} -> {}",
+                    self.store.display(actual),
+                    self.store.display(expected)
+                ),
+            );
+            self.emit(
+                TypeDiagCode::CertifiedGradualDowncast,
+                expr_id,
+                format!(
+                    "Implicit gradual downcast from `{}` to `{}` in {context} is forbidden in certified mode",
+                    self.store.display(actual),
+                    self.store.display(expected)
+                ),
+                Some(
+                    "Narrow or validate the value before assigning to a concrete type".to_string(),
+                ),
+            );
+            return true;
+        }
+        self.check_certified_downcast(expr_id, actual, expected, context)
+    }
+
+    pub(in crate::infer) fn check_certified_downcast(
         &mut self,
         expr_id: ExprId,
         actual: TypeId,

@@ -518,10 +518,23 @@ impl TypeStore {
                 true
             }
             (Ty::Callable(sc), Ty::Object(do_)) if do_.nominal.is_none() => {
+                let reg = lyze_stdlib::StdlibRegistry::global();
                 for dprop in &do_.properties {
                     if let Some(sprop) = sc.static_props.iter().find(|p| p.name == dprop.name) {
                         if !self.is_assignable_inner(sprop.ty, dprop.ty, visited, depth + 1) {
                             return false;
+                        }
+                    } else if let Some(member) = reg.lookup_member("Function", dprop.name.as_ref())
+                    {
+                        if matches!(self.get(dprop.ty), Ty::Callable(_)) {
+                            let is_fn = matches!(
+                                &member.ty,
+                                lyze_stdlib::model::StdlibType::Fn { .. }
+                                    | lyze_stdlib::model::StdlibType::Overloaded { .. }
+                            );
+                            if !is_fn {
+                                return false;
+                            }
                         }
                     } else if !dprop.optional {
                         return false;
@@ -547,7 +560,112 @@ impl TypeStore {
             (Ty::Object(so), Ty::Object(do_)) => {
                 self.is_object_assignable_to_object(so, do_, visited, depth)
             }
+            (src_ty, Ty::Object(do_))
+                if do_.open
+                    && do_.nominal.is_none()
+                    && do_.string_index.is_none()
+                    && do_.number_index.is_none()
+                    && !do_.properties.is_empty()
+                    && self.is_builtin_or_prim_for_structural_row(src_ty) =>
+            {
+                let reg = lyze_stdlib::StdlibRegistry::global();
+                let iface = self.structural_row_stdlib_iface(src_ty);
+                for dprop in &do_.properties {
+                    let pname = dprop.name.as_ref();
+                    if pname == "length"
+                        && matches!(
+                            src_ty,
+                            Ty::Array(_)
+                                | Ty::Tuple(_)
+                                | Ty::String
+                                | Ty::StringLiteral(_)
+                                | Ty::RefinedString(_)
+                        )
+                    {
+                        if !self.is_assignable_inner(
+                            TypeStore::NUMBER,
+                            dprop.ty,
+                            visited,
+                            depth + 1,
+                        ) {
+                            return false;
+                        }
+                        continue;
+                    }
+                    let is_obj_proto_fn = matches!(
+                        pname,
+                        "toString"
+                            | "valueOf"
+                            | "hasOwnProperty"
+                            | "toLocaleString"
+                            | "isPrototypeOf"
+                            | "propertyIsEnumerable"
+                    );
+                    let stdlib_member = iface.and_then(|name| reg.lookup_member(name, pname));
+                    if let Some(member) = stdlib_member {
+                        if matches!(self.get(dprop.ty), Ty::Callable(_)) {
+                            let is_fn = matches!(
+                                &member.ty,
+                                lyze_stdlib::model::StdlibType::Fn { .. }
+                                    | lyze_stdlib::model::StdlibType::Overloaded { .. }
+                            );
+                            if !is_fn {
+                                return false;
+                            }
+                        }
+                        continue;
+                    }
+                    if is_obj_proto_fn {
+                        if matches!(self.get(dprop.ty), Ty::Callable(_)) {
+                            continue;
+                        }
+                        continue;
+                    }
+                    if !dprop.optional {
+                        return false;
+                    }
+                }
+                true
+            }
             _ => false,
+        }
+    }
+
+    fn is_builtin_or_prim_for_structural_row(&self, ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Number
+                | Ty::NumberLiteral(_)
+                | Ty::RefinedNumber(_)
+                | Ty::String
+                | Ty::StringLiteral(_)
+                | Ty::RefinedString(_)
+                | Ty::Boolean
+                | Ty::BoolLiteral(_)
+                | Ty::BigInt
+                | Ty::RefinedBigInt(_)
+                | Ty::Symbol
+                | Ty::RefinedSymbol(_)
+                | Ty::Array(_)
+                | Ty::Tuple(_)
+                | Ty::Map(..)
+                | Ty::Set(_)
+                | Ty::Promise(_)
+        )
+    }
+
+    fn structural_row_stdlib_iface(&self, ty: &Ty) -> Option<&'static str> {
+        match ty {
+            Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => Some("Number"),
+            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => Some("String"),
+            Ty::Boolean | Ty::BoolLiteral(_) => Some("Boolean"),
+            Ty::BigInt | Ty::RefinedBigInt(_) => Some("BigInt"),
+            Ty::Symbol | Ty::RefinedSymbol(_) => Some("Symbol"),
+            Ty::Array(_) | Ty::Tuple(_) => Some("Array"),
+            Ty::Map(..) => Some("Map"),
+            Ty::Set(_) => Some("Set"),
+            Ty::Promise(_) => Some("Promise"),
+            _ => None,
         }
     }
 }

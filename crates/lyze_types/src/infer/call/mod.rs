@@ -184,6 +184,7 @@ impl<'a> InferCtx<'a> {
             None
         };
 
+        let mem_optional = pre_member.as_ref().is_some_and(|(_, _, _, m)| *m);
         let map_and_weak_info = pre_member
             .as_ref()
             .map(|(receiver, recv_ty, prop, _)| (*receiver, *recv_ty, prop.clone()));
@@ -244,11 +245,15 @@ impl<'a> InferCtx<'a> {
         let is_deferred_call = !super::lifecycle::is_sync_callback_call(callee_prop);
         let is_entrypoint_call =
             super::lifecycle::is_entrypoint_callback_call(callee_prop, callee_name);
+        if !optional {
+            self.check_certified_dynamic_use(expr_id, callee, callee_ty, env, "function call");
+        }
         if optional && self.store.is_nullable(callee_ty) {
             let non_null = self.store.remove_nullish(callee_ty);
             if matches!(self.store.get(non_null), Ty::Never) {
                 return TypeStore::UNDEFINED;
             }
+            self.cond_eval_depth += 1;
             let inner = self.check_and_call(
                 expr_id,
                 callee,
@@ -259,6 +264,7 @@ impl<'a> InferCtx<'a> {
                 env,
                 contextual,
             );
+            self.cond_eval_depth -= 1;
             return self.store.union([inner, TypeStore::UNDEFINED]);
         }
         if !optional && self.is_strict_nullish_deref(callee_ty) {
@@ -283,6 +289,9 @@ impl<'a> InferCtx<'a> {
                 contextual,
             );
         }
+        if optional || mem_optional {
+            self.cond_eval_depth += 1;
+        }
         let call_ret = self.check_and_call(
             expr_id,
             callee,
@@ -293,6 +302,45 @@ impl<'a> InferCtx<'a> {
             env,
             contextual,
         );
+        if optional || mem_optional {
+            self.cond_eval_depth -= 1;
+        } else if self.is_unconditional_entry_flow() {
+            let has_spread = args.iter().any(|a| a.is_spread());
+            let arg_tys: Vec<TypeId> = args
+                .iter()
+                .map(|a| {
+                    self.expr_types
+                        .get(a.expr_id().0 as usize)
+                        .copied()
+                        .unwrap_or(TypeStore::UNKNOWN)
+                })
+                .collect();
+            if let Some((receiver, _, prop)) = &map_and_weak_info {
+                self.record_method_call_row_demand(*receiver, prop, &arg_tys, has_spread, env);
+                if matches!(
+                    prop.as_ref(),
+                    "map"
+                        | "filter"
+                        | "forEach"
+                        | "some"
+                        | "every"
+                        | "find"
+                        | "findLast"
+                        | "flatMap"
+                ) && let Some(&cb_ty) = arg_tys.first()
+                    && let Ty::Callable(c) = self.store.get(cb_ty).clone()
+                    && let Some(sig) = c.call_sigs.first()
+                    && let Some(p0) = sig.params.first()
+                    && self.is_valid_demanded_param_ty(p0.ty)
+                {
+                    let elem_d = self.normalize_demanded_param_ty(p0.ty, p0.optional);
+                    let arr_d = self.store.array(elem_d);
+                    self.record_chain_demand(*receiver, arr_d, false, env);
+                }
+            } else {
+                self.record_callable_param_demand(callee, &arg_tys, has_spread, env);
+            }
+        }
         if let Some((receiver, recv_ty, prop)) = map_and_weak_info {
             self.check_weak_collection_method(recv_ty, &prop, args);
             if self.is_map_like_ty(recv_ty) {

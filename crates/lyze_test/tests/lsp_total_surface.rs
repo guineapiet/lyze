@@ -288,7 +288,7 @@ fn code_action_soundness_matrix() {
         None,
     );
     assert!(
-        jsdoc_html_out.contains("@param {any} x"),
+        jsdoc_html_out.contains("@param {number | bigint} x"),
         "{jsdoc_html_out}"
     );
     assert!(

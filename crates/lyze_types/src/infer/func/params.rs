@@ -110,7 +110,18 @@ impl<'a> InferCtx<'a> {
             {
                 synthesized_pred = Some((i as u8, Some(guarded_ty), true));
             }
-            let base_ty = ctx_ty.unwrap_or_else(|| self.unannotated_param_ty());
+            let base_ty = match (doc_ty, ctx_ty) {
+                (None, Some(ct))
+                    if matches!(
+                        self.store.get(ct),
+                        Ty::Any | Ty::Dynamic(crate::ty::DynamicReason::UnannotatedParam)
+                    ) =>
+                {
+                    self.unannotated_param_ty()
+                }
+                (_, Some(ct)) => ct,
+                (_, None) => self.unannotated_param_ty(),
+            };
             let is_rest = ast_rest || doc_param.is_some_and(|dp| dp.is_rest);
             let is_optional = ast_default.is_some() || doc_param.is_some_and(|dp| dp.optional);
             let param_ty = if let Some(def_expr) = ast_default {

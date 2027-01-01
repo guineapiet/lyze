@@ -150,7 +150,26 @@ impl<'a> InferCtx<'a> {
                         self.check_ctor_call_kind(expr_id, callee_ty);
                         let call_args: Vec<CallArg> =
                             args.iter().map(|&a| CallArg::Expr(a)).collect();
-                        self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                        self.record_call_param_demands(&raw_sig, &inst_sig, raw_args, env);
+                        let summary_always_throws = !raw_args.iter().any(|a| a.is_spread())
+                            && inst_sig.summary.as_ref().is_some_and(|s| {
+                                (!s.throws.is_empty()
+                                    || inst_sig.arity == crate::ty::ArityMode::PlainJs)
+                                    && s.can_return != crate::summary::GuardId::FALSE
+                                    && matches!(
+                                        crate::summary::eval_fn_summary(
+                                            &mut self.store,
+                                            s,
+                                            &arg_tys,
+                                            0,
+                                        )
+                                        .throw_state,
+                                        crate::summary::ThrowState::Always(_)
+                                    )
+                            });
+                        if !summary_always_throws {
+                            self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                        }
                         if inst_sig.summary.is_some() {
                             let _ = self.eval_fn_summary_call(
                                 expr_id,
@@ -188,7 +207,26 @@ impl<'a> InferCtx<'a> {
                     }
                     self.check_ctor_call_kind(expr_id, callee_ty);
                     let call_args: Vec<CallArg> = args.iter().map(|&a| CallArg::Expr(a)).collect();
-                    self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                    self.record_call_param_demands(&raw_sig, &inst_sig, raw_args, env);
+                    let summary_always_throws = !raw_args.iter().any(|a| a.is_spread())
+                        && inst_sig.summary.as_ref().is_some_and(|s| {
+                            (!s.throws.is_empty()
+                                || inst_sig.arity == crate::ty::ArityMode::PlainJs)
+                                && s.can_return != crate::summary::GuardId::FALSE
+                                && matches!(
+                                    crate::summary::eval_fn_summary(
+                                        &mut self.store,
+                                        s,
+                                        &arg_tys,
+                                        0
+                                    )
+                                    .throw_state,
+                                    crate::summary::ThrowState::Always(_)
+                                )
+                        });
+                    if !summary_always_throws {
+                        self.check_call_sig(expr_id, &inst_sig, &call_args, &arg_tys, env);
+                    }
                     if inst_sig.summary.is_some() {
                         let _ = self.eval_fn_summary_call(
                             expr_id,

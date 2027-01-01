@@ -94,7 +94,7 @@ impl<'a> InferCtx<'a> {
                 }
             }
             Expr::Binary { op, left, right } => {
-                self.apply_binary_narrowing(expr_id, op, left, right, truthy, env);
+                self.apply_binary_narrowing(expr_id, op, left, right, truthy, env, depth);
             }
             Expr::Call { callee, args, .. } => {
                 self.apply_return_arm_delta_narrowing(expr_id, truthy, env);
@@ -392,6 +392,7 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_binary_narrowing(
         &mut self,
         expr_id: ExprId,
@@ -400,6 +401,7 @@ impl<'a> InferCtx<'a> {
         right: ExprId,
         truthy: bool,
         env: &mut FlowEnv,
+        depth: u8,
     ) {
         match op {
             BinaryOp::StrictEq | BinaryOp::StrictNeq => {
@@ -408,6 +410,18 @@ impl<'a> InferCtx<'a> {
                 } else {
                     !truthy
                 };
+                if let Expr::Bool(b) = self.hir.exprs[right.0 as usize]
+                    && !matches!(self.hir.exprs[left.0 as usize], Expr::Binary { .. })
+                {
+                    self.apply_condition_narrowing_depth(left, eq == b, env, depth + 1);
+                    return;
+                }
+                if let Expr::Bool(b) = self.hir.exprs[left.0 as usize]
+                    && !matches!(self.hir.exprs[right.0 as usize], Expr::Binary { .. })
+                {
+                    self.apply_condition_narrowing_depth(right, eq == b, env, depth + 1);
+                    return;
+                }
                 if self.apply_typeof_narrowing(left, right, eq, env) {
                     return;
                 }

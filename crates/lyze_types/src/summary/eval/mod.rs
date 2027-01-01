@@ -1,3 +1,4 @@
+mod calls;
 mod guard;
 mod ops;
 
@@ -52,6 +53,27 @@ impl std::ops::Not for Truth3 {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SummaryContractViolation {
+    ArgMismatch {
+        actual: TypeId,
+        expected: TypeId,
+        param_name: Box<str>,
+    },
+    NanArith {
+        op_str: Box<str>,
+        lhs: TypeId,
+        rhs: TypeId,
+    },
+}
+
+type NodeEvalEffects = (
+    Vec<ErrShape>,
+    Vec<ErrShape>,
+    Vec<SummaryContractViolation>,
+    bool,
+);
+
 pub struct CallEvalResult {
     pub ret: TypeId,
     pub throw_state: ThrowState,
@@ -59,6 +81,7 @@ pub struct CallEvalResult {
     pub post_narrowings: Vec<(usize, GuardAtom)>,
     pub heap_delta: HeapDelta,
     pub return_arm_deltas: Vec<(TypeId, HeapDelta)>,
+    pub violations: Vec<SummaryContractViolation>,
 }
 
 pub fn eval_fn_summary(
@@ -85,16 +108,17 @@ pub fn eval_fn_summary_with_this(
             post_narrowings: Vec::new(),
             heap_delta: Vec::new(),
             return_arm_deltas: Vec::new(),
+            violations: Vec::new(),
         };
     }
 
-    let mut node_implicit_throws: Vec<(Vec<ErrShape>, Vec<ErrShape>, bool)> =
-        Vec::with_capacity(summary.nodes.len());
+    let mut node_implicit_throws: Vec<NodeEvalEffects> = Vec::with_capacity(summary.nodes.len());
 
     let mut vals: Vec<TypeId> = Vec::with_capacity(summary.nodes.len());
     for node in &summary.nodes {
         let mut node_throws = Vec::new();
         let mut node_domain_throws = Vec::new();
+        let mut node_violations = Vec::new();
         let mut node_always = false;
         let ty = eval_node(
             store,
@@ -106,10 +130,16 @@ pub fn eval_fn_summary_with_this(
             depth,
             &mut node_throws,
             &mut node_domain_throws,
+            &mut node_violations,
             &mut node_always,
         );
         vals.push(ty);
-        node_implicit_throws.push((node_throws, node_domain_throws, node_always));
+        node_implicit_throws.push((
+            node_throws,
+            node_domain_throws,
+            node_violations,
+            node_always,
+        ));
     }
 
     let mut guard_memo = HashMap::new();
@@ -129,6 +159,7 @@ pub fn eval_fn_summary_with_this(
 
     let mut reachable_arms = 0usize;
     let mut all_reachable_arms_throw = true;
+    let mut active_violations: Vec<SummaryContractViolation> = Vec::new();
     let mut arm_info: Vec<(GuardId, SymId, &HeapDelta, bool)> = Vec::new();
     for (g, s, delta) in &summary.returns {
         if eval_guard_memo(store, summary, *g, &vals, &mut guard_memo) != Truth3::False {
@@ -144,6 +175,7 @@ pub fn eval_fn_summary_with_this(
                 &mut visited,
                 &mut active_throws,
                 &mut active_domain_throws,
+                &mut active_violations,
             );
             if !arm_always {
                 all_reachable_arms_throw = false;
@@ -152,7 +184,33 @@ pub fn eval_fn_summary_with_this(
         }
     }
 
-    let implicit_all_throw = reachable_arms > 0 && all_reachable_arms_throw;
+    let mut effect_always_throw = false;
+    if depth < 2 {
+        for (g, s) in &summary.effects {
+            let g_truth = eval_guard_memo(store, summary, *g, &vals, &mut guard_memo);
+            if g_truth != Truth3::False {
+                let mut visited = HashSet::new();
+                let eff_always = collect_sym_implicit_throws(
+                    store,
+                    summary,
+                    *s,
+                    &vals,
+                    &node_implicit_throws,
+                    &mut guard_memo,
+                    &mut visited,
+                    &mut active_throws,
+                    &mut active_domain_throws,
+                    &mut active_violations,
+                );
+                if g_truth == Truth3::True && eff_always {
+                    effect_always_throw = true;
+                }
+            }
+        }
+    }
+
+    let implicit_all_throw =
+        (reachable_arms > 0 && all_reachable_arms_throw) || effect_always_throw;
 
     let throw_state = if active_throws.is_empty() {
         ThrowState::Never
@@ -249,6 +307,7 @@ pub fn eval_fn_summary_with_this(
         post_narrowings,
         heap_delta,
         return_arm_deltas,
+        violations: active_violations,
     }
 }
 
@@ -258,11 +317,12 @@ fn collect_sym_implicit_throws(
     summary: &ExportedFnSummary,
     s: SymId,
     vals: &[TypeId],
-    node_implicit_throws: &[(Vec<ErrShape>, Vec<ErrShape>, bool)],
+    node_implicit_throws: &[NodeEvalEffects],
     guard_memo: &mut HashMap<GuardId, Truth3>,
     visited: &mut HashSet<SymId>,
     out: &mut Vec<ErrShape>,
     domain_out: &mut Vec<ErrShape>,
+    viol_out: &mut Vec<SummaryContractViolation>,
 ) -> bool {
     if !visited.insert(s) {
         return false;
@@ -271,9 +331,10 @@ fn collect_sym_implicit_throws(
         return false;
     };
     let mut always = false;
-    if let Some((errs, d_errs, node_always)) = node_implicit_throws.get(s.0 as usize) {
+    if let Some((errs, d_errs, viols, node_always)) = node_implicit_throws.get(s.0 as usize) {
         out.extend(errs.iter().cloned());
         domain_out.extend(d_errs.iter().cloned());
+        viol_out.extend(viols.iter().cloned());
         if *node_always {
             always = true;
         }
@@ -290,6 +351,7 @@ fn collect_sym_implicit_throws(
                 visited,
                 out,
                 domain_out,
+                viol_out,
             );
         }
         SymNode::Unary { arg, .. } => {
@@ -303,6 +365,7 @@ fn collect_sym_implicit_throws(
                 visited,
                 out,
                 domain_out,
+                viol_out,
             );
         }
         SymNode::Binary { lhs, rhs, .. } => {
@@ -316,6 +379,7 @@ fn collect_sym_implicit_throws(
                 visited,
                 out,
                 domain_out,
+                viol_out,
             );
             always |= collect_sym_implicit_throws(
                 store,
@@ -327,6 +391,7 @@ fn collect_sym_implicit_throws(
                 visited,
                 out,
                 domain_out,
+                viol_out,
             );
         }
         SymNode::CallMethod { receiver, args, .. } => {
@@ -340,6 +405,7 @@ fn collect_sym_implicit_throws(
                 visited,
                 out,
                 domain_out,
+                viol_out,
             );
             for &a in args {
                 always |= collect_sym_implicit_throws(
@@ -352,6 +418,7 @@ fn collect_sym_implicit_throws(
                     visited,
                     out,
                     domain_out,
+                    viol_out,
                 );
             }
         }
@@ -367,6 +434,7 @@ fn collect_sym_implicit_throws(
                     visited,
                     out,
                     domain_out,
+                    viol_out,
                 );
             }
         }
@@ -386,6 +454,7 @@ fn collect_sym_implicit_throws(
                         visited,
                         out,
                         domain_out,
+                        viol_out,
                     );
                     if !arm_throws {
                         all_throw = false;
@@ -412,6 +481,7 @@ fn eval_node(
     depth: u8,
     implicit_throws: &mut Vec<ErrShape>,
     implicit_domain_throws: &mut Vec<ErrShape>,
+    violations: &mut Vec<SummaryContractViolation>,
     implicit_always: &mut bool,
 ) -> TypeId {
     match node {
@@ -447,15 +517,48 @@ fn eval_node(
                 SymUnaryOp::Typeof => TypeStore::STRING,
                 SymUnaryOp::Not => TypeStore::BOOLEAN,
                 SymUnaryOp::Neg => {
+                    if ops::is_symbol_like(store, a_ty) || is_null_proto_no_prim(store, a_ty) {
+                        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
                     if let Some(nd) = store.as_num_domain(a_ty) {
                         store.refined_number(nd.neg())
                     } else if let Some(bd) = store.as_bigint_domain(a_ty) {
                         store.refined_bigint(bd.neg())
+                    } else if store.is_gradual(a_ty) || matches!(store.get(a_ty), Ty::Unknown) {
+                        TypeStore::UNKNOWN
                     } else {
                         TypeStore::NUMBER
                     }
                 }
-                SymUnaryOp::Plus | SymUnaryOp::BitNot => TypeStore::NUMBER,
+                SymUnaryOp::Plus => {
+                    if ops::is_symbol_like(store, a_ty)
+                        || ops::is_bigint_like(store, a_ty)
+                        || is_null_proto_no_prim(store, a_ty)
+                    {
+                        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
+                    TypeStore::NUMBER
+                }
+                SymUnaryOp::BitNot => {
+                    if ops::is_symbol_like(store, a_ty) || is_null_proto_no_prim(store, a_ty) {
+                        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+                        *implicit_always = true;
+                        return TypeStore::NEVER;
+                    }
+                    if let Some(bd) = store.as_bigint_domain(a_ty) {
+                        store.refined_bigint(bd.bit_not())
+                    } else if ops::is_bigint_like(store, a_ty) {
+                        TypeStore::BIGINT
+                    } else if store.is_gradual(a_ty) || matches!(store.get(a_ty), Ty::Unknown) {
+                        TypeStore::UNKNOWN
+                    } else {
+                        TypeStore::NUMBER
+                    }
+                }
             }
         }
         SymNode::Binary { op, lhs, rhs } => {
@@ -467,7 +570,15 @@ fn eval_node(
                 .get(rhs.0 as usize)
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN);
-            eval_binary(store, *op, l, r, implicit_throws, implicit_always)
+            eval_binary(
+                store,
+                *op,
+                l,
+                r,
+                implicit_throws,
+                implicit_always,
+                violations,
+            )
         }
         SymNode::CallMethod {
             receiver,
@@ -478,30 +589,32 @@ fn eval_node(
                 .get(receiver.0 as usize)
                 .copied()
                 .unwrap_or(TypeStore::UNKNOWN);
-            if method.as_ref() == "trim"
-                && let Some(sd) = store.as_str_domain(recv)
-            {
-                return store.refined_string(sd.trim());
-            }
-            let _ = m_args;
-            if matches!(
-                method.as_ref(),
-                "startsWith"
-                    | "endsWith"
-                    | "includes"
-                    | "test"
-                    | "has"
-                    | "isInteger"
-                    | "isFinite"
-                    | "isSafeInteger"
-                    | "isNaN"
-                    | "isArray"
-            ) {
-                TypeStore::BOOLEAN
-            } else {
-                TypeStore::UNKNOWN
-            }
+            calls::eval_call_method(
+                store,
+                recv,
+                method,
+                m_args,
+                vals,
+                implicit_throws,
+                implicit_always,
+            )
         }
+        SymNode::CallCallee {
+            summary_ref: None,
+            callee_param: Some(pidx),
+            args: c_args,
+        } => calls::eval_callee_param(
+            store,
+            *pidx,
+            c_args,
+            vals,
+            args,
+            depth,
+            implicit_throws,
+            implicit_domain_throws,
+            violations,
+            implicit_always,
+        ),
         SymNode::CallCallee {
             summary_ref: Some(sub),
             args: c_args,
@@ -516,6 +629,7 @@ fn eval_node(
                 })
                 .collect();
             let res = eval_fn_summary(store, sub, &sub_args, depth + 1);
+            violations.extend(res.violations);
             match res.throw_state {
                 ThrowState::Always(errs) => {
                     implicit_throws.extend(errs);

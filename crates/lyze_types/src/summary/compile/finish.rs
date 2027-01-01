@@ -18,6 +18,9 @@ impl<'a> SummaryCompiler<'a> {
         for &(g, _, _) in &self.returns {
             roots.push(g);
         }
+        for &(g, _) in &self.effects {
+            roots.push(g);
+        }
         for gt in &self.throws {
             roots.push(gt.guard);
         }
@@ -29,6 +32,11 @@ impl<'a> SummaryCompiler<'a> {
         let mut reachable: HashSet<SymId> = HashSet::new();
         let mut worklist: Vec<SymId> = Vec::new();
         for &(_, s, _) in &self.returns {
+            if reachable.insert(s) {
+                worklist.push(s);
+            }
+        }
+        for &(_, s) in &self.effects {
             if reachable.insert(s) {
                 worklist.push(s);
             }
@@ -162,6 +170,11 @@ impl<'a> SummaryCompiler<'a> {
             .into_iter()
             .map(|(g, s, delta)| (remap_g(g), remap_sym(s), delta))
             .collect();
+        let effects: Vec<(GuardId, SymId)> = self
+            .effects
+            .into_iter()
+            .map(|(g, s)| (remap_g(g), remap_sym(s)))
+            .collect();
         let can_return = remap_g(self.can_return);
         if (was_truncated || self.capped) && self.can_return != GuardId::FALSE {
             returns.push((GuardId::TRUE, fallback_sym, Vec::new()));
@@ -267,6 +280,7 @@ impl<'a> SummaryCompiler<'a> {
                 nodes: new_nodes,
                 bdd: new_bdd,
                 returns,
+                effects,
                 can_return,
                 throws,
                 post_guard,

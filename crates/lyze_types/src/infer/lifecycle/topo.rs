@@ -134,6 +134,13 @@ impl<'a> InferCtx<'a> {
         };
 
         if let Some(env_ref) = env.as_deref_mut() {
+            for (&b2, &full_ty) in &self.inferred_fn_tys {
+                if (b2.0 as usize) < env_ref.bindings.len()
+                    && env_ref.bindings[b2.0 as usize] != full_ty
+                {
+                    env_ref.set_binding(b2, full_ty);
+                }
+            }
             for &b in &all_checked_fns {
                 if let Some(Some(sum)) = self.fn_summaries.get(&b).cloned() {
                     let cur = env_ref.get_binding(b);

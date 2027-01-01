@@ -65,6 +65,7 @@ impl<'a> InferCtx<'a> {
             }
         }
         self.in_expected_throw = prev_exp;
+        self.record_overload_param_demands(sigs, args, &arg_tys, env);
         if let Some(matched) = sigs.iter().find(|sig| self.sig_matches_args(sig, &arg_tys)) {
             return self.call_matched_overload_sig(
                 expr_id, callee, matched, args, &arg_tys, env, contextual,

@@ -42,7 +42,10 @@ impl<'a> InferCtx<'a> {
         } else if optional {
             self.infer_optional_chain_base(object, env)
         } else {
-            self.infer_expr(object, env, None)
+            self.record_member_deref_demand(object, prop, optional, env);
+            let ty = self.infer_expr(object, env, None);
+            self.check_certified_dynamic_use(expr_id, object, ty, env, "member access");
+            ty
         };
         self.infer_member_with_obj(expr_id, object, obj_ty, prop, optional, env)
     }
@@ -60,7 +63,10 @@ impl<'a> InferCtx<'a> {
         {
             self.infer_member_probe_mode(expr_id, object, &prop, optional, env, true)
         } else {
-            self.infer_expr(expr_id, env, None)
+            self.probe_eval_depth += 1;
+            let ty = self.infer_expr(expr_id, env, None);
+            self.probe_eval_depth -= 1;
+            ty
         }
     }
 
@@ -76,6 +82,29 @@ impl<'a> InferCtx<'a> {
     }
 
     fn infer_member_probe_mode(
+        &mut self,
+        expr_id: ExprId,
+        object: ExprId,
+        prop: &str,
+        optional: bool,
+        env: &mut FlowEnv,
+        probe_union_only: bool,
+    ) -> TypeId {
+        self.probe_eval_depth += 1;
+        self.record_member_deref_demand(object, prop, optional, env);
+        let res = self.infer_member_probe_mode_inner(
+            expr_id,
+            object,
+            prop,
+            optional,
+            env,
+            probe_union_only,
+        );
+        self.probe_eval_depth -= 1;
+        res
+    }
+
+    fn infer_member_probe_mode_inner(
         &mut self,
         expr_id: ExprId,
         object: ExprId,

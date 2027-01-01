@@ -413,6 +413,10 @@ impl<'a> InferCtx<'a> {
                 let mut subtree = rustc_hash::FxHashSet::default();
                 collect_expr_subtree(self.hir, init_eid, &mut subtree);
                 self.diagnostics.retain(|d| !subtree.contains(&d.expr));
+                if let Some(cert) = self.proof_cert.as_mut() {
+                    cert.escape_hatches
+                        .retain(|r| !r.expr.is_some_and(|e| subtree.contains(&e)));
+                }
                 let updated = self.infer_expr(init_eid, env, Some(handler_ctx));
                 self.define_binding_both(env, b, updated);
                 self.record_expr(he, updated);

@@ -2,6 +2,7 @@ use crate::domain::{BigIntDomain, NanState, NumDomain, StrDomain};
 use crate::ty::{Ty, TypeId, TypeStore};
 
 use super::super::ir::{ErrShape, SymBinOp, ThrowState};
+use super::SummaryContractViolation;
 
 pub fn eval_inline_add_throw(store: &TypeStore, lhs: TypeId, rhs: TypeId) -> Option<ErrShape> {
     if (is_bigint_like(store, lhs) && is_non_str_non_bigint_prim(store, rhs))
@@ -101,7 +102,74 @@ pub(super) fn eval_binary(
     r: TypeId,
     implicit_throws: &mut Vec<ErrShape>,
     implicit_always: &mut bool,
+    violations: &mut Vec<SummaryContractViolation>,
 ) -> TypeId {
+    if matches!(
+        op,
+        SymBinOp::Sub
+            | SymBinOp::Mul
+            | SymBinOp::Div
+            | SymBinOp::Mod
+            | SymBinOp::Pow
+            | SymBinOp::BitOr
+            | SymBinOp::BitAnd
+            | SymBinOp::BitXor
+            | SymBinOp::Shl
+            | SymBinOp::Shr
+            | SymBinOp::Ushr
+            | SymBinOp::Lt
+            | SymBinOp::Lte
+            | SymBinOp::Gt
+            | SymBinOp::Gte
+    ) && (is_symbol_like(store, l)
+        || is_symbol_like(store, r)
+        || is_null_proto_no_prim(store, l)
+        || is_null_proto_no_prim(store, r))
+    {
+        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+        *implicit_always = true;
+        return TypeStore::NEVER;
+    }
+    if matches!(
+        op,
+        SymBinOp::Sub
+            | SymBinOp::Mul
+            | SymBinOp::BitOr
+            | SymBinOp::BitAnd
+            | SymBinOp::BitXor
+            | SymBinOp::Shl
+            | SymBinOp::Shr
+    ) && ((is_bigint_like(store, l) && is_concrete_non_bigint(store, r))
+        || (is_concrete_non_bigint(store, l) && is_bigint_like(store, r)))
+    {
+        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+        *implicit_always = true;
+        return TypeStore::NEVER;
+    }
+    if matches!(op, SymBinOp::Ushr) && (is_bigint_like(store, l) || is_bigint_like(store, r)) {
+        implicit_throws.push(ErrShape::Nominal("TypeError".into()));
+        *implicit_always = true;
+        return TypeStore::NEVER;
+    }
+    if matches!(
+        op,
+        SymBinOp::Sub | SymBinOp::Mul | SymBinOp::Div | SymBinOp::Mod | SymBinOp::Pow
+    ) && (is_definitely_nan_arith_operand(store, l) || is_definitely_nan_arith_operand(store, r))
+    {
+        let op_str = match op {
+            SymBinOp::Sub => "-",
+            SymBinOp::Mul => "*",
+            SymBinOp::Div => "/",
+            SymBinOp::Mod => "%",
+            SymBinOp::Pow => "**",
+            _ => "op",
+        };
+        violations.push(SummaryContractViolation::NanArith {
+            op_str: Box::from(op_str),
+            lhs: l,
+            rhs: r,
+        });
+    }
     match op {
         SymBinOp::JsAdd => {
             if let Some(err) = eval_inline_add_throw(store, l, r) {
@@ -258,11 +326,46 @@ fn is_non_str_non_bigint_prim(store: &TypeStore, id: TypeId) -> bool {
     }
 }
 
-fn is_bigint_like(store: &TypeStore, id: TypeId) -> bool {
+pub(super) fn is_symbol_like(store: &TypeStore, id: TypeId) -> bool {
+    match store.get(id) {
+        Ty::Symbol | Ty::RefinedSymbol(_) => true,
+        Ty::Union(members) => {
+            !members.is_empty() && members.iter().all(|&m| is_symbol_like(store, m))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn is_bigint_like(store: &TypeStore, id: TypeId) -> bool {
     match store.get(id) {
         Ty::BigInt | Ty::RefinedBigInt(_) => true,
         Ty::Union(members) => {
             !members.is_empty() && members.iter().all(|&m| is_bigint_like(store, m))
+        }
+        _ => false,
+    }
+}
+
+fn is_definitely_nan_arith_operand(store: &TypeStore, id: TypeId) -> bool {
+    match store.get(id) {
+        Ty::Undefined | Ty::Void => true,
+        Ty::StringLiteral(s) => {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && trimmed.parse::<f64>().is_err()
+        }
+        Ty::Object(obj) => {
+            !obj.open
+                && obj.nominal.is_none()
+                && !obj
+                    .properties
+                    .iter()
+                    .any(|p| matches!(p.name.as_ref(), "valueOf" | "toString"))
+        }
+        Ty::Union(members) => {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|&m| is_definitely_nan_arith_operand(store, m))
         }
         _ => false,
     }
@@ -295,10 +398,6 @@ fn is_str_like(store: &TypeStore, id: TypeId) -> bool {
         store.get(id),
         Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_)
     )
-}
-
-fn is_symbol_like(store: &TypeStore, id: TypeId) -> bool {
-    matches!(store.get(id), Ty::Symbol | Ty::RefinedSymbol(_))
 }
 
 fn to_str_domain(store: &TypeStore, id: TypeId) -> StrDomain {

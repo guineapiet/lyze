@@ -25,6 +25,7 @@
 //        `scale`), adding a second unrelated call site MUST NOT change the
 //        inferred type of the first call (`const r1 = add(1, 2);` stays `3`!).
 
+import vm from "node:vm";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -682,11 +683,265 @@ function main() {
     throw new Error(`lyze binary not found: ${lyzeBin}`);
   }
 
+function runLyzeWithArgs(lyzeBin, targetPath, extraArgs = []) {
+  const args = ["check", "--verify-invariants", "--format=json", ...extraArgs, targetPath];
+  const res = spawnSync(lyzeBin, args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (res.error) {
+    throw new Error(`Failed to execute ${lyzeBin}: ${res.error.message}`);
+  }
+  if (res.status !== 0 && res.status !== 1) {
+    return { crash: true, status: res.status, stderr: res.stderr };
+  }
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const byBase = new Map();
+    for (const d of parsed) {
+      const base = path.basename(d.path);
+      if (!byBase.has(base)) {
+        byBase.set(base, { file: d.path, diagnostics: [] });
+      }
+      byBase.get(base).diagnostics.push(d);
+    }
+    return { crash: false, entries: parsed, byBase };
+  } catch (err) {
+    return { crash: true, status: res.status, stderr: `JSON error: ${err.message}\n${res.stderr}` };
+  }
+}
+
+const M5_SCENARIOS = [
+  {
+    name: "typed-param",
+    preamble: `/** @param {number} n */ function reqNum(n) { return n + 1; }\n`,
+    preambleExport: `/** @param {number} n */ export function reqNum(n) { return n + 1; }\n`,
+    expr: (a) => `reqNum(${a})`,
+    vBad: `'bad'`,
+    vOk: `42`,
+  },
+  {
+    name: "typeof-guard",
+    preamble: `function mustStr(s) { if (typeof s !== 'string') throw new TypeError('str'); return s; }\n`,
+    preambleExport: `export function mustStr(s) { if (typeof s !== 'string') throw new TypeError('str'); return s; }\n`,
+    expr: (a) => `mustStr(${a})`,
+    vBad: `123`,
+    vOk: `'ok'`,
+  },
+  {
+    name: "arith-nan",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a} / 2`,
+    vBad: `'100px'`,
+    vOk: `10`,
+  },
+  {
+    name: "mixed-bigint",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a} * 2n`,
+    vBad: `3`,
+    vOk: `3n`,
+  },
+  {
+    name: "symbol-arith",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a} - 1`,
+    vBad: `Symbol('x')`,
+    vOk: `5`,
+  },
+  {
+    name: "missing-method",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a}.toUpperCase()`,
+    vBad: `123`,
+    vOk: `'abc'`,
+  },
+  {
+    name: "chained-deref",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a}.x.toFixed(2)`,
+    vBad: `{ x: 'bad' }`,
+    vOk: `{ x: 3.14 }`,
+  },
+  {
+    name: "null-deref",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a}.x`,
+    vBad: `null`,
+    vOk: `{ x: 1 }`,
+  },
+  {
+    name: "closed-missing-prop",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a}.x`,
+    vBad: `{ y: 1 }`,
+    vOk: `{ x: 1 }`,
+  },
+  {
+    name: "call-non-fn",
+    preamble: ``,
+    preambleExport: ``,
+    expr: (a) => `${a}(42)`,
+    vBad: `'str'`,
+    vOk: `(n) => n + 1`,
+  },
+  {
+    name: "callback-mismatch",
+    preamble: `/** @param {string} s */ function reqStr(s) { return s; }\n`,
+    preambleExport: `/** @param {string} s */ export function reqStr(s) { return s; }\n`,
+    expr: (a) => `${a}(42)`,
+    vBad: `reqStr`,
+    vOk: `(n) => n + 1`,
+  },
+];
+
+function runM5(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x55555555) >>> 0);
+  const violations = [];
+  let tested = 0;
+
+  for (let i = 0; i < iterations; i++) {
+    const s = M5_SCENARIOS[i % M5_SCENARIOS.length];
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m5-"));
+    try {
+      const variants = [
+        ["ret-bad", `${s.preamble}function f1(a) { return ${s.expr("a")}; }\nf1(${s.vBad});\n`, true, []],
+        ["void-bad", `${s.preamble}function f1(a) { ${s.expr("a")}; }\nf1(${s.vBad});\n`, true, []],
+        ["hoist2-bad", `${s.preamble}f2(${s.vBad});\nfunction f2(a) { return f1(a); }\nfunction f1(a) { return ${s.expr("a")}; }\n`, true, []],
+        ["apply-bad", `${s.preamble}function apply(fn, x) { return fn(x); }\nfunction f1(a) { return ${s.expr("a")}; }\napply(f1, ${s.vBad});\n`, true, []],
+        ["ret-ok", `${s.preamble}export function f1(a) { return ${s.expr("a")}; }\nexport const ok = f1(${s.vOk});\n`, false, []],
+        ["ret-ok-cert", `${s.preambleExport}export function f1(a) { return ${s.expr("a")}; }\nexport const ok = f1(${s.vOk});\n`, false, ["--certified"]],
+      ];
+      for (const [vname, code, expectErr, extraArgs] of variants) {
+        const f = path.join(tmpDir, `${vname}.js`);
+        fs.writeFileSync(f, code, "utf8");
+        const res = runLyzeWithArgs(lyzeBin, f, extraArgs);
+        tested++;
+        if (res.crash) {
+          violations.push({ law: "M5", name: `${s.name}:${vname}`, detail: `CRASH: ${res.stderr}`, code });
+          continue;
+        }
+        const errs = errorDiags(res.byBase.get(`${vname}.js`));
+        if (expectErr && errs.length === 0) {
+          violations.push({
+            law: "M5",
+            name: `${s.name}:${vname}`,
+            detail: `Expected errors >= 1, got 0`,
+            code,
+          });
+        } else if (!expectErr && errs.length > 0) {
+          violations.push({
+            law: "M5",
+            name: `${s.name}:${vname}`,
+            detail: `Expected 0 errors, got ${errs.length}: ${errs.map((e) => `${e.code}: ${e.message}`).join("; ")}`,
+            code,
+          });
+        }
+      }
+      const lib = path.join(tmpDir, "lib.js");
+      const main = path.join(tmpDir, "main.js");
+      const impLine = s.preambleExport ? `import { f1 } from './lib.js';\n` : `import { f1 } from './lib.js';\n`;
+      fs.writeFileSync(lib, `${s.preambleExport}export function f1(a) { return ${s.expr("a")}; }\n`, "utf8");
+      fs.writeFileSync(main, `${impLine}f1(${s.vBad});\n`, "utf8");
+      const esmRes = runLyzeWithArgs(lyzeBin, main, []);
+      tested++;
+      if (esmRes.crash) {
+        violations.push({ law: "M5", name: `${s.name}:esm-bad`, detail: `CRASH: ${esmRes.stderr}`, code: "" });
+      } else if (errorDiags(esmRes.byBase.get("main.js")).length === 0) {
+        violations.push({
+          law: "M5",
+          name: `${s.name}:esm-bad`,
+          detail: `Expected cross-file ESM errors >= 1, got 0`,
+          code: fs.readFileSync(lib, "utf8") + "\n" + fs.readFileSync(main, "utf8"),
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+    void rng();
+  }
+  return { tested, violations };
+}
+
+function runM6(lyzeBin, iterations, baseSeed) {
+  const rng = mulberry32((baseSeed ^ 0x66666666) >>> 0);
+  const bodies = [
+    (a) => `return ${a}.prop;`,
+    (a) => `return ${a}.toUpperCase();`,
+    (a) => `return ${a}.toFixed(2);`,
+    (a) => `return ${a}(42);`,
+    (a) => `return ${a} + 1n;`,
+    (a) => `return ${a} - 1;`,
+    (a) => `return ${a}.x.y;`,
+  ];
+  const vals = [
+    `null`,
+    `undefined`,
+    `123`,
+    `'hello'`,
+    `true`,
+    `Symbol('s')`,
+    `1n`,
+    `{ y: 1 }`,
+    `{ x: null }`,
+    `{ x: 1 }`,
+    `(n) => n + 1`,
+  ];
+  const violations = [];
+  let tested = 0;
+  let crashesObserved = 0;
+
+  for (let i = 0; i < iterations; i++) {
+    const body = pick(rng, bodies)("a");
+    const v = pick(rng, vals);
+    const src = `function f(a) { ${body} }\nf(${v});\n`;
+    let threwTypeError = false;
+    try {
+      vm.runInNewContext(src, Object.create(null), { timeout: 50 });
+    } catch (e) {
+      if (e && e.name === "TypeError") {
+        threwTypeError = true;
+      }
+    }
+    if (!threwTypeError) continue;
+    crashesObserved++;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyze-m6-"));
+    try {
+      const f = path.join(tmpDir, "case.js");
+      fs.writeFileSync(f, src, "utf8");
+      const res = runLyzeWithArgs(lyzeBin, f, []);
+      tested++;
+      if (res.crash) {
+        violations.push({ law: "M6", name: `v8-typeerror-${i}`, detail: `CRASH: ${res.stderr}`, code: src });
+      } else if (errorDiags(res.byBase.get("case.js")).length === 0) {
+        violations.push({
+          law: "M6",
+          name: `v8-typeerror-${i}`,
+          detail: `V8 threw TypeError at runtime, but lyze emitted 0 errors`,
+          code: src,
+        });
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+  return { tested, crashesObserved, violations };
+}
+
   const start = Date.now();
   const m1 = runM1(lyzeBin, opts.iterations, opts.seed);
   const m2 = runM2(lyzeBin, opts.iterations, opts.seed);
   const m3 = runM3(lyzeBin, opts.iterations, opts.seed);
   const m4 = runM4(lyzeBin, opts.iterations, opts.seed);
+  const m5 = runM5(lyzeBin, opts.iterations, opts.seed);
+  const m6 = runM6(lyzeBin, opts.iterations, opts.seed);
   const elapsedMs = Date.now() - start;
 
   const dedupe = (arr) => {
@@ -707,6 +962,8 @@ function main() {
     ...dedupe(m2.violations),
     ...dedupe(m3.violations),
     ...dedupe(m4.violations),
+    ...dedupe(m5.violations),
+    ...dedupe(m6.violations),
   ];
   console.log(
     `[fuzz_metamorphic] iterations=${opts.iterations} seed=${formatSeed(opts.seed)} elapsed=${elapsedMs}ms`
@@ -723,6 +980,12 @@ function main() {
   console.log(
     `[fuzz_metamorphic] M4: tested=${m4.tested} violations=${m4.violations.length}`
   );
+  console.log(
+    `[fuzz_metamorphic] M5: tested=${m5.tested} violations=${m5.violations.length}`
+  );
+  console.log(
+    `[fuzz_metamorphic] M6: tested=${m6.tested} v8_crashes=${m6.crashesObserved} violations=${m6.violations.length}`
+  );
 
   for (let i = 0; i < allVios.length; i++) {
     const v = allVios[i];
@@ -736,7 +999,13 @@ function main() {
   }
 
   process.exit(
-    m1.violations.length + m2.violations.length + m3.violations.length + m4.violations.length > 0
+    m1.violations.length +
+      m2.violations.length +
+      m3.violations.length +
+      m4.violations.length +
+      m5.violations.length +
+      m6.violations.length >
+      0
       ? 1
       : 0
   );

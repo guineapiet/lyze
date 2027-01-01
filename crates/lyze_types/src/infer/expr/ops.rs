@@ -1,4 +1,4 @@
-use lyze_hir::{BinaryOp, Expr, ExprId, LogicalOp, UnaryOp};
+use lyze_hir::{BinaryOp, Expr, ExprId, UnaryOp};
 
 use crate::domain::{NumDomain, StrDomain};
 use crate::summary::{SymBinOp, ThrowState, eval_inline_add_throw, eval_inline_bigint_op_throw};
@@ -71,7 +71,14 @@ impl<'a> InferCtx<'a> {
                 return TypeStore::BOOLEAN;
             }
         }
+        let is_probe_u = matches!(op, UnaryOp::Not | UnaryOp::Typeof | UnaryOp::Delete);
+        if is_probe_u {
+            self.probe_eval_depth += 1;
+        }
         let arg_ty = self.infer_expr(arg, env, None);
+        if is_probe_u {
+            self.probe_eval_depth -= 1;
+        }
         match op {
             UnaryOp::Typeof => TypeStore::STRING,
             UnaryOp::Not => TypeStore::BOOLEAN,
@@ -325,7 +332,14 @@ impl<'a> InferCtx<'a> {
         {
             self.infer_member_probe(left, object, &prop, optional, env)
         } else {
-            self.infer_expr(left, env, None)
+            if is_probe_cmp {
+                self.probe_eval_depth += 1;
+            }
+            let ty = self.infer_expr(left, env, None);
+            if is_probe_cmp {
+                self.probe_eval_depth -= 1;
+            }
+            ty
         };
         let r_ty = if is_probe_cmp && l_is_nullish_lit {
             self.infer_optional_chain_base(right, env)
@@ -342,8 +356,16 @@ impl<'a> InferCtx<'a> {
         {
             self.infer_member_probe(right, object, &prop, optional, env)
         } else {
-            self.infer_expr(right, env, None)
+            if is_probe_cmp {
+                self.probe_eval_depth += 1;
+            }
+            let ty = self.infer_expr(right, env, None);
+            if is_probe_cmp {
+                self.probe_eval_depth -= 1;
+            }
+            ty
         };
+        self.record_binary_op_param_demand(op, left, right, l_ty, r_ty, env);
         if self.options.certified
             && matches!(
                 op,
@@ -729,50 +751,6 @@ impl<'a> InferCtx<'a> {
             self.number_or_bigint()
         } else {
             TypeStore::NUMBER
-        }
-    }
-
-    pub(in crate::infer) fn is_number_or_bool_like(&self, ty: TypeId) -> bool {
-        match self.store.get(ty) {
-            Ty::Number
-            | Ty::NumberLiteral(_)
-            | Ty::RefinedNumber(_)
-            | Ty::Boolean
-            | Ty::BoolLiteral(_) => true,
-            Ty::Union(members) => {
-                !members.is_empty() && members.iter().all(|&m| self.is_number_or_bool_like(m))
-            }
-            _ => false,
-        }
-    }
-
-    pub(super) fn infer_logical(
-        &mut self,
-        op: LogicalOp,
-        left: ExprId,
-        right: ExprId,
-        env: &mut FlowEnv,
-    ) -> TypeId {
-        let l_ty = self.infer_expr(left, env, None);
-        let mut r_env = env.clone();
-        match op {
-            LogicalOp::And => {
-                self.apply_condition_narrowing(left, true, &mut r_env);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
-                let falsy_l = self.store.keep_falsy(l_ty);
-                self.store.union([falsy_l, r_ty])
-            }
-            LogicalOp::Or => {
-                self.apply_condition_narrowing(left, false, &mut r_env);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
-                let truthy_l = self.store.keep_truthy(l_ty);
-                self.store.union([truthy_l, r_ty])
-            }
-            LogicalOp::NullishCoalesce => {
-                let non_null_l = self.store.remove_nullish(l_ty);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
-                self.store.union([non_null_l, r_ty])
-            }
         }
     }
 }

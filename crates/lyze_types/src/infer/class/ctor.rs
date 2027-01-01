@@ -213,8 +213,21 @@ impl<'a> InferCtx<'a> {
         self.lifecycle_frames
             .push(super::super::lifecycle::LifecycleFrame::default());
         self.collect_frame_fn_decls(&ctor.body);
+        let parent_unconditional = self.is_unconditional_entry_flow();
         let prev_branch_depth = self.branch_depth;
         self.branch_depth = 0;
+        let prev_cond_eval_depth = self.cond_eval_depth;
+        self.cond_eval_depth = 0;
+        let prev_probe_eval_depth = self.probe_eval_depth;
+        self.probe_eval_depth = 0;
+        self.return_stack.push(Vec::new());
+        self.push_param_demand_frame(
+            ctor,
+            &ctor_params,
+            ctor_rest,
+            &mut ctor_env,
+            parent_unconditional,
+        );
         let mut pre_inferred_writers: HashSet<Box<str>> = HashSet::new();
 
         for &sid in &ctor.body {
@@ -526,6 +539,10 @@ impl<'a> InferCtx<'a> {
         } else {
             None
         };
+        self.apply_param_demands_on_exit(&mut ctor_params, &mut ctor_rest, ctor_summary.as_deref());
+        self.return_stack.pop();
+        self.probe_eval_depth = prev_probe_eval_depth;
+        self.cond_eval_depth = prev_cond_eval_depth;
         if pushed_declared_throws {
             self.declared_throws_stack.pop();
         }

@@ -130,9 +130,30 @@ impl<'a> InferCtx<'a> {
             let ty = self.infer_sync_callback(&func, env, Some(&ctx_sig));
             self.record_expr(cb_expr, ty)
         } else {
-            let ctx_cb = self.store.function(ctx_sig);
-            self.infer_expr(cb_expr, env, Some(ctx_cb))
+            if let Expr::Ident { ref_id } = self.hir.exprs[cb_expr.0 as usize]
+                && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+                && self.can_eagerly_infer_frame_fn(b)
+            {
+                self.infer_frame_fn_decl(b, env, false);
+            }
+            let ctx_cb = self.store.function(ctx_sig.clone());
+            let ty = self.infer_expr(cb_expr, env, Some(ctx_cb));
+            self.check_hof_callback_params(cb_expr, ty, &ctx_sig);
+            ty
         };
+        if matches!(
+            prop,
+            "map" | "filter" | "forEach" | "some" | "every" | "find" | "findLast" | "flatMap"
+        ) && self.is_unconditional_entry_flow()
+            && let Ty::Callable(c) = self.store.get(cb_ty).clone()
+            && let Some(sig) = c.call_sigs.first()
+            && let Some(p0) = sig.params.first()
+            && self.is_valid_demanded_param_ty(p0.ty)
+        {
+            let elem_d = self.normalize_demanded_param_ty(p0.ty, p0.optional);
+            let arr_d = self.store.array(elem_d);
+            self.record_chain_demand(receiver, arr_d, false, env);
+        }
         if args.len() < 2
             && let Ty::Callable(c) = self.store.get(cb_ty)
             && let Some(sig) = c.call_sigs.first()
@@ -242,6 +263,51 @@ impl<'a> InferCtx<'a> {
             "some" | "every" => TypeStore::BOOLEAN,
             "sort" | "toSorted" => arr_ty,
             _ => TypeStore::UNKNOWN,
+        }
+    }
+
+    fn check_hof_callback_params(&mut self, cb_expr: ExprId, cb_ty: TypeId, ctx_sig: &FnSig) {
+        let Ty::Callable(c) = self.store.get(cb_ty).clone() else {
+            return;
+        };
+        if c.call_sigs.len() != 1 {
+            return;
+        }
+        let sig = &c.call_sigs[0];
+        if self.store.sig_has_type_param(sig) {
+            return;
+        }
+        let check_len = sig.params.len().min(ctx_sig.params.len());
+        for i in 0..check_len {
+            let param = &sig.params[i];
+            let arg_ty = ctx_sig.params[i].ty;
+            if self.store.is_gradual(arg_ty)
+                || self.store.is_gradual(param.ty)
+                || matches!(self.store.get(arg_ty), Ty::Unknown)
+                || matches!(self.store.get(param.ty), Ty::Unknown)
+            {
+                continue;
+            }
+            self.hydrate_structural_members(arg_ty, param.ty);
+            let ok = if param.optional {
+                self.store.is_assignable_to_optional(arg_ty, param.ty)
+            } else {
+                self.store.is_assignable(arg_ty, param.ty)
+            };
+            if !ok {
+                self.emit(
+                    TypeDiagCode::TypeMismatch,
+                    cb_expr,
+                    format!(
+                        "Argument of type `{}` is not assignable to parameter `{}` of type `{}`",
+                        self.store.display(arg_ty),
+                        param.name,
+                        self.store.display(param.ty)
+                    ),
+                    None,
+                );
+                return;
+            }
         }
     }
 }

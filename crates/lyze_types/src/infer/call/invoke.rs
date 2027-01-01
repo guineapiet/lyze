@@ -3,6 +3,29 @@ use lyze_hir::{CallArg, Expr, ExprId};
 use crate::infer::{FlowEnv, InferCtx, TypeDiagCode};
 use crate::ty::{FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
+fn summary_calls_param(s: &crate::summary::ExportedFnSummary, param_idx: usize, depth: u8) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    s.nodes.iter().any(|n| match n {
+        crate::summary::SymNode::CallCallee {
+            callee_param: Some(pidx),
+            ..
+        } => *pidx as usize == param_idx,
+        crate::summary::SymNode::CallCallee {
+            summary_ref: Some(sub),
+            args,
+            ..
+        } => args.iter().enumerate().any(|(sub_i, arg_sym)| {
+            matches!(
+                s.nodes.get(arg_sym.0 as usize),
+                Some(crate::summary::SymNode::Param(pidx)) if *pidx as usize == param_idx
+            ) && summary_calls_param(sub, sub_i, depth + 1)
+        }),
+        _ => false,
+    })
+}
+
 impl<'a> InferCtx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn call_fn_sig(
@@ -147,7 +170,12 @@ impl<'a> InferCtx<'a> {
                     } else {
                         sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
                     };
+                    let callee_is_sync_param = sig
+                        .summary
+                        .as_ref()
+                        .is_some_and(|s| summary_calls_param(s, i, 0));
                     if is_deferred_call
+                        && !callee_is_sync_param
                         && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                     {
                         let ctx_sig = ctx.and_then(|c| {
@@ -162,6 +190,15 @@ impl<'a> InferCtx<'a> {
                         );
                         return self.record_expr(a, ty);
                     }
+                    if callee_is_sync_param
+                        && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                    {
+                        let ctx_sig = ctx.and_then(|c| {
+                            super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
+                        });
+                        let ty = self.infer_sync_callback(&func, env, ctx_sig.as_ref());
+                        return self.record_expr(a, ty);
+                    }
                     self.infer_call_arg_expr(callee, args, i, a, env, ctx)
                 })
                 .collect()
@@ -173,7 +210,23 @@ impl<'a> InferCtx<'a> {
             sig.clone()
         };
         let sig_ref = &inst_sig;
-        self.check_call_sig(expr_id, sig_ref, args, &arg_tys, env);
+        self.record_call_param_demands(sig, sig_ref, args, env);
+        let summary_always_throws = sig.rejects.is_empty()
+            && !args.iter().any(|a| a.is_spread())
+            && sig_ref.summary.as_ref().is_some_and(|s| {
+                (!s.throws.is_empty() || sig.arity == crate::ty::ArityMode::PlainJs)
+                    && s.can_return != crate::summary::GuardId::FALSE
+                    && matches!(
+                        crate::summary::eval_fn_summary(&mut self.store, s, &arg_tys, 0)
+                            .throw_state,
+                        crate::summary::ThrowState::Always(_)
+                    )
+            });
+        let diags_before_call_check = self.diagnostics.len();
+        if !summary_always_throws {
+            self.check_call_sig(expr_id, sig_ref, args, &arg_tys, env);
+        }
+        let call_check_emitted = self.diagnostics.len() > diags_before_call_check;
         self.apply_param_field_deltas(sig, &arg_ids, env);
         self.apply_reentrancy_widening_on_call(callee, &arg_ids, Some(sig), env);
         if let Expr::Member { object: recv, .. } = self.hir.exprs[callee.0 as usize] {
@@ -198,7 +251,13 @@ impl<'a> InferCtx<'a> {
         {
             return ret;
         }
-        let outcome = if sig.rejects.is_empty() {
+        let outcome = if sig.rejects.is_empty()
+            && !(call_check_emitted
+                && sig_ref
+                    .summary
+                    .as_ref()
+                    .is_some_and(|s| s.throws.is_empty()))
+        {
             self.eval_fn_summary_call(expr_id, sig_ref, inst_sig.ret, &arg_ids, &arg_tys, env)
         } else {
             super::construct_summary::SummaryCallOutcome {

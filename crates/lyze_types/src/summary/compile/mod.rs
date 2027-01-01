@@ -50,6 +50,7 @@ pub(super) struct SummaryCompiler<'a> {
     param_field_deltas: Vec<(u8, Box<str>, ExportedTy)>,
     branch_field_deltas: Vec<(GuardId, HeapDelta)>,
     returns: Vec<(GuardId, SymId, HeapDelta)>,
+    effects: Vec<(GuardId, SymId)>,
     can_return: GuardId,
     throws: Vec<GuardedThrow>,
     throw_messages: Vec<(Box<str>, Box<str>)>,
@@ -61,6 +62,7 @@ pub(super) struct SummaryCompiler<'a> {
     capped_sym: Option<SymId>,
     pub(super) break_frames: Vec<BreakFrame>,
     pub(super) in_typeof_branch: bool,
+    pub(super) in_try_depth: u32,
     pub(super) string_sets: FxHashMap<BindingId, Vec<Box<str>>>,
 }
 
@@ -86,8 +88,18 @@ impl<'a> SummaryCompiler<'a> {
             nodes.push(node.clone());
             node_map.insert(node, sid);
             if let Some(b) = p.binding {
-                param_bindings.insert(b, i as u16);
-                local_syms.insert(b, sid);
+                if p.is_rest {
+                    let arr_node = SymNode::Const(ExportedTy::Array(Box::new(
+                        ExportedTy::Dynamic(crate::ty::DynamicReason::UnannotatedParam),
+                    )));
+                    let arr_sid = SymId(nodes.len() as u16);
+                    nodes.push(arr_node.clone());
+                    node_map.insert(arr_node, arr_sid);
+                    local_syms.insert(b, arr_sid);
+                } else {
+                    param_bindings.insert(b, i as u16);
+                    local_syms.insert(b, sid);
+                }
             }
         }
         Self {
@@ -109,6 +121,7 @@ impl<'a> SummaryCompiler<'a> {
             param_field_deltas: Vec::new(),
             branch_field_deltas: Vec::new(),
             returns: Vec::new(),
+            effects: Vec::new(),
             can_return: GuardId::FALSE,
             throws: Vec::new(),
             throw_messages: Vec::new(),
@@ -120,8 +133,25 @@ impl<'a> SummaryCompiler<'a> {
             capped_sym: None,
             break_frames: Vec::new(),
             in_typeof_branch: false,
+            in_try_depth: 0,
             string_sets: const_sets::collect_const_string_sets(hir),
         }
+    }
+
+    fn nullish_guard(&mut self, sym: SymId) -> GuardId {
+        let null_sym = self.intern_const(ExportedTy::Null);
+        let undef_sym = self.intern_const(ExportedTy::Undefined);
+        let eq_null = self.bdd.atom(GuardAtom::RelCmp {
+            mask: CmpMask::eq(),
+            lhs: sym,
+            rhs: null_sym,
+        });
+        let eq_undef = self.bdd.atom(GuardAtom::RelCmp {
+            mask: CmpMask::eq(),
+            lhs: sym,
+            rhs: undef_sym,
+        });
+        self.bdd.or(eq_null, eq_undef)
     }
 
     fn intern_node(&mut self, node: SymNode) -> SymId {
@@ -262,25 +292,40 @@ impl<'a> SummaryCompiler<'a> {
                 }
                 (self.intern_const(ExportedTy::Unknown), path_guard)
             }
-            Expr::Member { object, prop, .. } => {
+            Expr::Member {
+                object,
+                prop,
+                optional,
+            } => {
                 if let Expr::Ident { ref_id } = &hir.exprs[object.0 as usize]
                     && &*hir.references[ref_id.0 as usize].name == "console"
                 {
                     return (self.intern_const(ExportedTy::Undefined), path_guard);
                 }
-                if matches!(hir.exprs[object.0 as usize], Expr::This)
+                if !*optional
+                    && matches!(hir.exprs[object.0 as usize], Expr::This)
                     && let Some(&sym) = self.this_field_syms.get(prop)
                 {
                     return (sym, path_guard);
                 }
                 let (base, g1) = self.compile_expr(*object, path_guard);
-                (
-                    self.intern_node(SymNode::Prop {
-                        base,
-                        key: prop.clone(),
-                    }),
-                    g1,
-                )
+                let prop_sym = self.intern_node(SymNode::Prop {
+                    base,
+                    key: prop.clone(),
+                });
+                if *optional {
+                    let is_null = self.nullish_guard(base);
+                    let non_null = self.bdd.not(is_null);
+                    let g_null = self.bdd.and(g1, is_null);
+                    let g_ok = self.bdd.and(g1, non_null);
+                    let undef = self.intern_const(ExportedTy::Undefined);
+                    (
+                        self.intern_node(SymNode::Phi(vec![(g_null, undef), (g_ok, prop_sym)])),
+                        g1,
+                    )
+                } else {
+                    (prop_sym, g1)
+                }
             }
             &Expr::Unary { op, arg } => {
                 let (arg_sym, g1) = self.compile_expr(arg, path_guard);
@@ -388,7 +433,39 @@ impl<'a> SummaryCompiler<'a> {
                     post,
                 )
             }
-            Expr::Call { callee, args, .. } => self.compile_call_expr(*callee, args, path_guard),
+            Expr::Call {
+                callee,
+                args,
+                optional,
+            } => {
+                let opt_base = if *optional {
+                    Some(*callee)
+                } else if let Expr::Member {
+                    object,
+                    optional: true,
+                    ..
+                } = &hir.exprs[callee.0 as usize]
+                {
+                    Some(*object)
+                } else {
+                    None
+                };
+                if let Some(opt_expr) = opt_base {
+                    let (opt_sym, g1) = self.compile_expr(opt_expr, path_guard);
+                    let is_null = self.nullish_guard(opt_sym);
+                    let non_null = self.bdd.not(is_null);
+                    let g_null = self.bdd.and(g1, is_null);
+                    let g_ok = self.bdd.and(g1, non_null);
+                    let (call_sym, _) = self.compile_call_expr(*callee, args, g_ok);
+                    let undef = self.intern_const(ExportedTy::Undefined);
+                    (
+                        self.intern_node(SymNode::Phi(vec![(g_null, undef), (g_ok, call_sym)])),
+                        g1,
+                    )
+                } else {
+                    self.compile_call_expr(*callee, args, path_guard)
+                }
+            }
             Expr::Assign { target, op, value } => {
                 self.compile_assign_expr(target.clone(), *op, *value, path_guard)
             }

@@ -212,7 +212,9 @@ impl<'a> InferCtx<'a> {
                 consequent,
                 alternate,
             } => {
+                self.probe_eval_depth += 1;
                 let test_ty = self.infer_expr(test, env, None);
+                self.probe_eval_depth -= 1;
                 self.check_misused_promise(test, test_ty);
                 let pre_uninit: Vec<lyze_hir::BindingId> = self
                     .binding_states
@@ -236,10 +238,12 @@ impl<'a> InferCtx<'a> {
                 self.apply_condition_narrowing(test, false, &mut else_env);
 
                 self.branch_depth += 1;
+                self.cond_eval_depth += 1;
                 self.infer_stmt(consequent, &mut then_env);
                 if let Some(alt) = alternate {
                     self.infer_stmt(alt, &mut else_env);
                 }
+                self.cond_eval_depth -= 1;
                 self.branch_depth -= 1;
                 *env = then_env.join(&else_env, &mut self.store);
                 self.record_if_flag_implications(test, &then_env, &else_env, env);
@@ -285,7 +289,9 @@ impl<'a> InferCtx<'a> {
                     self.define_binding_both(env, b, TypeStore::STRING);
                 }
                 self.loop_break_envs.push(Vec::new());
+                self.cond_eval_depth += 1;
                 self.infer_stmt(body, env);
+                self.cond_eval_depth -= 1;
                 let break_envs = self.loop_break_envs.pop().unwrap_or_default();
                 let mut merged = env.clone();
                 for b_env in break_envs {
@@ -354,7 +360,9 @@ impl<'a> InferCtx<'a> {
                     self.define_binding_both(env, b, elem_ty);
                 }
                 self.loop_break_envs.push(Vec::new());
+                self.cond_eval_depth += 1;
                 self.infer_stmt(body, env);
+                self.cond_eval_depth -= 1;
                 let break_envs = self.loop_break_envs.pop().unwrap_or_default();
                 let mut merged = env.clone();
                 for b_env in break_envs {
@@ -392,19 +400,28 @@ impl<'a> InferCtx<'a> {
                     raw_ty
                 };
                 if let Some(expected) = expected_opt
-                    && !self.store.is_assignable(ty, expected)
                     && let Some(expr_id) = expr_opt
                 {
-                    self.emit(
-                        TypeDiagCode::TypeMismatch,
+                    self.record_chain_demand(expr_id, expected, false, env);
+                    self.check_certified_downcast_in_env(
                         expr_id,
-                        format!(
-                            "Type `{}` is not assignable to return type `{}`",
-                            self.store.display(ty),
-                            self.store.display(expected)
-                        ),
-                        None,
+                        ty,
+                        expected,
+                        "return statement",
+                        env,
                     );
+                    if !self.store.is_assignable(ty, expected) {
+                        self.emit(
+                            TypeDiagCode::TypeMismatch,
+                            expr_id,
+                            format!(
+                                "Type `{}` is not assignable to return type `{}`",
+                                self.store.display(ty),
+                                self.store.display(expected)
+                            ),
+                            None,
+                        );
+                    }
                 }
                 if let Some(frame) = self.return_stack.last_mut() {
                     frame.push(ty);

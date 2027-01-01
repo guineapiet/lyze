@@ -16,6 +16,7 @@ impl<'a> InferCtx<'a> {
         let mut fallthrough_env: Option<FlowEnv> = None;
 
         self.loop_break_envs.push(Vec::new());
+        self.cond_eval_depth += 1;
 
         for case in cases {
             let mut case_env = env.clone();
@@ -54,6 +55,7 @@ impl<'a> InferCtx<'a> {
             }
         }
 
+        self.cond_eval_depth -= 1;
         let break_envs = self.loop_break_envs.pop().unwrap_or_default();
         let mut exit_envs = break_envs;
         if let Some(ft) = fallthrough_env {
@@ -374,11 +376,15 @@ impl<'a> InferCtx<'a> {
                 loop_env = header_env.clone().unwrap_or_else(|| loop_env.clone());
             }
             self.loop_break_envs.push(Vec::new());
+            self.probe_eval_depth += 1;
             let test_ty = self.infer_expr(test, &mut loop_env, None);
+            self.probe_eval_depth -= 1;
             self.check_misused_promise(test, test_ty);
             body_env = loop_env.clone();
             self.apply_condition_narrowing(test, true, &mut body_env);
+            self.cond_eval_depth += 1;
             self.infer_stmt(body, &mut body_env);
+            self.cond_eval_depth -= 1;
             let popped = self.loop_break_envs.pop().unwrap_or_default();
             if retry < 3
                 && !body_env.terminated
@@ -489,8 +495,12 @@ impl<'a> InferCtx<'a> {
                 loop_env = header_env.clone().unwrap_or_else(|| loop_env.clone());
             }
             self.loop_break_envs.push(Vec::new());
+            self.cond_eval_depth += 1;
             self.infer_stmt(body, &mut loop_env);
+            self.cond_eval_depth -= 1;
+            self.probe_eval_depth += 1;
             let test_ty = self.infer_expr(test, &mut loop_env, None);
+            self.probe_eval_depth -= 1;
             self.check_misused_promise(test, test_ty);
             let popped = self.loop_break_envs.pop().unwrap_or_default();
             back_env = loop_env.clone();
@@ -624,13 +634,16 @@ impl<'a> InferCtx<'a> {
             }
             self.loop_break_envs.push(Vec::new());
             if let Some(t) = test {
+                self.probe_eval_depth += 1;
                 let test_ty = self.infer_expr(t, &mut loop_env, None);
+                self.probe_eval_depth -= 1;
                 self.check_misused_promise(t, test_ty);
             }
             body_env = loop_env.clone();
             if let Some(t) = test {
                 self.apply_condition_narrowing(t, true, &mut body_env);
             }
+            self.cond_eval_depth += 1;
             self.infer_stmt(body, &mut body_env);
             if let Some(u) = update {
                 let prev_flag = self.in_for_let_update;
@@ -638,6 +651,7 @@ impl<'a> InferCtx<'a> {
                 let _ = self.infer_expr(u, &mut body_env, None);
                 self.in_for_let_update = prev_flag;
             }
+            self.cond_eval_depth -= 1;
             let popped = self.loop_break_envs.pop().unwrap_or_default();
             if retry < 3
                 && !body_env.terminated

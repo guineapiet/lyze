@@ -5,8 +5,12 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
+mod param_demands;
+mod param_row_demands;
 mod params;
 mod seed;
+
+pub(crate) use param_demands::ParamDemandFrame;
 
 impl<'a> InferCtx<'a> {
     pub(super) fn closure_env(&mut self, env: &FlowEnv) -> FlowEnv {
@@ -167,7 +171,7 @@ impl<'a> InferCtx<'a> {
 
         let params::BuiltFnParams {
             mut params,
-            rest_param,
+            mut rest_param,
             param_doc_exprs,
             body_expected_ret,
             type_predicate,
@@ -211,6 +215,7 @@ impl<'a> InferCtx<'a> {
                         nodes: Vec::new(),
                     },
                     returns: Vec::new(),
+                    effects: Vec::new(),
                     can_return: crate::summary::GuardId::TRUE,
                     throws: Vec::new(),
                     post_guard: crate::summary::GuardId::TRUE,
@@ -290,6 +295,7 @@ impl<'a> InferCtx<'a> {
         if pushed_declared_throws {
             self.declared_throws_stack.push(jsdoc_throws.clone());
         }
+        let parent_unconditional = self.is_unconditional_entry_flow();
         self.return_stack.push(Vec::new());
         self.return_expected_stack.push(body_expected_ret);
         self.throws_stack.push((Vec::new(), false));
@@ -298,6 +304,11 @@ impl<'a> InferCtx<'a> {
         self.in_fn_depth += 1;
         let prev_branch_depth = self.branch_depth;
         self.branch_depth = 0;
+        let prev_cond_eval_depth = self.cond_eval_depth;
+        self.cond_eval_depth = 0;
+        let prev_probe_eval_depth = self.probe_eval_depth;
+        self.probe_eval_depth = 0;
+        self.push_param_demand_frame(func, &params, rest_param, &mut fn_env, parent_unconditional);
         if let Some(fn_b) = func.name
             && body_expected_ret.is_none()
             && !func.body.is_empty()
@@ -396,6 +407,8 @@ impl<'a> InferCtx<'a> {
         } else {
             self.drain_lifecycle_frame(Some(&mut fn_env));
         }
+        self.probe_eval_depth = prev_probe_eval_depth;
+        self.cond_eval_depth = prev_cond_eval_depth;
         self.branch_depth = prev_branch_depth;
         self.in_fn_depth -= 1;
         let (collected_throws, _) = self.throws_stack.pop().unwrap_or_default();
@@ -462,6 +475,7 @@ impl<'a> InferCtx<'a> {
             );
         }
         let summary_box = Some(std::sync::Arc::new(summary));
+        self.apply_param_demands_on_exit(&mut params, &mut rest_param, summary_box.as_deref());
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
         }

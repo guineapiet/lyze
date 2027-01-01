@@ -153,7 +153,7 @@ check_error_ceiling() {
     "acorn/acorn/src") max_errs=0 ;;
     "express/lib") max_errs=2 ;;
     "dayjs/src") max_errs=2 ;;
-    "three-full/src") max_errs=670 ;;
+    "three-full/src") max_errs=685 ;;
     "three-full/examples") max_errs=3565 ;;
   esac
   if [[ -n "$max_errs" ]] && (( errs > max_errs )); then

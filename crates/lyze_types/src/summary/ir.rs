@@ -306,6 +306,7 @@ pub struct ExportedFnSummary {
     pub nodes: Vec<SymNode>,
     pub bdd: BddArena,
     pub returns: Vec<(GuardId, SymId, HeapDelta)>,
+    pub effects: Vec<(GuardId, SymId)>,
     pub can_return: GuardId,
     pub throws: Vec<GuardedThrow>,
     pub post_guard: GuardId,
