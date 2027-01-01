@@ -936,7 +936,7 @@ function runM6(lyzeBin, iterations, baseSeed) {
 }
 
 function makeM7Case(rng, idx) {
-  const pickIdx = idx % 8;
+  const pickIdx = idx % 10;
   switch (pickIdx) {
     case 0: {
       const s = pick(rng, ['"alpha"', '"beta"', '"gamma"']);
@@ -990,11 +990,30 @@ function makeM7Case(rng, idx) {
         bad: `/** @param {number} n */\nfunction reqNum(n) { return n + 1; }\nfunction forward(...args) { return reqNum(...args); }\nconst result = forward("bad");\nconsole.log(result);\n`,
       };
     }
-    default: {
+    case 7: {
       return {
         name: `object-values-${idx}`,
         good: `const result = Object.values({ a: 1, b: 2 })[0];\nconsole.log(result);\n`,
         bad: `const result = Object.values({ a: 1, b: 2 })[0];\nresult.toUpperCase();\n`,
+      };
+    }
+    case 8: {
+      const s = pick(rng, ['"hello"', '"world"']);
+      const n = pick(rng, ["10", "42"]);
+      return {
+        name: `poly-make-object-${idx}`,
+        good: `function makeObject(x, y) { return { something: x, somethingElse: x, anotherThing: y }; }\nconst result = makeObject(${s}, ${n});\nconsole.log(result.something.toUpperCase(), result.anotherThing.toFixed(2));\n`,
+        bad: `function makeObject(x, y) { return { something: x, somethingElse: x, anotherThing: y }; }\nconst result = makeObject(${s}, ${n});\nresult.anotherThing.toUpperCase();\n`,
+      };
+    }
+    default: {
+      const s1 = pick(rng, ['"a"', '"b"']);
+      const s2 = pick(rng, ['"c"', '"d"']);
+      const n = pick(rng, ["1", "2"]);
+      return {
+        name: `poly-check-same-type-${idx}`,
+        good: `function checkSameType(x, y) { if (typeof x !== typeof y) throw new TypeError("mismatch"); }\ncheckSameType(${s1}, ${s2});\nconsole.log("ok");\n`,
+        bad: `function checkSameType(x, y) { if (typeof x !== typeof y) throw new TypeError("mismatch"); }\ncheckSameType(${s1}, ${n});\n`,
       };
     }
   }

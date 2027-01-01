@@ -265,11 +265,15 @@ pub(super) fn lookup_array_member(
             vec![param("search", elem), opt_param("fromIndex", num)],
             num,
         )),
-        "slice" | "reverse" | "toSorted" => Some(fn_ty(
+        "slice" | "reverse" => Some(fn_ty(
             store,
             vec![opt_param("start", num), opt_param("end", num)],
             arr,
         )),
+        "toSorted" => {
+            let cmp = fn_ty(store, vec![param("a", elem), param("b", elem)], num);
+            Some(fn_ty(store, vec![opt_param("compareFn", cmp)], arr))
+        }
         "flat" => {
             let ret = store.array(TypeStore::UNKNOWN);
             Some(fn_ty(store, vec![opt_param("depth", num)], ret))
@@ -386,30 +390,30 @@ pub(super) fn lookup_array_member(
             Some(fn_ty(store, vec![param("callback", cb)], bool_))
         }
         "reduce" => {
+            let u = store.intern(Ty::TypeParam(0));
             let cb = fn_ty(
                 store,
                 vec![
-                    param("acc", TypeStore::UNKNOWN),
+                    param("acc", u),
                     param("value", elem),
                     opt_param("index", num),
                     opt_param("array", arr),
                 ],
-                TypeStore::UNKNOWN,
+                u,
             );
-            Some(fn_ty(
-                store,
-                vec![
-                    param("callback", cb),
-                    opt_param("initialValue", TypeStore::UNKNOWN),
-                ],
-                TypeStore::UNKNOWN,
-            ))
+            let mut sig = crate::ty::FnSig::simple(
+                vec![param("callback", cb), opt_param("initialValue", u)],
+                None,
+                u,
+            );
+            sig.tp_base = 0;
+            sig.tp_count = 1;
+            Some(store.function(sig))
         }
-        "sort" => Some(fn_ty(
-            store,
-            vec![opt_param("compareFn", TypeStore::UNKNOWN)],
-            arr,
-        )),
+        "sort" => {
+            let cmp = fn_ty(store, vec![param("a", elem), param("b", elem)], num);
+            Some(fn_ty(store, vec![opt_param("compareFn", cmp)], arr))
+        }
         "splice" => Some(fn_rest(
             store,
             vec![param("start", num), opt_param("deleteCount", num)],
@@ -499,6 +503,8 @@ pub(super) fn lookup_map_member(
                     v
                 };
                 store.union([inner, TypeStore::UNDEFINED])
+            } else if !store.is_gradual(v) && !matches!(store.get(v), Ty::Unknown) {
+                store.union([v, TypeStore::UNDEFINED])
             } else {
                 v
             };

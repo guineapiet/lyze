@@ -8,7 +8,139 @@ use super::super::ir::{
 };
 use super::SummaryCompiler;
 
+#[allow(clippy::too_many_arguments)]
+pub fn compile_fn_summary(
+    hir: &lyze_hir::HirUnit,
+    store: &crate::ty::TypeStore,
+    expr_types: &[crate::ty::TypeId],
+    known_summaries: &rustc_hash::FxHashMap<
+        lyze_hir::BindingId,
+        Option<std::sync::Arc<super::super::ir::ExportedFnSummary>>,
+    >,
+    external_summaries: &rustc_hash::FxHashSet<lyze_hir::BindingId>,
+    existing_throw_messages: &std::collections::HashMap<Box<str>, Box<str>>,
+    fn_name: &str,
+    func: &lyze_hir::FunctionData,
+    jsdoc_throws: &[crate::ty::TypeId],
+) -> super::CompiledSummary {
+    let empty = rustc_hash::FxHashMap::default();
+    super::compile_fn_summary_with_outer_tps(
+        hir,
+        store,
+        expr_types,
+        known_summaries,
+        external_summaries,
+        existing_throw_messages,
+        fn_name,
+        func,
+        jsdoc_throws,
+        &empty,
+    )
+}
+
 impl<'a> SummaryCompiler<'a> {
+    pub(super) fn bind_param_pattern_syms(
+        nodes: &mut Vec<SymNode>,
+        node_map: &mut rustc_hash::FxHashMap<SymNode, SymId>,
+        local_syms: &mut rustc_hash::FxHashMap<lyze_hir::BindingId, SymId>,
+        pat: &lyze_hir::Pattern,
+        parent_sid: SymId,
+        depth: u8,
+    ) {
+        if depth > 4 || nodes.len() >= 120 {
+            return;
+        }
+        match pat {
+            lyze_hir::Pattern::Ident(b) => {
+                local_syms.insert(*b, parent_sid);
+            }
+            lyze_hir::Pattern::Object { props, .. } => {
+                for (key, value, default) in props {
+                    if default.is_some() {
+                        continue;
+                    }
+                    let node = SymNode::Prop {
+                        base: parent_sid,
+                        key: key.clone(),
+                    };
+                    let sid = if let Some(&existing) = node_map.get(&node) {
+                        existing
+                    } else {
+                        let id = SymId(nodes.len() as u16);
+                        nodes.push(node.clone());
+                        node_map.insert(node, id);
+                        id
+                    };
+                    Self::bind_param_pattern_syms(
+                        nodes,
+                        node_map,
+                        local_syms,
+                        value,
+                        sid,
+                        depth + 1,
+                    );
+                }
+            }
+            lyze_hir::Pattern::Array { elements, .. } => {
+                for (idx, (pat_opt, default)) in elements.iter().enumerate() {
+                    let Some(elem_pat) = pat_opt else {
+                        continue;
+                    };
+                    if default.is_some() {
+                        continue;
+                    }
+                    let node = SymNode::Prop {
+                        base: parent_sid,
+                        key: idx.to_string().into(),
+                    };
+                    let sid = if let Some(&existing) = node_map.get(&node) {
+                        existing
+                    } else {
+                        let id = SymId(nodes.len() as u16);
+                        nodes.push(node.clone());
+                        node_map.insert(node, id);
+                        id
+                    };
+                    Self::bind_param_pattern_syms(
+                        nodes,
+                        node_map,
+                        local_syms,
+                        elem_pat,
+                        sid,
+                        depth + 1,
+                    );
+                }
+            }
+            lyze_hir::Pattern::Other => {}
+        }
+    }
+
+    pub(super) fn compile_function_expr(
+        &mut self,
+        expr_id: ExprId,
+        path_guard: GuardId,
+    ) -> (SymId, GuardId) {
+        if self.nodes.len() < 48
+            && let Some(&ty_id) = self.expr_types.get(expr_id.0 as usize)
+            && let crate::ty::Ty::Callable(c) = self.store.get(ty_id)
+            && c.call_sigs.len() == 1
+            && c.ctor_sigs.is_empty()
+            && c.static_props.is_empty()
+            && c.call_sigs[0].params.len() <= 8
+            && !self.store.contains_epistemic_taint(ty_id)
+        {
+            let mut exported = crate::ty::export_ty(self.store, ty_id);
+            if let ExportedTy::Callable(ref mut ec) = exported {
+                for s in &mut ec.call_sigs {
+                    s.summary = None;
+                }
+                return (self.intern_const(exported), path_guard);
+            }
+        }
+        self.has_opaque_return = true;
+        (self.intern_const(ExportedTy::Unknown), path_guard)
+    }
+
     pub(super) fn compile_object_expr(
         &mut self,
         props: &[lyze_hir::ObjectProp],
@@ -45,6 +177,39 @@ impl<'a> SummaryCompiler<'a> {
         (self.intern_node(SymNode::Object(fields)), cur_g)
     }
 
+    pub(super) fn compile_tuple_expr(
+        &mut self,
+        items: &[lyze_hir::ArrayItem],
+        path_guard: GuardId,
+    ) -> (SymId, GuardId) {
+        if items.is_empty()
+            || items.len() > 16
+            || self.nodes.len() >= 64
+            || !items
+                .iter()
+                .all(|i| matches!(i, lyze_hir::ArrayItem::Expr(_)))
+        {
+            return (self.intern_const(ExportedTy::Unknown), path_guard);
+        }
+        let mut cur_g = path_guard;
+        let mut elems = Vec::with_capacity(items.len());
+        for item in items {
+            if let lyze_hir::ArrayItem::Expr(e) = item {
+                let (val_sym, next_g) = self.compile_expr(*e, cur_g);
+                let is_lossy = matches!(
+                    self.nodes.get(val_sym.0 as usize),
+                    Some(SymNode::Const(ExportedTy::Unknown))
+                );
+                if is_lossy {
+                    return (self.intern_const(ExportedTy::Unknown), path_guard);
+                }
+                elems.push(val_sym);
+                cur_g = next_g;
+            }
+        }
+        (self.intern_node(SymNode::Tuple(elems)), cur_g)
+    }
+
     pub(super) fn sym_depends_on_input(&self, sym: SymId) -> bool {
         let mut stack = vec![(sym, 0u8)];
         let mut seen = Vec::new();
@@ -67,6 +232,11 @@ impl<'a> SummaryCompiler<'a> {
                 SymNode::Object(fields) => {
                     for (_, s) in fields {
                         stack.push((*s, depth + 1));
+                    }
+                }
+                SymNode::Tuple(elems) => {
+                    for &s in elems {
+                        stack.push((s, depth + 1));
                     }
                 }
                 SymNode::Phi(branches) => {

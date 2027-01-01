@@ -43,6 +43,9 @@ impl<'a> InferCtx<'a> {
             self.infer_optional_chain_base(object, env)
         } else {
             self.record_member_deref_demand(object, prop, optional, env);
+            if !self.is_unconditional_entry_flow() {
+                self.mark_unguarded_dynamic_param_use(object, env);
+            }
             let ty = self.infer_expr(object, env, None);
             self.check_certified_dynamic_use(expr_id, object, ty, env, "member access");
             ty

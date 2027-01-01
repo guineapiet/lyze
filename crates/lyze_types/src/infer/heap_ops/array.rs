@@ -308,4 +308,171 @@ impl<'a> InferCtx<'a> {
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_infer_map_set(
+        &mut self,
+        callee: ExprId,
+        receiver: ExprId,
+        alloc: Option<crate::heap::AllocId>,
+        key_ty: crate::ty::TypeId,
+        val_ty: crate::ty::TypeId,
+        args: &[lyze_hir::CallArg],
+        env: &mut FlowEnv,
+    ) -> crate::ty::TypeId {
+        use crate::ty::{Ty, TypeStore};
+        let key_is_ph = self.store.is_gradual(key_ty)
+            || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown);
+        let val_is_ph = self.store.is_gradual(val_ty)
+            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown);
+        let map_binding = match self.hir.exprs[receiver.0 as usize] {
+            Expr::Ident { ref_id } => {
+                self.hir.references[ref_id.0 as usize]
+                    .resolved
+                    .filter(|&b| {
+                        !self.annotated_var_types.contains_key(&b)
+                            && !matches!(
+                                self.hir.bindings[b.0 as usize].kind,
+                                lyze_hir::BindingKind::Param
+                            )
+                            && !self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some())
+                    })
+            }
+            _ => None,
+        };
+        let key_ctx = (map_binding.is_none() && !key_is_ph).then_some(key_ty);
+        let set_key_ty = self.infer_expr(args[0].expr_id(), env, key_ctx);
+        let widened_key = self.store.widen_union_literals(set_key_ty);
+        let mut cur_k = key_ty;
+        let mut cur_v = val_ty;
+        let mut evolved_any = false;
+        if let Some(b) = map_binding
+            && key_is_ph
+            && !self.options.strict
+            && !self.store.is_gradual(widened_key)
+            && !matches!(self.store.get(widened_key), Ty::Unknown | Ty::Never)
+        {
+            cur_k = widened_key;
+            let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+            self.define_binding_both(env, b, evolved);
+            evolved_any = true;
+        }
+        if let Some(b) = map_binding
+            && val_is_ph
+            && let Some(a) = alloc
+            && matches!(env.heap.get(a), Some(HeapFact::Collection(cf)) if cf.inferred_val.is_none())
+        {
+            let prev_sup = self.suppress_diagnostics;
+            self.suppress_diagnostics = true;
+            self.unpopulated_map_probe_allocs.insert(a);
+            let mut probe_env = env.clone();
+            let probe_val_ty = self.infer_expr(args[1].expr_id(), &mut probe_env, None);
+            self.unpopulated_map_probe_allocs.remove(&a);
+            self.suppress_diagnostics = prev_sup;
+            let widened_probe = self.store.widen_union_literals(probe_val_ty);
+            if !self.store.is_gradual(widened_probe)
+                && !matches!(
+                    self.store.get(widened_probe),
+                    Ty::Unknown | Ty::Never | Ty::Undefined
+                )
+            {
+                cur_v = widened_probe;
+                if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
+                    cf.record_val_ty(cur_v, &mut self.store);
+                }
+                let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+                self.define_binding_both(env, b, evolved);
+                evolved_any = true;
+            }
+        }
+        let val_ctx = (map_binding.is_none() && !val_is_ph).then_some(cur_v);
+        let set_val_ty = self.infer_expr(args[1].expr_id(), env, val_ctx);
+        let widened_val = if !self.options.strict
+            && matches!(self.store.get(set_val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+        {
+            self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
+        } else {
+            self.store.widen_union_literals(set_val_ty)
+        };
+        if let Some(a) = alloc {
+            let kw = self.key_witness_from_expr(args[0].expr_id(), env);
+            if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
+                if let Some(kw) = kw {
+                    cf.add_key(kw);
+                }
+                cf.record_val_ty(widened_val, &mut self.store);
+            }
+            env.heap_mut().bump_rev(a);
+            self.heap_mut_log
+                .push(super::super::lifecycle::HeapMutLogEntry { alloc: a });
+        }
+        if let Some(b) = map_binding {
+            if (self.store.is_gradual(cur_v)
+                || matches!(self.store.get(cur_v), Ty::Never | Ty::Unknown))
+                && !self.store.is_gradual(widened_val)
+                && !matches!(self.store.get(widened_val), Ty::Unknown | Ty::Never)
+            {
+                cur_v = widened_val;
+                let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+                self.define_binding_both(env, b, evolved);
+                evolved_any = true;
+            } else if !self.store.is_gradual(cur_v)
+                && !matches!(self.store.get(cur_v), Ty::Never | Ty::Unknown)
+                && !self.store.is_gradual(widened_val)
+                && !matches!(self.store.get(widened_val), Ty::Unknown | Ty::Never)
+                && !self.store.is_assignable(widened_val, cur_v)
+            {
+                cur_v = self.store.union([cur_v, widened_val]);
+                let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+                self.define_binding_both(env, b, evolved);
+                evolved_any = true;
+            }
+            if !key_is_ph
+                && !self.store.is_gradual(widened_key)
+                && !matches!(self.store.get(widened_key), Ty::Unknown | Ty::Never)
+                && !self.store.is_assignable(widened_key, cur_k)
+            {
+                cur_k = self.store.union([cur_k, widened_key]);
+                let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+                self.define_binding_both(env, b, evolved);
+                evolved_any = true;
+            }
+        } else {
+            if !key_is_ph && !self.store.is_assignable(set_key_ty, cur_k) {
+                let actual_fmt = self.store.display_concise(set_key_ty);
+                let expected_fmt = self.store.display_concise(cur_k);
+                self.emit(
+                    TypeDiagCode::TypeMismatch,
+                    args[0].expr_id(),
+                    format!(
+                        "Argument of type `{actual_fmt}` is not assignable to parameter `key` of type `{expected_fmt}`"
+                    ),
+                    None,
+                );
+            }
+            if !val_is_ph && !self.store.is_assignable(set_val_ty, cur_v) {
+                let actual_fmt = self.store.display_concise(set_val_ty);
+                let expected_fmt = self.store.display_concise(cur_v);
+                self.emit(
+                    TypeDiagCode::TypeMismatch,
+                    args[1].expr_id(),
+                    format!(
+                        "Argument of type `{actual_fmt}` is not assignable to parameter `value` of type `{expected_fmt}`"
+                    ),
+                    None,
+                );
+            }
+        }
+        if evolved_any {
+            let evolved = self.store.intern(Ty::Map(cur_k, cur_v));
+            self.record_expr(receiver, evolved);
+            if let Some(set_fn) =
+                crate::builtins::lookup_member_on_type(&mut self.store, evolved, "set")
+            {
+                self.record_expr(callee, set_fn);
+            }
+            return evolved;
+        }
+        self.store.intern(Ty::Map(cur_k, cur_v))
+    }
 }

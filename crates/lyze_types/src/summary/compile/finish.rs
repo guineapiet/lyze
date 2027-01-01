@@ -94,6 +94,13 @@ impl<'a> SummaryCompiler<'a> {
                             }
                         }
                     }
+                    SymNode::Tuple(elems) => {
+                        for &s in elems {
+                            if reachable.insert(s) {
+                                worklist.push(s);
+                            }
+                        }
+                    }
                     SymNode::Phi(arms) => {
                         for &(g, sym) in arms {
                             if !roots.contains(&g) {
@@ -164,6 +171,11 @@ impl<'a> SummaryCompiler<'a> {
                 }
                 SymNode::Object(fields) => {
                     for (_, s) in fields {
+                        *s = remap_sym(*s);
+                    }
+                }
+                SymNode::Tuple(elems) => {
+                    for s in elems {
                         *s = remap_sym(*s);
                     }
                 }

@@ -1,6 +1,5 @@
 use lyze_hir::{BindingKind, FunctionData, JsDocInfo};
 
-use crate::summary::compile_fn_summary;
 use crate::ty::{ArityMode, FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
@@ -10,6 +9,7 @@ mod param_demands;
 mod param_loop_demands;
 mod param_row_demands;
 mod params;
+mod poly_generalize;
 mod seed;
 
 pub(crate) use param_demands::ParamDemandFrame;
@@ -155,11 +155,17 @@ impl<'a> InferCtx<'a> {
         };
 
         let empty_templates: &[Box<str>] = &[];
+        let outer_base_tp: usize = self.template_bounds_stack.iter().map(Vec::len).sum();
         let fn_templates = jsdoc
             .map(|j| j.templates.as_slice())
             .unwrap_or(empty_templates);
         let fn_template_defs = jsdoc.map(|j| j.template_defs.as_slice()).unwrap_or(&[]);
         self.push_template_scope_with_defs(fn_templates, fn_template_defs);
+        let (decl_tp_base, decl_tp_count) = if !fn_templates.is_empty() && outer_base_tp < 255 {
+            (outer_base_tp as u8, fn_templates.len().min(64) as u8)
+        } else {
+            (0, 0)
+        };
         let pushed_jsdoc_this = if let Some(this_expr) = jsdoc.and_then(|j| j.this_ty.as_ref()) {
             let this_ty = self.eval_type(this_expr);
             self.this_stack.push(this_ty);
@@ -254,6 +260,8 @@ impl<'a> InferCtx<'a> {
                 this_ty: None,
                 returns_this,
                 type_predicate,
+                tp_base: decl_tp_base,
+                tp_count: decl_tp_count,
             });
         }
 
@@ -329,6 +337,8 @@ impl<'a> InferCtx<'a> {
                 this_ty: None,
                 returns_this: false,
                 type_predicate: None,
+                tp_base: 0,
+                tp_count: 0,
             };
             let seed_fn_ty = self.store.function(seed_sig);
             self.define_binding_both(&mut fn_env, fn_b, seed_fn_ty);
@@ -364,6 +374,32 @@ impl<'a> InferCtx<'a> {
                     }
                 }
             }
+        }
+        let my_poly_base = (outer_base_tp + self.poly_tp_offset as usize).min(200) as u8;
+        let prev_poly_offset = self.poly_tp_offset;
+        let mut reserved_prov: Vec<(lyze_hir::BindingId, usize, u8)> = Vec::new();
+        if !self.options.strict
+            && body_expected_ret.is_none()
+            && fn_templates.is_empty()
+            && !func.is_generator
+            && func.params.len() <= 16
+        {
+            let mut next_prov = my_poly_base;
+            for (i, p) in func.params.iter().enumerate() {
+                if !p.is_rest
+                    && i < params.len()
+                    && params[i].ty == TypeStore::DYNAMIC_PARAM
+                    && let Some(b) = p.binding
+                    && next_prov < 200
+                {
+                    reserved_prov.push((b, i, next_prov));
+                    self.provisional_outer_param_tps.insert(b, next_prov);
+                    next_prov += 1;
+                }
+            }
+            self.poly_tp_offset = self
+                .poly_tp_offset
+                .saturating_add(reserved_prov.len() as u8);
         }
         if let Some(expr_body) = func.expr_body {
             let raw_ty = if body_expected_ret.is_none() {
@@ -430,7 +466,23 @@ impl<'a> InferCtx<'a> {
         self.in_async_fn = prev_async;
         self.in_entrypoint_callback = prev_entrypoint;
 
-        let compiled = compile_fn_summary(
+        self.poly_tp_offset = prev_poly_offset;
+        for &(b, _, _) in &reserved_prov {
+            self.provisional_outer_param_tps.remove(&b);
+        }
+        let active_outer_prov_tps: rustc_hash::FxHashMap<lyze_hir::BindingId, u8> = self
+            .provisional_outer_param_tps
+            .iter()
+            .filter_map(|(&b, &tp)| {
+                let ok = self.param_demand_stack.iter().rev().any(|frame| {
+                    frame.entries.iter().any(|e| {
+                        e.binding == b && !e.has_unguarded_dynamic_use && e.demanded_ty.is_none()
+                    })
+                });
+                if ok { Some((b, tp)) } else { None }
+            })
+            .collect();
+        let compiled = crate::summary::compile_fn_summary_with_outer_tps(
             self.hir,
             &self.store,
             &self.expr_types,
@@ -440,6 +492,7 @@ impl<'a> InferCtx<'a> {
             &fn_name,
             func,
             &jsdoc_throws,
+            &active_outer_prov_tps,
         );
         for (k, v) in compiled.throw_messages {
             self.throw_messages.insert(k, v);
@@ -476,8 +529,9 @@ impl<'a> InferCtx<'a> {
                 has_loop_body,
             );
         }
-        let summary_box = Some(std::sync::Arc::new(summary));
-        self.apply_param_demands_on_exit(&mut params, &mut rest_param, summary_box.as_deref());
+        let mut summary_box = Some(std::sync::Arc::new(summary));
+        let demand_entries =
+            self.apply_param_demands_on_exit(&mut params, &mut rest_param, summary_box.as_deref());
         if let Some(b) = func.name {
             self.fn_summaries.insert(b, summary_box.clone());
         }
@@ -592,7 +646,7 @@ impl<'a> InferCtx<'a> {
                 .collect();
             self.store.union(widened)
         };
-        let ret = if func.is_generator && body_expected_ret.is_none() {
+        let mut ret = if func.is_generator && body_expected_ret.is_none() {
             self.build_generator_return_ty(func.is_async, yielded)
         } else if func.is_generator
             && let Some(expected) = body_expected_ret
@@ -603,6 +657,26 @@ impl<'a> InferCtx<'a> {
             self.store.promise(inner)
         } else {
             raw_ret
+        };
+
+        let (tp_base, tp_count) = if fn_templates.is_empty() {
+            let res = self.generalize_polymorphic_fn_sig(
+                func,
+                &mut params,
+                &mut rest_param,
+                &mut ret,
+                &mut summary_box,
+                &demand_entries,
+                body_expected_ret.is_some(),
+                my_poly_base,
+                &reserved_prov,
+            );
+            if let Some(b) = func.name {
+                self.fn_summaries.insert(b, summary_box.clone());
+            }
+            res
+        } else {
+            (decl_tp_base, decl_tp_count)
         };
 
         let arity = if !is_abstract_stub && super::func_params::has_typed_jsdoc_params(jsdoc) {
@@ -649,6 +723,8 @@ impl<'a> InferCtx<'a> {
             this_ty,
             returns_this,
             type_predicate,
+            tp_base,
+            tp_count,
         })
     }
 }

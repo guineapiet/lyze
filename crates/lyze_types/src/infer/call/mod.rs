@@ -55,6 +55,9 @@ impl<'a> InferCtx<'a> {
             let recv_ty = if mem_opt {
                 self.infer_optional_chain_base(receiver, env)
             } else {
+                if !self.is_unconditional_entry_flow() {
+                    self.mark_unguarded_dynamic_param_use(receiver, env);
+                }
                 self.infer_expr(receiver, env, None)
             };
             if let Some(fp_ret) =
@@ -247,6 +250,9 @@ impl<'a> InferCtx<'a> {
         let is_entrypoint_call =
             super::lifecycle::is_entrypoint_callback_call(callee_prop, callee_name);
         if !optional {
+            if !self.is_unconditional_entry_flow() {
+                self.mark_unguarded_dynamic_param_use(callee, env);
+            }
             self.check_certified_dynamic_use(expr_id, callee, callee_ty, env, "function call");
         }
         if optional && self.store.is_nullable(callee_ty) {

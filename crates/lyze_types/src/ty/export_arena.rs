@@ -428,5 +428,7 @@ pub(super) fn export_fn_sig(
                 asserts,
             )
         }),
+        tp_base: sig.tp_base,
+        tp_count: sig.tp_count,
     }
 }

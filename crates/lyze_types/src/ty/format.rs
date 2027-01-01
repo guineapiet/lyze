@@ -222,6 +222,45 @@ impl TypeStore {
                 if let Some(nom) = obj.nominal {
                     return self.nominal_name(nom).to_string();
                 }
+                if obj.string_index.is_none()
+                    && obj.number_index.is_none()
+                    && (obj.properties.len() == 1 || obj.properties.len() == 2)
+                    && let Some((elem, is_async)) = self.extract_iterable_target_elem(obj)
+                {
+                    let iter_key = if is_async {
+                        "[Symbol.asyncIterator]"
+                    } else {
+                        "[Symbol.iterator]"
+                    };
+                    let has_only_iter =
+                        obj.properties.len() == 1 && &*obj.properties[0].name == iter_key;
+                    let has_iter_and_next = obj.properties.len() == 2
+                        && obj.properties.iter().any(|p| &*p.name == iter_key)
+                        && obj.properties.iter().any(|p| &*p.name == "next");
+                    if has_only_iter || has_iter_and_next {
+                        let label = match (has_iter_and_next, is_async) {
+                            (true, false) => "IterableIterator",
+                            (false, false) => "Iterable",
+                            (true, true) => "AsyncIterableIterator",
+                            (false, true) => "AsyncIterable",
+                        };
+                        let clean_elem = match self.get(elem) {
+                            Ty::Union(ms)
+                                if ms.len() == 2 && ms.contains(&TypeStore::UNDEFINED) =>
+                            {
+                                ms.iter()
+                                    .copied()
+                                    .find(|&m| m != TypeStore::UNDEFINED)
+                                    .unwrap_or(elem)
+                            }
+                            _ => elem,
+                        };
+                        return format!(
+                            "{label}<{}>",
+                            self.display_inner(clean_elem, depth + 1, active, jsdoc)
+                        );
+                    }
+                }
                 if obj.properties.is_empty()
                     && obj.string_index.is_none()
                     && obj.number_index.is_none()
@@ -323,7 +362,7 @@ impl TypeStore {
                 self.display_inner(*v, depth + 1, active, jsdoc)
             ),
             Ty::Set(v) => format!("Set<{}>", self.display_inner(*v, depth + 1, active, jsdoc)),
-            Ty::TypeParam(idx) => format!("T{idx}"),
+            Ty::TypeParam(idx) => format!("T{}", idx + 1),
         }
     }
 

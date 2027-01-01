@@ -223,6 +223,9 @@ pub(super) struct InferCtx<'a> {
     pub(super) proof_cert: Option<UnitProofCertificate>,
     pub(super) current_narrow_cond: Option<(Option<ExprId>, Box<str>)>,
     pub(super) prefer_open_dom_collision: bool,
+    pub(super) poly_tp_offset: u8,
+    pub(super) provisional_outer_param_tps: FxHashMap<BindingId, u8>,
+    pub(super) unpopulated_map_probe_allocs: FxHashSet<crate::heap::AllocId>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -389,6 +392,9 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
             .then(UnitProofCertificate::default),
         current_narrow_cond: None,
         prefer_open_dom_collision,
+        poly_tp_offset: 0,
+        provisional_outer_param_tps: FxHashMap::default(),
+        unpopulated_map_probe_allocs: FxHashSet::default(),
     };
 
     let init_ty = if options.strict {

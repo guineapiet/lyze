@@ -155,7 +155,8 @@ check_error_ceiling() {
     "acorn/acorn/src") max_errs=0 ;;
     "express/lib") max_errs=2 ;;
     "dayjs/src") max_errs=2 ;;
-    "three-full/src") max_errs=685 ;;
+    # +7 real Map.set / Set.add JSDoc contract violations previously skipped in heap_ops
+    "three-full/src") max_errs=692 ;;
     # +544 real OffscreenCanvas -> Node appendChild checks exposed by P12
     "three-full/examples") max_errs=4010 ;;
   esac

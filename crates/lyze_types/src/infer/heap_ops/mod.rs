@@ -219,63 +219,26 @@ impl<'a> InferCtx<'a> {
             let alloc = self.expr_alloc_id(receiver, env);
             match prop {
                 "set" if args.len() >= 2 => {
-                    let set_key_ty = self.infer_expr(args[0], env, None);
-                    let set_val_ty = self.infer_expr(args[1], env, None);
-                    let widened_key = self.store.widen_union_literals(set_key_ty);
-                    let widened_val = if !self.options.strict
-                        && matches!(self.store.get(set_val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
-                    {
-                        self.store.array(TypeStore::DYNAMIC_UNRESOLVED)
-                    } else {
-                        self.store.widen_union_literals(set_val_ty)
-                    };
-                    if let Some(a) = alloc {
-                        let kw = self.key_witness_from_expr(args[0], env);
-                        if let Some(HeapFact::Collection(cf)) = env.heap_mut().get_mut(a) {
-                            if let Some(kw) = kw {
-                                cf.add_key(kw);
-                            }
-                            cf.record_val_ty(widened_val, &mut self.store);
-                        }
-                        env.heap_mut().bump_rev(a);
-                        self.heap_mut_log
-                            .push(super::lifecycle::HeapMutLogEntry { alloc: a });
-                    }
-                    if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
-                        && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-                        && !self.annotated_var_types.contains_key(&b)
-                        && (self.store.is_gradual(key_ty)
-                            || self.store.is_gradual(val_ty)
-                            || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown)
-                            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown))
-                        && !self.store.is_gradual(widened_key)
-                        && !self.store.is_gradual(widened_val)
-                        && !matches!(self.store.get(widened_key), Ty::Unknown | Ty::Never)
-                        && !matches!(self.store.get(widened_val), Ty::Unknown | Ty::Never)
-                    {
-                        let next_k = if !self.options.strict
-                            && (self.store.is_gradual(key_ty)
-                                || matches!(self.store.get(key_ty), Ty::Never | Ty::Unknown))
-                        {
-                            widened_key
-                        } else {
-                            key_ty
-                        };
-                        let next_v = if self.store.is_gradual(val_ty)
-                            || matches!(self.store.get(val_ty), Ty::Never | Ty::Unknown)
-                        {
-                            widened_val
-                        } else {
-                            val_ty
-                        };
-                        let evolved = self.store.intern(Ty::Map(next_k, next_v));
-                        self.define_binding_both(env, b, evolved);
-                        return Some(evolved);
-                    }
-                    return Some(recv_ty);
+                    let call_args: Vec<lyze_hir::CallArg> =
+                        args.iter().map(|&a| lyze_hir::CallArg::Expr(a)).collect();
+                    return Some(self.try_infer_map_set(
+                        callee, receiver, alloc, key_ty, val_ty, &call_args, env,
+                    ));
                 }
                 "get" if !args.is_empty() => {
                     let _ = self.infer_expr(args[0], env, None);
+                    if let Some(a) = alloc
+                        && self.unpopulated_map_probe_allocs.contains(&a)
+                    {
+                        return Some(TypeStore::UNDEFINED);
+                    }
+                    if !self.store.is_gradual(val_ty)
+                        && !matches!(self.store.get(val_ty), Ty::Unknown)
+                        && let Some(get_fn) =
+                            crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, "get")
+                    {
+                        self.record_expr(callee, get_fn);
+                    }
                     if matches!(self.hir.exprs[args[0].0 as usize], Expr::Object(_)) {
                         return Some(TypeStore::UNDEFINED);
                     }
@@ -350,7 +313,23 @@ impl<'a> InferCtx<'a> {
             let alloc = self.expr_alloc_id(receiver, env);
             match prop {
                 "add" if !args.is_empty() => {
-                    let add_ty = self.infer_expr(args[0], env, None);
+                    let set_binding = match self.hir.exprs[receiver.0 as usize] {
+                        Expr::Ident { ref_id } => self.hir.references[ref_id.0 as usize]
+                            .resolved
+                            .filter(|&b| {
+                                !self.annotated_var_types.contains_key(&b)
+                                    && !matches!(
+                                        self.hir.bindings[b.0 as usize].kind,
+                                        lyze_hir::BindingKind::Param
+                                    )
+                                    && !self.jsdoc_map.get(&b).is_some_and(|j| j.type_ann.is_some())
+                            }),
+                        _ => None,
+                    };
+                    let elem_is_ph = self.store.is_gradual(elem_ty)
+                        || matches!(self.store.get(elem_ty), Ty::Never | Ty::Unknown);
+                    let add_ctx = (set_binding.is_none() && !elem_is_ph).then_some(elem_ty);
+                    let add_ty = self.infer_expr(args[0], env, add_ctx);
                     let widened_add = self.store.widen_union_literals(add_ty);
                     if let Some(a) = alloc {
                         if let Some(kw) = self.key_witness_from_expr(args[0], env)
@@ -360,17 +339,36 @@ impl<'a> InferCtx<'a> {
                         }
                         self.bump_heap_rev(env, a);
                     }
-                    if let Expr::Ident { ref_id } = self.hir.exprs[receiver.0 as usize]
-                        && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-                        && !self.annotated_var_types.contains_key(&b)
-                        && (self.store.is_gradual(elem_ty)
-                            || matches!(self.store.get(elem_ty), Ty::Never | Ty::Unknown))
-                        && !self.store.is_gradual(widened_add)
-                        && !matches!(self.store.get(widened_add), Ty::Unknown | Ty::Never)
-                    {
-                        let evolved = self.store.intern(Ty::Set(widened_add));
-                        self.define_binding_both(env, b, evolved);
-                        return Some(evolved);
+                    if let Some(b) = set_binding {
+                        if elem_is_ph
+                            && !self.store.is_gradual(widened_add)
+                            && !matches!(self.store.get(widened_add), Ty::Unknown | Ty::Never)
+                        {
+                            let evolved = self.store.intern(Ty::Set(widened_add));
+                            self.define_binding_both(env, b, evolved);
+                            return Some(evolved);
+                        }
+                        if !elem_is_ph
+                            && !self.store.is_gradual(widened_add)
+                            && !matches!(self.store.get(widened_add), Ty::Unknown | Ty::Never)
+                            && !self.store.is_assignable(widened_add, elem_ty)
+                        {
+                            let widened_elem = self.store.union([elem_ty, widened_add]);
+                            let evolved = self.store.intern(Ty::Set(widened_elem));
+                            self.define_binding_both(env, b, evolved);
+                            return Some(evolved);
+                        }
+                    } else if !elem_is_ph && !self.store.is_assignable(add_ty, elem_ty) {
+                        let actual_fmt = self.store.display_concise(add_ty);
+                        let expected_fmt = self.store.display_concise(elem_ty);
+                        self.emit(
+                            TypeDiagCode::TypeMismatch,
+                            args[0],
+                            format!(
+                                "Argument of type `{actual_fmt}` is not assignable to parameter `value` of type `{expected_fmt}`"
+                            ),
+                            None,
+                        );
                     }
                     return Some(recv_ty);
                 }

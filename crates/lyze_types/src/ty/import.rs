@@ -273,5 +273,7 @@ fn import_fn_sig(store: &mut TypeStore, sig: &ExportedFnSig) -> FnSig {
             .type_predicate
             .as_ref()
             .map(|(idx, ty, asserts)| (*idx, ty.as_deref().map(|t| import_ty(store, t)), *asserts)),
+        tp_base: sig.tp_base,
+        tp_count: sig.tp_count,
     }
 }

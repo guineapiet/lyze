@@ -1,4 +1,4 @@
-mod callee;
+pub(super) mod callee;
 mod const_sets;
 mod deltas;
 mod finish;
@@ -64,11 +64,12 @@ pub(super) struct SummaryCompiler<'a> {
     pub(super) in_typeof_branch: bool,
     pub(super) in_try_depth: u32,
     pub(super) string_sets: FxHashMap<BindingId, Vec<Box<str>>>,
+    outer_prov_tps: &'a FxHashMap<BindingId, u8>,
 }
 
 impl<'a> SummaryCompiler<'a> {
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    pub(super) fn new(
         hir: &'a lyze_hir::HirUnit,
         store: &'a TypeStore,
         expr_types: &'a [TypeId],
@@ -77,6 +78,7 @@ impl<'a> SummaryCompiler<'a> {
         existing_throw_messages: &'a HashMap<Box<str>, Box<str>>,
         fn_name: &'a str,
         func: &FunctionData,
+        outer_prov_tps: &'a FxHashMap<BindingId, u8>,
     ) -> Self {
         let mut param_bindings = FxHashMap::default();
         let mut local_syms = FxHashMap::default();
@@ -100,6 +102,15 @@ impl<'a> SummaryCompiler<'a> {
                     param_bindings.insert(b, i as u16);
                     local_syms.insert(b, sid);
                 }
+            } else if let Some(ref pat) = p.pattern {
+                Self::bind_param_pattern_syms(
+                    &mut nodes,
+                    &mut node_map,
+                    &mut local_syms,
+                    pat,
+                    sid,
+                    0,
+                );
             }
         }
         Self {
@@ -135,6 +146,7 @@ impl<'a> SummaryCompiler<'a> {
             in_typeof_branch: false,
             in_try_depth: 0,
             string_sets: const_sets::collect_const_string_sets(hir),
+            outer_prov_tps,
         }
     }
 
@@ -231,6 +243,13 @@ impl<'a> SummaryCompiler<'a> {
 
     fn compile_expr(&mut self, expr_id: ExprId, path_guard: GuardId) -> (SymId, GuardId) {
         let hir = self.hir;
+        if hir
+            .expr_jsdoc
+            .iter()
+            .any(|(eid, j)| *eid == expr_id && j.type_ann.is_some())
+        {
+            return (self.intern_const(ExportedTy::Unknown), path_guard);
+        }
         match &hir.exprs[expr_id.0 as usize] {
             Expr::Null => (self.intern_const(ExportedTy::Null), path_guard),
             Expr::Undefined => (self.intern_const(ExportedTy::Undefined), path_guard),
@@ -260,6 +279,11 @@ impl<'a> SummaryCompiler<'a> {
                     && let Some(&idx) = self.param_bindings.get(&b)
                 {
                     return (self.intern_node(SymNode::Param(idx)), path_guard);
+                }
+                if let Some(b) = r.resolved
+                    && let Some(&tp_idx) = self.outer_prov_tps.get(&b)
+                {
+                    return (self.intern_const(ExportedTy::TypeParam(tp_idx)), path_guard);
                 }
                 if let Some(&ty_id) = self.expr_types.get(expr_id.0 as usize) {
                     match self.store.get(ty_id) {
@@ -476,7 +500,9 @@ impl<'a> SummaryCompiler<'a> {
                     next_g,
                 )
             }
+            Expr::Array(items) => self.compile_tuple_expr(items, path_guard),
             Expr::Object(props) => self.compile_object_expr(props, path_guard),
+            Expr::Function(_) => self.compile_function_expr(expr_id, path_guard),
             Expr::Assign { target, op, value } => {
                 self.compile_assign_expr(target.clone(), *op, *value, path_guard)
             }
@@ -698,7 +724,7 @@ impl<'a> SummaryCompiler<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn compile_fn_summary(
+pub(crate) fn compile_fn_summary_with_outer_tps(
     hir: &lyze_hir::HirUnit,
     store: &TypeStore,
     expr_types: &[TypeId],
@@ -708,6 +734,7 @@ pub fn compile_fn_summary(
     fn_name: &str,
     func: &FunctionData,
     jsdoc_throws: &[TypeId],
+    outer_prov_tps: &FxHashMap<BindingId, u8>,
 ) -> CompiledSummary {
     let mut compiler = SummaryCompiler::new(
         hir,
@@ -718,6 +745,7 @@ pub fn compile_fn_summary(
         existing_throw_messages,
         fn_name,
         func,
+        outer_prov_tps,
     );
     for (i, p) in func.params.iter().enumerate() {
         if let Some(def_expr) = p.default {

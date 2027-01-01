@@ -56,6 +56,7 @@ impl<'a> InferCtx<'a> {
                     pattern_optional: false,
                     is_rest: false,
                     default_expr: None,
+                    has_unguarded_dynamic_use: false,
                 });
             }
         } else if let Some(pat) = pattern {
@@ -74,6 +75,7 @@ impl<'a> InferCtx<'a> {
                             pattern_optional: false,
                             is_rest: false,
                             default_expr: None,
+                            has_unguarded_dynamic_use: false,
                         });
                     }
                 }

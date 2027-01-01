@@ -34,6 +34,8 @@ pub struct ExportedFnSig {
     pub this_ty: Option<Box<ExportedTy>>,
     pub returns_this: bool,
     pub type_predicate: Option<(u8, Option<Box<ExportedTy>>, bool)>,
+    pub tp_base: u8,
+    pub tp_count: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

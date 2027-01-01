@@ -95,6 +95,8 @@ pub struct FnSig {
     pub this_ty: Option<TypeId>,
     pub returns_this: bool,
     pub type_predicate: Option<(u8, Option<TypeId>, bool)>,
+    pub tp_base: u8,
+    pub tp_count: u8,
 }
 
 impl FnSig {
@@ -111,6 +113,8 @@ impl FnSig {
             this_ty: None,
             returns_this: false,
             type_predicate: None,
+            tp_base: 0,
+            tp_count: 0,
         }
     }
 }

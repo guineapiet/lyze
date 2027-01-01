@@ -71,7 +71,12 @@ impl<'a> InferCtx<'a> {
     fn infer_object_values_ty(&mut self, arg_ty: TypeId) -> TypeId {
         let elem = match self.store.get(arg_ty).clone() {
             Ty::Object(obj) => {
-                let mut vals: Vec<TypeId> = obj.properties.iter().map(|p| p.ty).collect();
+                let mut vals: Vec<TypeId> = obj
+                    .properties
+                    .iter()
+                    .filter(|p| !p.name.starts_with('['))
+                    .map(|p| p.ty)
+                    .collect();
                 if let Some(s) = obj.string_index {
                     vals.push(s);
                 }
@@ -92,6 +97,7 @@ impl<'a> InferCtx<'a> {
                     self.store.union(vals)
                 }
             }
+            Ty::Map(_, _) | Ty::Set(_) => TypeStore::NEVER,
             Ty::Array(e) => e,
             Ty::Tuple(ts) => {
                 if ts.is_empty() {
@@ -123,15 +129,22 @@ impl<'a> InferCtx<'a> {
     fn infer_object_entries_ty(&mut self, arg_ty: TypeId) -> TypeId {
         let elem = match self.store.get(arg_ty).clone() {
             Ty::Object(obj) => {
+                let str_props: Vec<_> = obj
+                    .properties
+                    .iter()
+                    .filter(|p| !p.name.starts_with('['))
+                    .collect();
                 if obj.string_index.is_none() && !obj.open {
-                    if obj.properties.is_empty() {
+                    if str_props.is_empty() {
+                        if obj.number_index.is_none() {
+                            return self.store.array(TypeStore::NEVER);
+                        }
                         let pair = self
                             .store
                             .intern(Ty::Tuple(vec![TypeStore::STRING, TypeStore::UNKNOWN]));
                         return self.store.array(pair);
                     }
-                    let pairs: Vec<TypeId> = obj
-                        .properties
+                    let pairs: Vec<TypeId> = str_props
                         .iter()
                         .map(|p| {
                             let key_lit = self.store.string_lit(&*p.name);
@@ -140,7 +153,7 @@ impl<'a> InferCtx<'a> {
                         .collect();
                     self.store.union(pairs)
                 } else {
-                    let mut vals: Vec<TypeId> = obj.properties.iter().map(|p| p.ty).collect();
+                    let mut vals: Vec<TypeId> = str_props.iter().map(|p| p.ty).collect();
                     if let Some(s) = obj.string_index {
                         vals.push(s);
                     }
@@ -160,6 +173,7 @@ impl<'a> InferCtx<'a> {
                         .intern(Ty::Tuple(vec![TypeStore::STRING, val_ty]))
                 }
             }
+            Ty::Map(_, _) | Ty::Set(_) => TypeStore::NEVER,
             Ty::Array(e) => self.store.intern(Ty::Tuple(vec![TypeStore::STRING, e])),
             Ty::Union(members) => {
                 let mut pairs = Vec::with_capacity(members.len());

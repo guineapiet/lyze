@@ -85,6 +85,7 @@ pub enum SymNode {
         args: Vec<SymId>,
     },
     Object(Vec<(Box<str>, SymId)>),
+    Tuple(Vec<SymId>),
     Phi(Vec<(GuardId, SymId)>),
 }
 

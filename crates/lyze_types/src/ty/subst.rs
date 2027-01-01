@@ -1,9 +1,95 @@
+use rustc_hash::FxHashMap;
+
 use super::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 impl TypeStore {
     #[inline]
     pub fn contains_type_param(&self, id: TypeId) -> bool {
         self.has_type_param[id.0 as usize]
+    }
+
+    pub fn has_free_type_param(&self, id: TypeId) -> bool {
+        if !self.contains_type_param(id) {
+            return false;
+        }
+        let mut memo = FxHashMap::default();
+        self.has_free_type_param_inner(id, 0, 0, &mut memo)
+    }
+
+    fn has_free_type_param_inner(
+        &self,
+        id: TypeId,
+        depth: usize,
+        bound_mask: u64,
+        memo: &mut FxHashMap<(TypeId, u64), bool>,
+    ) -> bool {
+        if depth > 8 || !self.contains_type_param(id) {
+            return false;
+        }
+        if let Some(&cached) = memo.get(&(id, bound_mask)) {
+            return cached;
+        }
+        memo.insert((id, bound_mask), false);
+        let res =
+            match self.get(id) {
+                Ty::TypeParam(i) => !(*i < 64 && (bound_mask & (1u64 << i)) != 0),
+                Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => {
+                    self.has_free_type_param_inner(*e, depth + 1, bound_mask, memo)
+                }
+                Ty::Map(k, v) => {
+                    self.has_free_type_param_inner(*k, depth + 1, bound_mask, memo)
+                        || self.has_free_type_param_inner(*v, depth + 1, bound_mask, memo)
+                }
+                Ty::Tuple(ts) | Ty::Union(ts) => ts
+                    .iter()
+                    .any(|&t| self.has_free_type_param_inner(t, depth + 1, bound_mask, memo)),
+                Ty::Object(o) => {
+                    if o.nominal.is_some_and(|n| {
+                        self.is_stdlib_nominal(n) && self.nominal_name(n) != "ReadonlyArray"
+                    }) {
+                        false
+                    } else {
+                        o.properties.iter().any(|p| {
+                            self.has_free_type_param_inner(p.ty, depth + 1, bound_mask, memo)
+                        }) || o.string_index.is_some_and(|idx| {
+                            self.has_free_type_param_inner(idx, depth + 1, bound_mask, memo)
+                        }) || o.number_index.is_some_and(|idx| {
+                            self.has_free_type_param_inner(idx, depth + 1, bound_mask, memo)
+                        })
+                    }
+                }
+                Ty::Callable(c) => {
+                    let sig_has_free = |s: &FnSig, memo: &mut FxHashMap<(TypeId, u64), bool>| {
+                        let inner_mask = if s.tp_count > 0 {
+                            bound_mask | Self::tp_bound_mask(s.tp_base, s.tp_count)
+                        } else {
+                            bound_mask
+                        };
+                        s.params.iter().any(|p| {
+                            self.has_free_type_param_inner(p.ty, depth + 1, inner_mask, memo)
+                        }) || s.rest_param.is_some_and(|r| {
+                            self.has_free_type_param_inner(r, depth + 1, inner_mask, memo)
+                        }) || self.has_free_type_param_inner(s.ret, depth + 1, inner_mask, memo)
+                            || s.this_ty.is_some_and(|t| {
+                                self.has_free_type_param_inner(t, depth + 1, inner_mask, memo)
+                            })
+                            || s.type_predicate.and_then(|(_, t, _)| t).is_some_and(|t| {
+                                self.has_free_type_param_inner(t, depth + 1, inner_mask, memo)
+                            })
+                    };
+                    c.call_sigs.iter().any(|s| sig_has_free(s, memo))
+                        || c.ctor_sigs.iter().any(|s| sig_has_free(s, memo))
+                        || c.static_props.iter().any(|p| {
+                            self.has_free_type_param_inner(p.ty, depth + 1, bound_mask, memo)
+                        })
+                        || c.prototype_ty.is_some_and(|p| {
+                            self.has_free_type_param_inner(p, depth + 1, bound_mask, memo)
+                        })
+                }
+                _ => false,
+            };
+        memo.insert((id, bound_mask), res);
+        res
     }
 
     pub fn sig_has_type_param(&self, sig: &FnSig) -> bool {
@@ -18,7 +104,8 @@ impl TypeStore {
     }
 
     pub fn substitute_fn_sig(&mut self, sig: &FnSig, subst: &[Option<TypeId>]) -> FnSig {
-        self.substitute_fn_sig_inner(sig, subst, 0)
+        let mut memo = FxHashMap::default();
+        self.substitute_fn_sig_inner(sig, subst, 0, 0, &mut memo)
     }
 
     pub fn unify_type_param(
@@ -52,7 +139,7 @@ impl TypeStore {
         }
         match (self.get(pattern).clone(), self.get(actual).clone()) {
             (Ty::TypeParam(i), actual_ty) => {
-                if matches!(actual_ty, Ty::Never | Ty::Unknown) {
+                if matches!(actual_ty, Ty::Never) {
                     return;
                 }
                 let bound = if !allow_literals && depth == 0 {
@@ -120,6 +207,18 @@ impl TypeStore {
                     self.unify_type_param_inner(p, a, subst, depth + 1, allow_literals);
                 }
             }
+            (Ty::Tuple(ps), Ty::Array(ae)) => {
+                for p in ps {
+                    self.unify_type_param_inner(p, ae, subst, depth + 1, allow_literals);
+                }
+            }
+            (Ty::Object(po), _)
+                if po.nominal.is_none()
+                    && let Some((pat_elem, false)) = self.extract_iterable_target_elem(&po)
+                    && let Some(act_elem) = self.iterable_elem_ty(actual) =>
+            {
+                self.unify_type_param_inner(pat_elem, act_elem, subst, depth + 1, allow_literals);
+            }
             (Ty::Object(po), Ty::Object(ao)) => {
                 for pp in &po.properties {
                     if let Some(ap) = ao.properties.iter().find(|p| p.name == pp.name) {
@@ -186,7 +285,19 @@ impl TypeStore {
         if !self.contains_type_param(id) {
             return id;
         }
-        self.substitute_type_params_inner(id, subst, 0)
+        let mut memo = FxHashMap::default();
+        self.substitute_type_params_inner(id, subst, 0, 0, &mut memo)
+    }
+
+    fn tp_bound_mask(base: u8, count: u8) -> u64 {
+        let mut mask = 0u64;
+        for offset in 0..count {
+            let idx = base.saturating_add(offset);
+            if idx < 64 {
+                mask |= 1u64 << idx;
+            }
+        }
+        mask
     }
 
     fn substitute_type_params_inner(
@@ -194,46 +305,62 @@ impl TypeStore {
         id: TypeId,
         subst: &[Option<TypeId>],
         depth: usize,
+        bound_mask: u64,
+        memo: &mut FxHashMap<(TypeId, u64), TypeId>,
     ) -> TypeId {
-        if depth > 12 {
+        if depth > 8 {
             return Self::DYNAMIC_UNRESOLVED;
         }
         if !self.contains_type_param(id) {
             return id;
         }
-        match self.get(id).clone() {
-            Ty::TypeParam(i) => subst
-                .get(i as usize)
-                .and_then(|v| *v)
-                .unwrap_or(Self::DYNAMIC_UNRESOLVED),
+        if let Some(&cached) = memo.get(&(id, bound_mask)) {
+            return cached;
+        }
+        memo.insert((id, bound_mask), id);
+        let out = match self.get(id).clone() {
+            Ty::TypeParam(i) => {
+                if i < 64 && (bound_mask & (1u64 << i)) != 0 {
+                    id
+                } else {
+                    subst
+                        .get(i as usize)
+                        .and_then(|v| *v)
+                        .unwrap_or(Self::DYNAMIC_UNRESOLVED)
+                }
+            }
             Ty::Array(e) => {
-                let ne = self.substitute_type_params_inner(e, subst, depth + 1);
+                let ne = self.substitute_type_params_inner(e, subst, depth + 1, bound_mask, memo);
                 self.array(ne)
             }
             Ty::Promise(e) => {
-                let ne = self.substitute_type_params_inner(e, subst, depth + 1);
+                let ne = self.substitute_type_params_inner(e, subst, depth + 1, bound_mask, memo);
                 self.promise(ne)
             }
             Ty::Set(e) => {
-                let ne = self.substitute_type_params_inner(e, subst, depth + 1);
+                let ne = self.substitute_type_params_inner(e, subst, depth + 1, bound_mask, memo);
                 self.intern(Ty::Set(ne))
             }
             Ty::Map(k, v) => {
-                let nk = self.substitute_type_params_inner(k, subst, depth + 1);
-                let nv = self.substitute_type_params_inner(v, subst, depth + 1);
+                let nk = self.substitute_type_params_inner(k, subst, depth + 1, bound_mask, memo);
+                let nv = self.substitute_type_params_inner(v, subst, depth + 1, bound_mask, memo);
                 self.intern(Ty::Map(nk, nv))
             }
             Ty::Tuple(items) => {
                 let next: Vec<TypeId> = items
                     .into_iter()
-                    .map(|i| self.substitute_type_params_inner(i, subst, depth + 1))
+                    .map(|i| {
+                        self.substitute_type_params_inner(i, subst, depth + 1, bound_mask, memo)
+                    })
                     .collect();
                 self.intern(Ty::Tuple(next))
             }
             Ty::Union(items) => {
                 let next: Vec<TypeId> = items
                     .into_iter()
-                    .map(|i| self.substitute_type_params_inner(i, subst, depth + 1))
+                    .map(|i| {
+                        self.substitute_type_params_inner(i, subst, depth + 1, bound_mask, memo)
+                    })
                     .collect();
                 self.union(next)
             }
@@ -242,7 +369,7 @@ impl TypeStore {
                 let next_call: Vec<FnSig> = c
                     .call_sigs
                     .iter()
-                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1))
+                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1, bound_mask, memo))
                     .collect();
                 if next_call != c.call_sigs {
                     c.call_sigs = next_call;
@@ -251,21 +378,28 @@ impl TypeStore {
                 let next_ctor: Vec<FnSig> = c
                     .ctor_sigs
                     .iter()
-                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1))
+                    .map(|s| self.substitute_fn_sig_inner(s, subst, depth + 1, bound_mask, memo))
                     .collect();
                 if next_ctor != c.ctor_sigs {
                     c.ctor_sigs = next_ctor;
                     changed = true;
                 }
                 for p in &mut c.static_props {
-                    let np = self.substitute_type_params_inner(p.ty, subst, depth + 1);
+                    let np =
+                        self.substitute_type_params_inner(p.ty, subst, depth + 1, bound_mask, memo);
                     if np != p.ty {
                         p.ty = np;
                         changed = true;
                     }
                 }
                 if let Some(proto) = c.prototype_ty {
-                    let np = self.substitute_type_params_inner(proto, subst, depth + 1);
+                    let np = self.substitute_type_params_inner(
+                        proto,
+                        subst,
+                        depth + 1,
+                        bound_mask,
+                        memo,
+                    );
                     if np != proto {
                         c.prototype_ty = Some(np);
                         changed = true;
@@ -278,23 +412,31 @@ impl TypeStore {
                 }
             }
             Ty::Object(mut obj) => {
+                if obj.nominal.is_some_and(|n| {
+                    self.is_stdlib_nominal(n) && self.nominal_name(n) != "ReadonlyArray"
+                }) {
+                    return id;
+                }
                 let mut changed = false;
                 for p in &mut obj.properties {
-                    let np = self.substitute_type_params_inner(p.ty, subst, depth + 1);
+                    let np =
+                        self.substitute_type_params_inner(p.ty, subst, depth + 1, bound_mask, memo);
                     if np != p.ty {
                         p.ty = np;
                         changed = true;
                     }
                 }
                 if let Some(idx) = obj.string_index {
-                    let ni = self.substitute_type_params_inner(idx, subst, depth + 1);
+                    let ni =
+                        self.substitute_type_params_inner(idx, subst, depth + 1, bound_mask, memo);
                     if ni != idx {
                         obj.string_index = Some(ni);
                         changed = true;
                     }
                 }
                 if let Some(idx) = obj.number_index {
-                    let ni = self.substitute_type_params_inner(idx, subst, depth + 1);
+                    let ni =
+                        self.substitute_type_params_inner(idx, subst, depth + 1, bound_mask, memo);
                     if ni != idx {
                         obj.number_index = Some(ni);
                         changed = true;
@@ -307,7 +449,9 @@ impl TypeStore {
                 }
             }
             _ => id,
-        }
+        };
+        memo.insert((id, bound_mask), out);
+        out
     }
 
     fn substitute_fn_sig_inner(
@@ -315,25 +459,55 @@ impl TypeStore {
         sig: &FnSig,
         subst: &[Option<TypeId>],
         depth: usize,
+        bound_mask: u64,
+        memo: &mut FxHashMap<(TypeId, u64), TypeId>,
     ) -> FnSig {
+        let inner_mask = if depth > 0 && sig.tp_count > 0 {
+            bound_mask | Self::tp_bound_mask(sig.tp_base, sig.tp_count)
+        } else {
+            bound_mask
+        };
         let params = sig
             .params
             .iter()
             .map(|p| ParamTy {
                 name: p.name.clone(),
-                ty: self.substitute_type_params_inner(p.ty, subst, depth),
+                ty: self.substitute_type_params_inner(p.ty, subst, depth, inner_mask, memo),
                 optional: p.optional,
             })
             .collect();
         let rest_param = sig
             .rest_param
-            .map(|r| self.substitute_type_params_inner(r, subst, depth));
-        let ret = self.substitute_type_params_inner(sig.ret, subst, depth);
+            .map(|r| self.substitute_type_params_inner(r, subst, depth, inner_mask, memo));
+        let ret = self.substitute_type_params_inner(sig.ret, subst, depth, inner_mask, memo);
         let this_ty = sig
             .this_ty
-            .map(|t| self.substitute_type_params_inner(t, subst, depth));
-        let summary = if ret != sig.ret {
-            None
+            .map(|t| self.substitute_type_params_inner(t, subst, depth, inner_mask, memo));
+        let summary = if depth > 0
+            && let Some(sum) = sig.summary.as_deref()
+        {
+            let mut changed = false;
+            let mut new_nodes = Vec::new();
+            for (i, n) in sum.nodes.iter().enumerate() {
+                if let crate::summary::SymNode::Const(exp_ty) = n
+                    && let Some(replaced) = self.subst_exported_ty_params(exp_ty, subst, inner_mask)
+                {
+                    if !changed {
+                        new_nodes = sum.nodes[..i].to_vec();
+                        changed = true;
+                    }
+                    new_nodes.push(crate::summary::SymNode::Const(replaced));
+                } else if changed {
+                    new_nodes.push(n.clone());
+                }
+            }
+            if changed {
+                let mut cloned = sum.clone();
+                cloned.nodes = new_nodes;
+                Some(std::sync::Arc::new(cloned))
+            } else {
+                sig.summary.clone()
+            }
         } else {
             sig.summary.clone()
         };
@@ -351,10 +525,203 @@ impl TypeStore {
             type_predicate: sig.type_predicate.map(|(idx, ty, asserts)| {
                 (
                     idx,
-                    ty.map(|t| self.substitute_type_params_inner(t, subst, depth)),
+                    ty.map(|t| {
+                        self.substitute_type_params_inner(t, subst, depth, inner_mask, memo)
+                    }),
                     asserts,
                 )
             }),
+            tp_base: if depth == 0 { 0 } else { sig.tp_base },
+            tp_count: if depth == 0 { 0 } else { sig.tp_count },
+        }
+    }
+
+    pub fn contextual_generic_param_hint(
+        &mut self,
+        pat: TypeId,
+        subst: &[Option<TypeId>],
+        depth: u8,
+    ) -> Option<TypeId> {
+        if depth > 4 {
+            return None;
+        }
+        if !self.contains_type_param(pat) {
+            return Some(pat);
+        }
+        match self.get(pat).clone() {
+            Ty::TypeParam(idx) => {
+                if let Some(Some(t)) = subst.get(idx as usize) {
+                    Some(*t)
+                } else if depth == 0 {
+                    None
+                } else {
+                    Some(Self::UNKNOWN)
+                }
+            }
+            Ty::Tuple(slots) => {
+                let mapped: Vec<TypeId> = slots
+                    .into_iter()
+                    .map(|s| {
+                        self.contextual_generic_param_hint(s, subst, depth + 1)
+                            .unwrap_or(Self::UNKNOWN)
+                    })
+                    .collect();
+                Some(self.intern(Ty::Tuple(mapped)))
+            }
+            Ty::Object(obj) if obj.nominal.is_none() => {
+                if let Some((elem, is_async)) = self.extract_iterable_target_elem(&obj) {
+                    let mapped = self
+                        .contextual_generic_param_hint(elem, subst, depth + 1)
+                        .unwrap_or(Self::UNKNOWN);
+                    return Some(if is_async {
+                        self.make_async_iterable(mapped)
+                    } else {
+                        self.make_iterable(mapped)
+                    });
+                }
+                let mut obj = obj;
+                for p in &mut obj.properties {
+                    p.ty = self
+                        .contextual_generic_param_hint(p.ty, subst, depth + 1)
+                        .unwrap_or(Self::UNKNOWN);
+                }
+                Some(self.intern(Ty::Object(obj)))
+            }
+            Ty::Union(members) => {
+                let mapped: Vec<TypeId> = members
+                    .into_iter()
+                    .map(|m| {
+                        self.contextual_generic_param_hint(m, subst, depth + 1)
+                            .unwrap_or(Self::UNKNOWN)
+                    })
+                    .collect();
+                Some(self.union(mapped))
+            }
+            _ => {
+                if subst.is_empty() {
+                    None
+                } else {
+                    Some(self.substitute_type_params(pat, subst))
+                }
+            }
+        }
+    }
+
+    pub fn substitute_summary_const_type_params(
+        &self,
+        sum: &crate::summary::ExportedFnSummary,
+        subst: &[Option<TypeId>],
+    ) -> Option<crate::summary::ExportedFnSummary> {
+        let mut changed = false;
+        let mut new_nodes = Vec::new();
+        for (i, n) in sum.nodes.iter().enumerate() {
+            if let crate::summary::SymNode::Const(exp_ty) = n
+                && let Some(replaced) = self.subst_exported_ty_params(exp_ty, subst, 0)
+            {
+                if !changed {
+                    new_nodes = sum.nodes[..i].to_vec();
+                    changed = true;
+                }
+                new_nodes.push(crate::summary::SymNode::Const(replaced));
+            } else if changed {
+                new_nodes.push(n.clone());
+            }
+        }
+        if changed {
+            let mut cloned = sum.clone();
+            cloned.nodes = new_nodes;
+            Some(cloned)
+        } else {
+            None
+        }
+    }
+
+    fn subst_exported_ty_params(
+        &self,
+        ty: &super::ExportedTy,
+        subst: &[Option<TypeId>],
+        bound_mask: u64,
+    ) -> Option<super::ExportedTy> {
+        use super::ExportedTy;
+        match ty {
+            ExportedTy::TypeParam(idx) => {
+                if *idx < 64 && (bound_mask & (1u64 << idx)) != 0 {
+                    None
+                } else {
+                    let sub_ty = subst.get(*idx as usize).and_then(|v| *v)?;
+                    Some(super::export_ty(self, sub_ty))
+                }
+            }
+            ExportedTy::Array(e) => self
+                .subst_exported_ty_params(e, subst, bound_mask)
+                .map(|ne| ExportedTy::Array(Box::new(ne))),
+            ExportedTy::Tuple(ts) => {
+                let mut changed = false;
+                let nts: Vec<ExportedTy> = ts
+                    .iter()
+                    .map(|t| {
+                        if let Some(nt) = self.subst_exported_ty_params(t, subst, bound_mask) {
+                            changed = true;
+                            nt
+                        } else {
+                            t.clone()
+                        }
+                    })
+                    .collect();
+                if changed {
+                    Some(ExportedTy::Tuple(nts))
+                } else {
+                    None
+                }
+            }
+            ExportedTy::Object(o) => {
+                let mut changed = false;
+                let mut out = o.clone();
+                for p in &mut out.properties {
+                    if let Some(np) = self.subst_exported_ty_params(&p.ty, subst, bound_mask) {
+                        p.ty = np;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    Some(ExportedTy::Object(out))
+                } else {
+                    None
+                }
+            }
+            ExportedTy::Callable(c) => {
+                let mut changed = false;
+                let mut out = c.clone();
+                for s in &mut out.call_sigs {
+                    let inner_mask = if s.tp_count > 0 {
+                        bound_mask | Self::tp_bound_mask(s.tp_base, s.tp_count)
+                    } else {
+                        bound_mask
+                    };
+                    for p in &mut s.params {
+                        if let Some(np) = self.subst_exported_ty_params(&p.ty, subst, inner_mask) {
+                            p.ty = np;
+                            changed = true;
+                        }
+                    }
+                    if let Some(r) = s.rest_param.as_deref_mut()
+                        && let Some(nr) = self.subst_exported_ty_params(r, subst, inner_mask)
+                    {
+                        *r = nr;
+                        changed = true;
+                    }
+                    if let Some(nr) = self.subst_exported_ty_params(&s.ret, subst, inner_mask) {
+                        *s.ret = nr;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    Some(ExportedTy::Callable(out))
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 }

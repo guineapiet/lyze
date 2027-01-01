@@ -247,6 +247,16 @@ impl<'a> InferCtx<'a> {
                     self.record_expr(arg_expr, new_arr);
                     continue;
                 }
+                if !self.is_unconditional_entry_flow()
+                    && !self.store.is_gradual(exp)
+                    && !matches!(
+                        self.store.get(exp),
+                        Ty::Unknown | Ty::Any | Ty::TypeParam(_)
+                    )
+                    && at == TypeStore::DYNAMIC_PARAM
+                {
+                    self.mark_unguarded_dynamic_param_use(arg_expr, env);
+                }
                 self.hydrate_structural_members(at, exp);
                 self.check_certified_downcast_in_env(arg_expr, at, exp, "call argument", env);
                 let empty_obj_violation = self.is_provably_empty_object_arg(arg_expr, env)

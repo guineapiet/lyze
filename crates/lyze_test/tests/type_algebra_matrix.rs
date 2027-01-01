@@ -409,6 +409,8 @@ fn law4_sig_has_type_param_and_substitute_fn_sig_completeness() {
         this_ty: None,
         returns_this: false,
         type_predicate: Some((0, Some(t0), true)),
+        tp_base: 0,
+        tp_count: 0,
     };
     assert!(store.sig_has_type_param(&pred_only_sig));
     let sub_pred = store.substitute_fn_sig(&pred_only_sig, &[Some(TypeStore::STRING)]);
@@ -429,6 +431,8 @@ fn law4_sig_has_type_param_and_substitute_fn_sig_completeness() {
         this_ty: Some(t1),
         returns_this: false,
         type_predicate: None,
+        tp_base: 0,
+        tp_count: 0,
     };
     assert!(store.sig_has_type_param(&this_only_sig));
     let sub_this = store.substitute_fn_sig(&this_only_sig, &[None, Some(TypeStore::NUMBER)]);

@@ -24,6 +24,7 @@ pub(crate) struct ParamDemandEntry {
     pub(in crate::infer) pattern_optional: bool,
     pub(in crate::infer) is_rest: bool,
     pub(in crate::infer) default_expr: Option<lyze_hir::ExprId>,
+    pub(in crate::infer) has_unguarded_dynamic_use: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -63,6 +64,7 @@ impl<'a> InferCtx<'a> {
                         pattern_optional: false,
                         is_rest: true,
                         default_expr: None,
+                        has_unguarded_dynamic_use: false,
                     });
                 }
                 continue;
@@ -98,6 +100,7 @@ impl<'a> InferCtx<'a> {
                     pattern_optional: false,
                     is_rest: false,
                     default_expr: None,
+                    has_unguarded_dynamic_use: false,
                 });
             } else if let Some(Pattern::Object { props, .. }) = &p.pattern {
                 let empty_open = self.store.open_object(Vec::new(), None, None);
@@ -166,6 +169,7 @@ impl<'a> InferCtx<'a> {
                             pattern_optional: is_opt,
                             is_rest: false,
                             default_expr: *default,
+                            has_unguarded_dynamic_use: false,
                         });
                     }
                 }
@@ -398,6 +402,30 @@ impl<'a> InferCtx<'a> {
             if !self.is_valid_demanded_param_ty(orig_ty)
                 || !self.is_valid_demanded_param_ty(inst_ty)
             {
+                if let Ty::Callable(c) = self.store.get(orig_ty).clone()
+                    && c.call_sigs.len() == 1
+                    && c.call_sigs[0].params.len() <= 8
+                    && c.call_sigs[0].rest_param.is_none()
+                    && orig_sig.summary.as_ref().is_some_and(|s| {
+                        s.params.get(k).is_some_and(|pc| {
+                            pc.callback != crate::summary::CallbackTemporal::NotCalled
+                        })
+                    })
+                {
+                    let mut sig = c.call_sigs[0].clone();
+                    for p in &mut sig.params {
+                        if self.store.contains_type_param(p.ty) || self.store.is_gradual(p.ty) {
+                            p.ty = TypeStore::NEVER;
+                        }
+                    }
+                    if self.store.contains_type_param(sig.ret) || self.store.is_gradual(sig.ret) {
+                        sig.ret = TypeStore::UNKNOWN;
+                    }
+                    sig.summary = None;
+                    let erased = self.store.function(sig);
+                    let wrapped = self.wrap_chain_demand(&chain, erased, is_opt);
+                    self.record_demanded_ty_for_binding(b, wrapped, env);
+                }
                 continue;
             }
             let norm_ty = self.normalize_demanded_param_ty(inst_ty, false);
@@ -556,22 +584,45 @@ impl<'a> InferCtx<'a> {
         result
     }
 
+    pub(in crate::infer) fn mark_unguarded_dynamic_param_use(
+        &mut self,
+        expr_id: lyze_hir::ExprId,
+        env: &FlowEnv,
+    ) {
+        let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] else {
+            return;
+        };
+        let Some(b) = self.hir.references[ref_id.0 as usize].resolved else {
+            return;
+        };
+        if env.get_binding(b) != TypeStore::DYNAMIC_PARAM {
+            return;
+        }
+        let Some(frame) = self.param_demand_stack.last_mut() else {
+            return;
+        };
+        if let Some(entry) = frame.entries.iter_mut().find(|e| e.binding == b) {
+            entry.has_unguarded_dynamic_use = true;
+        }
+    }
+
     pub(in crate::infer) fn apply_param_demands_on_exit(
         &mut self,
         params: &mut Vec<ParamTy>,
         rest_param: &mut Option<TypeId>,
         summary: Option<&ExportedFnSummary>,
-    ) {
+    ) -> Vec<ParamDemandEntry> {
         let Some(frame) = self.param_demand_stack.pop() else {
-            return;
+            return Vec::new();
         };
+        let saved_entries = frame.entries.clone();
         if params.is_empty()
             && *rest_param == Some(TypeStore::DYNAMIC_PARAM)
             && let Some(fwd) = frame.forwarded_sig
         {
             *params = fwd.params;
             *rest_param = fwd.rest_param;
-            return;
+            return saved_entries;
         }
         let mut per_param: rustc_hash::FxHashMap<usize, TypeId> = rustc_hash::FxHashMap::default();
         for (pidx, base_ty) in frame.base_demands {
@@ -690,5 +741,6 @@ impl<'a> InferCtx<'a> {
                 param.ty = combined;
             }
         }
+        saved_entries
     }
 }

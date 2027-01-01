@@ -254,7 +254,7 @@ fn wave_b_contextual_tuple_return_and_correlation() {
         "contextual tuple return should not fail type-mismatch or nullable-access: {:?}",
         res.diagnostics
     );
-    assert_eq!(binding_display(&hir, &res, "id"), "number");
+    assert_eq!(binding_display(&hir, &res, "id"), "1");
 }
 
 #[test]

@@ -175,7 +175,10 @@ impl TypeStore {
                 if !self.is_assignable_inner(sprop.ty, dprop.ty, visited, depth + 1) {
                     return false;
                 }
-            } else if do_.nominal.is_none()
+            } else if (do_.nominal.is_none()
+                || do_
+                    .nominal
+                    .is_some_and(|dn| self.is_specialized_nominal(dn)))
                 && let Some(sn) = so.nominal
                 && let Some(sty) = self.peek_nominal_member(sn, &dprop.name)
             {
@@ -274,13 +277,108 @@ impl TypeStore {
         visited: &mut FxHashSet<(TypeId, TypeId)>,
         depth: usize,
     ) -> bool {
+        let required_src = src.params.iter().take_while(|p| !p.optional).count();
+        if required_src > dst.params.len() && dst.rest_param.is_none() {
+            return false;
+        }
+        if self.sig_has_type_param(src) {
+            let mut tp_map: rustc_hash::FxHashMap<u8, TypeId> = rustc_hash::FxHashMap::default();
+            let mut dst_tps: rustc_hash::FxHashSet<u8> = rustc_hash::FxHashSet::default();
+            let mut tp_seen: FxHashSet<TypeId> = FxHashSet::default();
+            for dp in &dst.params {
+                self.collect_type_params_into(dp.ty, &mut dst_tps, &mut tp_seen, 0);
+            }
+            if let Some(dr) = dst.rest_param {
+                self.collect_type_params_into(dr, &mut dst_tps, &mut tp_seen, 0);
+            }
+            self.collect_type_params_into(dst.ret, &mut dst_tps, &mut tp_seen, 0);
+            let mut match_seen: FxHashSet<(TypeId, TypeId)> = FxHashSet::default();
+            for (i, sp) in src.params.iter().enumerate() {
+                if let Some(dp) = dst.params.get(i) {
+                    self.match_type_params_readonly(
+                        sp.ty,
+                        dp.ty,
+                        &dst_tps,
+                        &mut tp_map,
+                        &mut match_seen,
+                        0,
+                    );
+                } else if let Some(dr) = dst.rest_param {
+                    self.match_type_params_readonly(
+                        sp.ty,
+                        dr,
+                        &dst_tps,
+                        &mut tp_map,
+                        &mut match_seen,
+                        0,
+                    );
+                }
+            }
+            if !tp_map.is_empty() {
+                for (i, sp) in src.params.iter().enumerate() {
+                    if let Some(dp) = dst.params.get(i) {
+                        let ok = if sp.optional {
+                            self.is_assignable_inner(dp.ty, Self::UNDEFINED, visited, depth + 1)
+                                || self.is_dst_assignable_to_mapped_src(
+                                    dp.ty,
+                                    sp.ty,
+                                    &tp_map,
+                                    visited,
+                                    depth + 1,
+                                )
+                        } else {
+                            self.is_dst_assignable_to_mapped_src(
+                                dp.ty,
+                                sp.ty,
+                                &tp_map,
+                                visited,
+                                depth + 1,
+                            )
+                        };
+                        if !ok {
+                            return false;
+                        }
+                    } else if let Some(dr) = dst.rest_param {
+                        let ok = if sp.optional {
+                            self.is_assignable_inner(dr, Self::UNDEFINED, visited, depth + 1)
+                                || self.is_dst_assignable_to_mapped_src(
+                                    dr,
+                                    sp.ty,
+                                    &tp_map,
+                                    visited,
+                                    depth + 1,
+                                )
+                        } else {
+                            self.is_dst_assignable_to_mapped_src(
+                                dr,
+                                sp.ty,
+                                &tp_map,
+                                visited,
+                                depth + 1,
+                            )
+                        };
+                        if !ok {
+                            return false;
+                        }
+                    }
+                }
+                if !matches!(self.get(dst.ret), Ty::Void)
+                    && !self.is_assignable_with_tp_map(
+                        src.ret,
+                        dst.ret,
+                        &tp_map,
+                        visited,
+                        depth + 1,
+                    )
+                {
+                    return false;
+                }
+                return true;
+            }
+        }
         if !matches!(self.get(dst.ret), Ty::Void)
             && !self.is_assignable_inner(src.ret, dst.ret, visited, depth)
         {
-            return false;
-        }
-        let required_src = src.params.iter().take_while(|p| !p.optional).count();
-        if required_src > dst.params.len() && dst.rest_param.is_none() {
             return false;
         }
         for (i, sp) in src.params.iter().enumerate() {
@@ -305,6 +403,291 @@ impl TypeStore {
             }
         }
         true
+    }
+
+    fn collect_type_params_into(
+        &self,
+        ty: TypeId,
+        out: &mut rustc_hash::FxHashSet<u8>,
+        seen: &mut FxHashSet<TypeId>,
+        depth: usize,
+    ) {
+        if depth > 6 || !seen.insert(ty) {
+            return;
+        }
+        match self.get(ty) {
+            Ty::TypeParam(idx) => {
+                out.insert(*idx);
+            }
+            Ty::Array(e) | Ty::Promise(e) | Ty::Set(e) => {
+                self.collect_type_params_into(*e, out, seen, depth + 1);
+            }
+            Ty::Map(k, v) => {
+                self.collect_type_params_into(*k, out, seen, depth + 1);
+                self.collect_type_params_into(*v, out, seen, depth + 1);
+            }
+            Ty::Tuple(ts) | Ty::Union(ts) => {
+                for &t in ts {
+                    self.collect_type_params_into(t, out, seen, depth + 1);
+                }
+            }
+            Ty::Object(o) => {
+                if o.nominal.is_some_and(|n| {
+                    self.is_stdlib_nominal(n) && self.nominal_name(n) != "ReadonlyArray"
+                }) {
+                    return;
+                }
+                for p in &o.properties {
+                    self.collect_type_params_into(p.ty, out, seen, depth + 1);
+                }
+                if let Some(idx) = o.string_index {
+                    self.collect_type_params_into(idx, out, seen, depth + 1);
+                }
+                if let Some(idx) = o.number_index {
+                    self.collect_type_params_into(idx, out, seen, depth + 1);
+                }
+            }
+            Ty::Callable(c) => {
+                for s in &c.call_sigs {
+                    for p in &s.params {
+                        self.collect_type_params_into(p.ty, out, seen, depth + 1);
+                    }
+                    if let Some(r) = s.rest_param {
+                        self.collect_type_params_into(r, out, seen, depth + 1);
+                    }
+                    self.collect_type_params_into(s.ret, out, seen, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn match_type_params_readonly(
+        &self,
+        pat: TypeId,
+        actual: TypeId,
+        forbidden: &rustc_hash::FxHashSet<u8>,
+        out: &mut rustc_hash::FxHashMap<u8, TypeId>,
+        seen: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) {
+        if depth > 6 || !seen.insert((pat, actual)) {
+            return;
+        }
+        match (self.get(pat), self.get(actual)) {
+            (Ty::TypeParam(idx), _) if !forbidden.contains(idx) => {
+                out.entry(*idx).or_insert(actual);
+            }
+            (Ty::Array(pe), Ty::Array(ae))
+            | (Ty::Promise(pe), Ty::Promise(ae))
+            | (Ty::Set(pe), Ty::Set(ae)) => {
+                self.match_type_params_readonly(*pe, *ae, forbidden, out, seen, depth + 1);
+            }
+            (Ty::Map(pk, pv), Ty::Map(ak, av)) => {
+                self.match_type_params_readonly(*pk, *ak, forbidden, out, seen, depth + 1);
+                self.match_type_params_readonly(*pv, *av, forbidden, out, seen, depth + 1);
+            }
+            (Ty::Tuple(pts), Ty::Tuple(ats)) if pts.len() == ats.len() => {
+                for (&p, &a) in pts.iter().zip(ats.iter()) {
+                    self.match_type_params_readonly(p, a, forbidden, out, seen, depth + 1);
+                }
+            }
+            (Ty::Object(po), Ty::Object(ao)) if po.nominal.is_none() && ao.nominal.is_none() => {
+                for pp in &po.properties {
+                    if let Some(ap) = ao.properties.iter().find(|p| p.name == pp.name) {
+                        self.match_type_params_readonly(
+                            pp.ty,
+                            ap.ty,
+                            forbidden,
+                            out,
+                            seen,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+            (Ty::Callable(pc), Ty::Callable(ac))
+                if pc.call_sigs.len() == 1 && ac.call_sigs.len() == 1 =>
+            {
+                let ps = &pc.call_sigs[0];
+                let asig = &ac.call_sigs[0];
+                for (pp, ap) in ps.params.iter().zip(asig.params.iter()) {
+                    self.match_type_params_readonly(pp.ty, ap.ty, forbidden, out, seen, depth + 1);
+                }
+                self.match_type_params_readonly(ps.ret, asig.ret, forbidden, out, seen, depth + 1);
+            }
+            _ => {}
+        }
+    }
+
+    fn is_dst_assignable_to_mapped_src(
+        &self,
+        dst: TypeId,
+        src_pat: TypeId,
+        tp_map: &rustc_hash::FxHashMap<u8, TypeId>,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) -> bool {
+        if depth > 16 {
+            return true;
+        }
+        match (self.get(dst), self.get(src_pat)) {
+            (_, Ty::TypeParam(idx)) => {
+                if let Some(&mapped) = tp_map.get(idx) {
+                    self.is_assignable_inner(dst, mapped, visited, depth + 1)
+                } else {
+                    self.is_assignable_inner(dst, src_pat, visited, depth + 1)
+                }
+            }
+            (Ty::Union(dms), _) => dms.iter().all(|&dm| {
+                self.is_dst_assignable_to_mapped_src(dm, src_pat, tp_map, visited, depth + 1)
+            }),
+            (_, Ty::Union(sms)) => sms.iter().any(|&sm| {
+                self.is_dst_assignable_to_mapped_src(dst, sm, tp_map, visited, depth + 1)
+            }),
+            (Ty::Tuple(dts), Ty::Tuple(sts)) if dts.len() == sts.len() => {
+                dts.iter().zip(sts.iter()).all(|(&d, &s)| {
+                    self.is_dst_assignable_to_mapped_src(d, s, tp_map, visited, depth + 1)
+                })
+            }
+            (Ty::Array(de), Ty::Array(se))
+            | (Ty::Promise(de), Ty::Promise(se))
+            | (Ty::Set(de), Ty::Set(se)) => {
+                self.is_dst_assignable_to_mapped_src(*de, *se, tp_map, visited, depth + 1)
+            }
+            (Ty::Map(dk, dv), Ty::Map(sk, sv)) => {
+                self.is_dst_assignable_to_mapped_src(*dk, *sk, tp_map, visited, depth + 1)
+                    && self.is_dst_assignable_to_mapped_src(*dv, *sv, tp_map, visited, depth + 1)
+            }
+            (Ty::Object(do_), Ty::Object(so)) if do_.nominal.is_none() && so.nominal.is_none() => {
+                for sp in &so.properties {
+                    let Some(dp) = do_.properties.iter().find(|p| p.name == sp.name) else {
+                        if sp.optional {
+                            continue;
+                        }
+                        return false;
+                    };
+                    if !self.is_dst_assignable_to_mapped_src(
+                        dp.ty,
+                        sp.ty,
+                        tp_map,
+                        visited,
+                        depth + 1,
+                    ) {
+                        return false;
+                    }
+                }
+                true
+            }
+            (Ty::Callable(dc), Ty::Callable(sc))
+                if !dc.call_sigs.is_empty() && !sc.call_sigs.is_empty() =>
+            {
+                let ds = &dc.call_sigs[0];
+                let ss = &sc.call_sigs[0];
+                let params_ok = ss.params.iter().enumerate().all(|(i, sp)| {
+                    if let Some(dp) = ds.params.get(i) {
+                        self.is_assignable_with_tp_map(sp.ty, dp.ty, tp_map, visited, depth + 1)
+                    } else if let Some(dr) = ds.rest_param {
+                        self.is_assignable_with_tp_map(sp.ty, dr, tp_map, visited, depth + 1)
+                    } else {
+                        sp.optional
+                    }
+                });
+                let ret_ok = matches!(self.get(ss.ret), Ty::Void)
+                    || self.is_dst_assignable_to_mapped_src(
+                        ds.ret,
+                        ss.ret,
+                        tp_map,
+                        visited,
+                        depth + 1,
+                    );
+                params_ok && ret_ok
+            }
+            _ => self.is_assignable_inner(dst, src_pat, visited, depth + 1),
+        }
+    }
+
+    fn is_assignable_with_tp_map(
+        &self,
+        src: TypeId,
+        dst: TypeId,
+        tp_map: &rustc_hash::FxHashMap<u8, TypeId>,
+        visited: &mut FxHashSet<(TypeId, TypeId)>,
+        depth: usize,
+    ) -> bool {
+        if depth > 16 {
+            return true;
+        }
+        if matches!(self.get(dst), Ty::Any | Ty::Unknown | Ty::Dynamic(_)) {
+            return true;
+        }
+        match (self.get(src), self.get(dst)) {
+            (Ty::TypeParam(idx), _) => {
+                if let Some(&mapped) = tp_map.get(idx) {
+                    self.is_assignable_inner(mapped, dst, visited, depth + 1)
+                } else {
+                    self.is_assignable_inner(src, dst, visited, depth + 1)
+                }
+            }
+            (Ty::Union(sms), _) => sms
+                .iter()
+                .all(|&sm| self.is_assignable_with_tp_map(sm, dst, tp_map, visited, depth + 1)),
+            (_, Ty::Union(dms)) => dms
+                .iter()
+                .any(|&dm| self.is_assignable_with_tp_map(src, dm, tp_map, visited, depth + 1)),
+            (Ty::Object(so), Ty::Object(do_)) if so.nominal.is_none() && do_.nominal.is_none() => {
+                for dp in &do_.properties {
+                    let Some(sp) = so.properties.iter().find(|p| p.name == dp.name) else {
+                        if dp.optional {
+                            continue;
+                        }
+                        return false;
+                    };
+                    if !self.is_assignable_with_tp_map(sp.ty, dp.ty, tp_map, visited, depth + 1) {
+                        return false;
+                    }
+                }
+                true
+            }
+            (Ty::Tuple(sts), Ty::Tuple(dts)) if sts.len() == dts.len() => sts
+                .iter()
+                .zip(dts.iter())
+                .all(|(&s, &d)| self.is_assignable_with_tp_map(s, d, tp_map, visited, depth + 1)),
+            (Ty::Array(se), Ty::Array(de))
+            | (Ty::Promise(se), Ty::Promise(de))
+            | (Ty::Set(se), Ty::Set(de)) => {
+                self.is_assignable_with_tp_map(*se, *de, tp_map, visited, depth + 1)
+            }
+            (Ty::Map(sk, sv), Ty::Map(dk, dv)) => {
+                self.is_assignable_with_tp_map(*sk, *dk, tp_map, visited, depth + 1)
+                    && self.is_assignable_with_tp_map(*sv, *dv, tp_map, visited, depth + 1)
+            }
+            (Ty::Callable(sc), Ty::Callable(dc))
+                if !sc.call_sigs.is_empty() && !dc.call_sigs.is_empty() =>
+            {
+                let ss = &sc.call_sigs[0];
+                let ds = &dc.call_sigs[0];
+                let params_ok = ss.params.iter().enumerate().all(|(i, sp)| {
+                    if let Some(dp) = ds.params.get(i) {
+                        self.is_dst_assignable_to_mapped_src(
+                            dp.ty,
+                            sp.ty,
+                            tp_map,
+                            visited,
+                            depth + 1,
+                        )
+                    } else if let Some(dr) = ds.rest_param {
+                        self.is_dst_assignable_to_mapped_src(dr, sp.ty, tp_map, visited, depth + 1)
+                    } else {
+                        sp.optional
+                    }
+                });
+                let ret_ok = matches!(self.get(ds.ret), Ty::Void)
+                    || self.is_assignable_with_tp_map(ss.ret, ds.ret, tp_map, visited, depth + 1);
+                params_ok && ret_ok
+            }
+            _ => self.is_assignable_inner(src, dst, visited, depth + 1),
+        }
     }
 
     pub fn is_disjoint(&self, a: TypeId, b: TypeId) -> bool {

@@ -141,6 +141,36 @@ impl<'a> InferCtx<'a> {
             self.check_hof_callback_params(cb_expr, ty, &ctx_sig);
             ty
         };
+        for idx in 0..env.bindings.len() {
+            let cur = env.bindings[idx];
+            let is_placeholder = match self.store.get(cur) {
+                Ty::Map(k, v) => {
+                    self.store.is_gradual(*k)
+                        || self.store.is_gradual(*v)
+                        || matches!(self.store.get(*k), Ty::Never | Ty::Unknown)
+                        || matches!(self.store.get(*v), Ty::Never | Ty::Unknown)
+                }
+                Ty::Set(e) => {
+                    self.store.is_gradual(*e)
+                        || matches!(self.store.get(*e), Ty::Never | Ty::Unknown)
+                }
+                Ty::Array(e) => {
+                    self.store.is_gradual(*e) || matches!(self.store.get(*e), Ty::Never)
+                }
+                _ => false,
+            };
+            if is_placeholder
+                && let Some(&base) = self.base_binding_types.get(idx)
+                && base != cur
+                && matches!(
+                    self.store.get(base),
+                    Ty::Map(..) | Ty::Set(_) | Ty::Array(_)
+                )
+                && !self.store.contains_epistemic_taint(base)
+            {
+                env.set_binding(lyze_hir::BindingId(idx as u32), base);
+            }
+        }
         if matches!(
             prop,
             "map" | "filter" | "forEach" | "some" | "every" | "find" | "findLast" | "flatMap"

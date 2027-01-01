@@ -312,22 +312,23 @@ pub(crate) fn populate_builtins(store: &mut TypeStore, env: EnvKind) -> Builtins
         TypeStore::BIGINT,
         vec![],
     );
-    let map_ctor = fn_ctor_obj(
-        store,
-        "Map",
-        vec![opt_param("entries", unknown)],
-        None,
-        map_any,
-        vec![],
-    );
-    let set_ctor = fn_ctor_obj(
-        store,
-        "Set",
-        vec![opt_param("values", unknown)],
-        None,
-        set_any,
-        vec![],
-    );
+    let t1 = store.intern(Ty::TypeParam(0));
+    let t2 = store.intern(Ty::TypeParam(1));
+    let pair_t1_t2 = store.intern(Ty::Tuple(vec![t1, t2]));
+    let map_iter = store.make_iterable(pair_t1_t2);
+    let map_entries = store.union([map_iter, TypeStore::NULL]);
+    let map_ret = store.intern(Ty::Map(t1, t2));
+    let mut map_ctor_sig = FnSig::simple(vec![opt_param("entries", map_entries)], None, map_ret);
+    map_ctor_sig.tp_base = 0;
+    map_ctor_sig.tp_count = 2;
+    let map_ctor = make_ctor_obj(store, "Map", vec![], map_ctor_sig);
+    let set_iter = store.make_iterable(t1);
+    let set_values = store.union([set_iter, TypeStore::NULL]);
+    let set_ret = store.intern(Ty::Set(t1));
+    let mut set_ctor_sig = FnSig::simple(vec![opt_param("values", set_values)], None, set_ret);
+    set_ctor_sig.tp_base = 0;
+    set_ctor_sig.tp_count = 1;
+    let set_ctor = make_ctor_obj(store, "Set", vec![], set_ctor_sig);
     let re_ty = ensure_stdlib_nominal(store, "RegExp");
     let re_ctor = fn_ctor_obj(
         store,

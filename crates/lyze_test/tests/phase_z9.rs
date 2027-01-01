@@ -299,6 +299,8 @@ fn z9_cross_module_param_truthy_non_null_fields() {
             this_ty: None,
             returns_this: false,
             type_predicate: None,
+            tp_base: 0,
+            tp_count: 0,
         }],
         is_abstract_ctor: false,
         static_props: Vec::new(),

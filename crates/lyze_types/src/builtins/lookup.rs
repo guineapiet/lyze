@@ -58,8 +58,13 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
         },
         Ty::Boolean | Ty::BoolLiteral(_) => lookup_boolean_member(store, prop_name)
             .or_else(|| materialize_stdlib_member(store, "Boolean", prop_name)),
-        Ty::Array(elem) => lookup_array_member(store, elem, prop_name)
-            .or_else(|| materialize_stdlib_member(store, "Array", prop_name)),
+        Ty::Array(elem) => {
+            if prop_name.parse::<usize>().is_ok() {
+                return Some(elem);
+            }
+            lookup_array_member(store, elem, prop_name)
+                .or_else(|| materialize_stdlib_member(store, "Array", prop_name))
+        }
         Ty::Tuple(items) => {
             if prop_name == "length" {
                 return Some(store.number_lit((items.len() as f64).to_bits()));
@@ -126,7 +131,15 @@ pub fn lookup_member_on_type(store: &mut TypeStore, ty: TypeId, prop_name: &str)
                     && let Ty::Object(canon_obj) = store.get(canon_ty)
                     && let Some(p) = canon_obj.properties.iter().find(|p| &*p.name == prop_name)
                 {
-                    return Some(p.ty);
+                    let p_ty = p.ty;
+                    if store.has_free_type_param(p_ty) && store.contains_type_param(canon_ty) {
+                        let mut csubst = Vec::new();
+                        store.unify_type_param_widen(canon_ty, ty, &mut csubst);
+                        if !csubst.is_empty() {
+                            return Some(store.substitute_type_params(p_ty, &csubst));
+                        }
+                    }
+                    return Some(p_ty);
                 }
             }
             if let Some(mut parent) = store_parent(store, obj.nominal) {

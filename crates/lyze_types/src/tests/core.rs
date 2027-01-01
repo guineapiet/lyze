@@ -82,10 +82,7 @@ fn classes_and_instanceof() {
     );
     assert_eq!(binding_display(&hir, &res, "c"), "Counter");
     assert_eq!(binding_display(&hir, &res, "s"), "number");
-    assert_eq!(
-        binding_display(&hir, &res, "check"),
-        "(x: any /* unannotated */) => number"
-    );
+    assert_eq!(binding_display(&hir, &res, "check"), "(x: T1) => number");
     assert!(res.diagnostics.is_empty());
 }
 
@@ -256,7 +253,7 @@ fn strict_mode_unknown_param_vs_dynamic() {
     );
     assert_eq!(
         binding_display(&hir_loose, &res_loose, "id"),
-        "(x: any /* unannotated */) => any /* unannotated */"
+        "(x: T1) => T1"
     );
     assert!(
         res_loose.dynamic_expr_count > 0

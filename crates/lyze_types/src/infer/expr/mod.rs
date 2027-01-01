@@ -195,6 +195,33 @@ impl<'a> InferCtx<'a> {
                     let array_elem_ctx =
                         contextual.and_then(|ctx_ty| match self.store.get(ctx_ty) {
                             Ty::Array(elem) => Some(*elem),
+                            Ty::Object(obj) if obj.nominal.is_none() => self
+                                .store
+                                .extract_iterable_target_elem(obj)
+                                .filter(|(_, is_async)| !*is_async)
+                                .map(|(elem, _)| elem),
+                            Ty::Union(members) => {
+                                let mut found = None;
+                                for &m in members {
+                                    let cand = match self.store.get(m) {
+                                        Ty::Array(elem) => Some(*elem),
+                                        Ty::Object(obj) if obj.nominal.is_none() => self
+                                            .store
+                                            .extract_iterable_target_elem(obj)
+                                            .filter(|(_, is_async)| !*is_async)
+                                            .map(|(elem, _)| elem),
+                                        Ty::Null | Ty::Undefined => continue,
+                                        _ => return None,
+                                    };
+                                    if let Some(e) = cand {
+                                        if found.is_some() && found != Some(e) {
+                                            return None;
+                                        }
+                                        found = Some(e);
+                                    }
+                                }
+                                found
+                            }
                             _ => None,
                         });
                     let tuple_candidates: Vec<Vec<TypeId>> =
@@ -309,6 +336,12 @@ impl<'a> InferCtx<'a> {
                     _ => None,
                 };
                 let idx_ty = self.infer_expr(*index, env, None);
+                if !*optional && !self.is_unconditional_entry_flow() {
+                    self.mark_unguarded_dynamic_param_use(*object, env);
+                    self.mark_unguarded_dynamic_param_use(*index, env);
+                } else if !*optional {
+                    self.mark_unguarded_dynamic_param_use(*index, env);
+                }
                 if !*optional
                     && let Some(path) = self.extract_access_path(expr_id)
                     && let Some(narrowed) = env.get_path(&path)
@@ -423,7 +456,9 @@ impl<'a> InferCtx<'a> {
             }
             &Expr::Unary { op, arg } => self.infer_unary(expr_id, op, arg, env),
             &Expr::Binary { op, left, right } => self.infer_binary(expr_id, op, left, right, env),
-            &Expr::Logical { op, left, right } => self.infer_logical(op, left, right, env),
+            &Expr::Logical { op, left, right } => {
+                self.infer_logical(op, left, right, env, contextual)
+            }
             &Expr::Conditional {
                 test,
                 consequent,

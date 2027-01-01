@@ -319,6 +319,7 @@ impl<'a> InferCtx<'a> {
         left: ExprId,
         right: ExprId,
         env: &mut FlowEnv,
+        contextual: Option<TypeId>,
     ) -> TypeId {
         self.probe_eval_depth += 1;
         let l_ty = self.infer_expr(left, env, None);
@@ -328,19 +329,29 @@ impl<'a> InferCtx<'a> {
         let out = match op {
             LogicalOp::And => {
                 self.apply_condition_narrowing(left, true, &mut r_env);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let r_ty = self.infer_expr(right, &mut r_env, contextual);
                 let falsy_l = self.store.keep_falsy(l_ty);
                 self.store.union([falsy_l, r_ty])
             }
             LogicalOp::Or => {
                 self.apply_condition_narrowing(left, false, &mut r_env);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
                 let truthy_l = self.store.keep_truthy(l_ty);
+                let r_ctx = contextual.or_else(|| {
+                    (!self.store.is_gradual(truthy_l)
+                        && matches!(self.store.get(truthy_l), Ty::Object(_)))
+                    .then_some(truthy_l)
+                });
+                let r_ty = self.infer_expr(right, &mut r_env, r_ctx);
                 self.store.union([truthy_l, r_ty])
             }
             LogicalOp::NullishCoalesce => {
                 let non_null_l = self.store.remove_nullish(l_ty);
-                let r_ty = self.infer_expr(right, &mut r_env, None);
+                let r_ctx = contextual.or_else(|| {
+                    (!self.store.is_gradual(non_null_l)
+                        && matches!(self.store.get(non_null_l), Ty::Object(_)))
+                    .then_some(non_null_l)
+                });
+                let r_ty = self.infer_expr(right, &mut r_env, r_ctx);
                 self.store.union([non_null_l, r_ty])
             }
         };

@@ -377,6 +377,29 @@ impl<'a> InferCtx<'a> {
             ty
         };
         self.record_binary_op_param_demand(op, left, right, l_ty, r_ty, env);
+        match op {
+            BinaryOp::Add | BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
+                self.mark_unguarded_dynamic_param_use(left, env);
+                self.mark_unguarded_dynamic_param_use(right, env);
+            }
+            BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::Pow
+            | BinaryOp::BitOr
+            | BinaryOp::BitAnd
+            | BinaryOp::BitXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::Ushr
+                if !self.is_unconditional_entry_flow() =>
+            {
+                self.mark_unguarded_dynamic_param_use(left, env);
+                self.mark_unguarded_dynamic_param_use(right, env);
+            }
+            _ => {}
+        }
         if self.options.certified
             && matches!(
                 op,

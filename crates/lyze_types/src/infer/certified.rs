@@ -510,6 +510,27 @@ impl<'a> InferCtx<'a> {
         false
     }
 
+    fn is_certified_primitive_demanded_param(&self, expr_id: ExprId, ty: TypeId) -> bool {
+        if ty != TypeStore::DYNAMIC_PARAM {
+            return false;
+        }
+        let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] else {
+            return false;
+        };
+        let Some(b) = self.hir.references[ref_id.0 as usize].resolved else {
+            return false;
+        };
+        for frame in self.param_demand_stack.iter().rev() {
+            if let Some(entry) = frame.entries.iter().find(|e| e.binding == b)
+                && let Some(d_ty) = entry.demanded_ty
+            {
+                return !self.store.is_gradual(d_ty)
+                    && !matches!(self.store.get(d_ty), Ty::Unknown | Ty::Object(_));
+            }
+        }
+        false
+    }
+
     pub(super) fn check_certified_impure_coercion(
         &mut self,
         expr_id: ExprId,
@@ -519,7 +540,11 @@ impl<'a> InferCtx<'a> {
         if !self.options.certified {
             return;
         }
-        if matches!(self.store.get(ty), Ty::Unknown | Ty::Object(_)) {
+        let is_impure = matches!(
+            self.store.get(ty),
+            Ty::Unknown | Ty::Object(_) | Ty::Any | Ty::Dynamic(_)
+        ) && !self.is_certified_primitive_demanded_param(expr_id, ty);
+        if is_impure {
             self.record_escape_hatch(
                 EscapeHatchKind::ImpureObjectCoercion,
                 Some(expr_id),
@@ -542,7 +567,11 @@ impl<'a> InferCtx<'a> {
         if !self.options.certified {
             return;
         }
-        if matches!(self.store.get(ty), Ty::Unknown | Ty::Object(_)) {
+        let is_impure = matches!(
+            self.store.get(ty),
+            Ty::Unknown | Ty::Object(_) | Ty::Any | Ty::Dynamic(_)
+        ) && !self.is_certified_primitive_demanded_param(expr_id, ty);
+        if is_impure {
             self.record_escape_hatch(
                 EscapeHatchKind::ImpureObjectCoercion,
                 Some(expr_id),

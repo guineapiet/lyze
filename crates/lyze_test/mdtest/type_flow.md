@@ -142,7 +142,7 @@ function getRes() {
 }
 const [resData, resErr] = getRes();
 if (resErr === null) {
-  resData.id; // revealed: number
+  resData.id; // revealed: 1
 }
 export { getRes };
 ```

@@ -403,7 +403,7 @@ impl<'a> InferCtx<'a> {
                     && let Some(sig_prop) =
                         sig_obj.properties.iter().find(|sp| sp.name == prop.name)
                     && !matches!(self.store.get(sig_prop.ty), Ty::Unknown)
-                    && !self.store.contains_type_param(sig_prop.ty)
+                    && !self.store.has_free_type_param(sig_prop.ty)
                 {
                     prop.ty = sig_prop.ty;
                     changed = true;

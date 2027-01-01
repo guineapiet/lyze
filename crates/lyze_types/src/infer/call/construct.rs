@@ -59,7 +59,7 @@ impl<'a> InferCtx<'a> {
             let ctx = ctor_sig
                 .params
                 .get(i)
-                .map(|p| self.store.substitute_type_params(p.ty, &subst));
+                .and_then(|p| self.store.contextual_generic_param_hint(p.ty, &subst, 0));
             let at = self.infer_expr(arg, env, ctx);
             arg_tys[i] = at;
             if let Some(p) = ctor_sig.params.get(i) {
@@ -80,10 +80,11 @@ impl<'a> InferCtx<'a> {
                 self.store.unify_type_param(p.ty, at, &mut subst);
             }
         }
+        let hydrated_ret = self.store.hydrate_nominal_object(ctor_sig.ret);
         let inst_ret = if subst.is_empty() {
-            ctor_sig.ret
+            hydrated_ret
         } else {
-            self.store.substitute_type_params(ctor_sig.ret, &subst)
+            self.store.substitute_type_params(hydrated_ret, &subst)
         };
         let inst_params = ctor_sig
             .params
@@ -186,8 +187,8 @@ impl<'a> InferCtx<'a> {
                             expr_id,
                             HeapFact::Instance(InstanceTypestate::new(name, init_fields)),
                         ));
-                        let mut ret_inst = if self.store.contains_type_param(inst)
-                            && !self.store.contains_type_param(inst_sig.ret)
+                        let mut ret_inst = if self.store.has_free_type_param(inst)
+                            && !self.store.has_free_type_param(inst_sig.ret)
                         {
                             inst_sig.ret
                         } else {
@@ -247,10 +248,17 @@ impl<'a> InferCtx<'a> {
                     if let Ty::Object(obj) = self.store.get(ret)
                         && let Some(nom) = obj.nominal
                     {
-                        if let Some(hydrated) = self.store.hydrate_nominal(nom)
-                            && !self.store.contains_type_param(hydrated)
-                        {
-                            ret = hydrated;
+                        if let Some(hydrated) = self.store.hydrate_nominal(nom) {
+                            if !self.store.contains_type_param(hydrated) {
+                                ret = hydrated;
+                            } else if let Ty::Object(mut cur_obj) = self.store.get(ret).clone()
+                                && cur_obj.init_fields.is_empty()
+                                && let Ty::Object(h_obj) = self.store.get(hydrated).clone()
+                                && !h_obj.init_fields.is_empty()
+                            {
+                                cur_obj.init_fields = h_obj.init_fields;
+                                ret = self.store.intern(Ty::Object(cur_obj));
+                            }
                         }
                         if !self.options.strict
                             && let Some(param_fields) = self
@@ -403,7 +411,9 @@ impl<'a> InferCtx<'a> {
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
-                    if self.store.contains_type_param(sig.ret) {
+                    if !matches!(name.as_ref(), "Map" | "Set")
+                        && self.store.contains_type_param(sig.ret)
+                    {
                         return self.instantiate_sig_ret(&sig, &arg_tys);
                     }
                 }
@@ -491,7 +501,9 @@ impl<'a> InferCtx<'a> {
                     if !sig.throws.is_empty() {
                         self.record_declared_sync_throws(expr_id, &sig.throws);
                     }
-                    if self.store.contains_type_param(sig.ret) {
+                    if !matches!(name.as_ref(), "Map" | "Set")
+                        && self.store.contains_type_param(sig.ret)
+                    {
                         return self.instantiate_sig_ret(&sig, &arg_tys);
                     }
                 }

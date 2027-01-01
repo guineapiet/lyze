@@ -275,3 +275,85 @@ fn is_guaranteed_missing_method_receiver(store: &TypeStore, ty: TypeId, method: 
         _ => false,
     }
 }
+
+pub(super) fn eval_typeof_ty(store: &mut TypeStore, ty: TypeId) -> TypeId {
+    match store.get(ty).clone() {
+        Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => store.string_lit("string"),
+        Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => store.string_lit("number"),
+        Ty::Boolean | Ty::BoolLiteral(_) => store.string_lit("boolean"),
+        Ty::BigInt | Ty::RefinedBigInt(_) => store.string_lit("bigint"),
+        Ty::Symbol | Ty::RefinedSymbol(_) => store.string_lit("symbol"),
+        Ty::Undefined | Ty::Void => store.string_lit("undefined"),
+        Ty::Callable(_) => store.string_lit("function"),
+        Ty::Null | Ty::Array(_) | Ty::Tuple(_) | Ty::Promise(_) | Ty::Map(..) | Ty::Set(_) => {
+            store.string_lit("object")
+        }
+        Ty::Object(o) => {
+            if o.nominal
+                .is_some_and(|n| store.is_stdlib_nominal(n) && store.nominal_name(n) == "Function")
+            {
+                store.string_lit("function")
+            } else {
+                store.string_lit("object")
+            }
+        }
+        Ty::Union(members) => {
+            let mapped: Vec<TypeId> = members
+                .into_iter()
+                .map(|m| eval_typeof_ty(store, m))
+                .collect();
+            store.union(mapped)
+        }
+        Ty::Never => TypeStore::NEVER,
+        Ty::Unknown | Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::TypeParam(_) => TypeStore::STRING,
+    }
+}
+
+pub(super) fn narrow_phi_arm_by_guard(
+    store: &mut TypeStore,
+    summary: &super::super::ir::ExportedFnSummary,
+    g: super::super::ir::GuardId,
+    s: SymId,
+    ty: TypeId,
+) -> TypeId {
+    use super::super::ir::{GuardAtom, GuardId};
+    let mut cur = g;
+    let mut out = ty;
+    let mut steps = 0u8;
+    while cur.0 >= 3 && steps < 8 {
+        steps += 1;
+        let Some(node) = summary.bdd.node(cur) else {
+            break;
+        };
+        let Some(atom) = summary.bdd.atoms.get(node.atom_idx as usize) else {
+            break;
+        };
+        if node.low == GuardId::FALSE {
+            match atom {
+                GuardAtom::Truthy(a) if *a == s => {
+                    out = store.keep_truthy(out);
+                }
+                GuardAtom::Nullish(a) if *a == s => {
+                    let nullish = store.union([TypeStore::NULL, TypeStore::UNDEFINED]);
+                    out = store.meet(out, nullish);
+                }
+                _ => {}
+            }
+            cur = node.high;
+        } else if node.high == GuardId::FALSE {
+            match atom {
+                GuardAtom::Truthy(a) if *a == s => {
+                    out = store.keep_falsy(out);
+                }
+                GuardAtom::Nullish(a) if *a == s => {
+                    out = store.remove_nullish(out);
+                }
+                _ => {}
+            }
+            cur = node.low;
+        } else {
+            break;
+        }
+    }
+    out
+}

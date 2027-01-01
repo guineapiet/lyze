@@ -84,7 +84,9 @@ impl<'a> InferCtx<'a> {
         let is_generic = self.store.sig_has_type_param(sig);
         let mut subst: Vec<Option<TypeId>> = Vec::new();
         let arg_tys: Vec<TypeId> = if is_generic {
-            if let Some(ctx_ty) = contextual {
+            if let Some(ctx_ty) = contextual
+                && !matches!(self.store.get(ctx_ty), Ty::Unknown)
+            {
                 self.store.unify_type_param(sig.ret, ctx_ty, &mut subst);
             }
             let mut results = vec![TypeStore::UNKNOWN; args.len()];
@@ -111,17 +113,7 @@ impl<'a> InferCtx<'a> {
                 } else {
                     sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
                 };
-                let ctx = pat.and_then(|p| {
-                    if let Ty::TypeParam(idx) = self.store.get(p)
-                        && !subst.get(*idx as usize).is_some_and(Option::is_some)
-                    {
-                        None
-                    } else if self.store.contains_type_param(p) && subst.is_empty() {
-                        None
-                    } else {
-                        Some(self.store.substitute_type_params(p, &subst))
-                    }
-                });
+                let ctx = pat.and_then(|p| self.store.contextual_generic_param_hint(p, &subst, 0));
                 let at = self.infer_call_arg_expr(callee, args, i, a, env, ctx);
                 if let Some(p_ty) = pat {
                     self.store.unify_type_param_widen(p_ty, at, &mut subst);
@@ -137,7 +129,12 @@ impl<'a> InferCtx<'a> {
                     sig.params.get(i).map(|p| p.ty).or(sig.rest_param)
                 };
                 let ctx = pat.map(|p| self.store.substitute_type_params(p, &subst));
+                let callee_is_sync_param = sig
+                    .summary
+                    .as_ref()
+                    .is_some_and(|s| summary_calls_param(s, i, 0));
                 let at = if is_deferred_call
+                    && !callee_is_sync_param
                     && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
                 {
                     let ctx_sig = ctx.and_then(|c| {
@@ -150,6 +147,14 @@ impl<'a> InferCtx<'a> {
                         ctx_sig.as_ref(),
                         is_entrypoint_call,
                     );
+                    self.record_expr(a, ty)
+                } else if callee_is_sync_param
+                    && let Expr::Function(func) = self.hir.exprs[a.0 as usize].clone()
+                {
+                    let ctx_sig = ctx.and_then(|c| {
+                        super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
+                    });
+                    let ty = self.infer_sync_callback(&func, env, ctx_sig.as_ref());
                     self.record_expr(a, ty)
                 } else {
                     self.infer_call_arg_expr(callee, args, i, a, env, ctx)
@@ -291,7 +296,7 @@ impl<'a> InferCtx<'a> {
             }
         }
         if let Some(ret) = outcome.ret
-            && !self.store.contains_type_param(ret)
+            && !self.store.has_free_type_param(ret)
             && (!is_generic || !matches!(self.store.get(ret), Ty::Unknown | Ty::Dynamic(_)))
         {
             return ret;
