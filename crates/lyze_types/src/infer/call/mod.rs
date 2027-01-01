@@ -326,16 +326,31 @@ impl<'a> InferCtx<'a> {
         if optional || mem_optional {
             self.cond_eval_depth += 1;
         }
-        let call_ret = self.check_and_call(
-            expr_id,
-            callee,
-            callee_ty,
-            args,
-            is_deferred_call,
-            is_entrypoint_call,
-            env,
-            contextual,
-        );
+        let call_ret = if let Some((receiver, _, ref prop)) = map_and_weak_info
+            && self.store.is_gradual(callee_ty)
+            && !args.is_empty()
+            && !args[0].is_spread()
+            && let Some(cb_sig) = self.forward_chain_callback_ctx(receiver, prop, 0)
+            && let Expr::Function(func) = self.hir.exprs[args[0].expr_id().0 as usize].clone()
+        {
+            let cb_ty = self.infer_sync_callback(&func, env, Some(&cb_sig));
+            self.record_expr(args[0].expr_id(), cb_ty);
+            for a in args.iter().skip(1) {
+                let _ = self.infer_expr(a.expr_id(), env, None);
+            }
+            callee_ty
+        } else {
+            self.check_and_call(
+                expr_id,
+                callee,
+                callee_ty,
+                args,
+                is_deferred_call,
+                is_entrypoint_call,
+                env,
+                contextual,
+            )
+        };
         if optional || mem_optional {
             self.cond_eval_depth -= 1;
         } else if self.is_unconditional_entry_flow() {
@@ -350,26 +365,43 @@ impl<'a> InferCtx<'a> {
                 })
                 .collect();
             if let Some((receiver, _, prop)) = &map_and_weak_info {
-                self.record_method_call_row_demand(*receiver, prop, &arg_tys, has_spread, env);
-                if matches!(
-                    prop.as_ref(),
-                    "map"
-                        | "filter"
-                        | "forEach"
-                        | "some"
-                        | "every"
-                        | "find"
-                        | "findLast"
-                        | "flatMap"
-                ) && let Some(&cb_ty) = arg_tys.first()
-                    && let Ty::Callable(c) = self.store.get(cb_ty).clone()
-                    && let Some(sig) = c.call_sigs.first()
-                    && let Some(p0) = sig.params.first()
-                    && self.is_valid_demanded_param_ty(p0.ty)
-                {
-                    let elem_d = self.normalize_demanded_param_ty(p0.ty, p0.optional);
-                    let arr_d = self.store.array(elem_d);
-                    self.record_chain_demand(*receiver, arr_d, false, env);
+                let arg_exprs: Vec<ExprId> = args.iter().map(|a| a.expr_id()).collect();
+                let is_chain_recv = self.resolve_chain_node_for_expr(*receiver).is_some();
+                if is_chain_recv {
+                    self.record_chain_call_node(
+                        expr_id, *receiver, prop, arg_exprs, arg_tys, has_spread, env,
+                    );
+                } else {
+                    let _ = self.record_chain_call_node(
+                        expr_id,
+                        *receiver,
+                        prop,
+                        arg_exprs,
+                        arg_tys.clone(),
+                        has_spread,
+                        env,
+                    );
+                    self.record_method_call_row_demand(*receiver, prop, &arg_tys, has_spread, env);
+                    if matches!(
+                        prop.as_ref(),
+                        "map"
+                            | "filter"
+                            | "forEach"
+                            | "some"
+                            | "every"
+                            | "find"
+                            | "findLast"
+                            | "flatMap"
+                    ) && let Some(&cb_ty) = arg_tys.first()
+                        && let Ty::Callable(c) = self.store.get(cb_ty).clone()
+                        && let Some(sig) = c.call_sigs.first()
+                        && let Some(p0) = sig.params.first()
+                        && self.is_valid_demanded_param_ty(p0.ty)
+                    {
+                        let elem_d = self.normalize_demanded_param_ty(p0.ty, p0.optional);
+                        let arr_d = self.store.array(elem_d);
+                        self.record_chain_demand(*receiver, arr_d, false, env);
+                    }
                 }
             } else {
                 self.record_callable_param_demand(callee, &arg_tys, has_spread, env);

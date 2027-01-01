@@ -146,7 +146,7 @@ impl<'a> InferCtx<'a> {
             let is_unconstrained_ret = |ty: TypeId| {
                 matches!(
                     self.store.get(ty),
-                    Ty::Unknown | Ty::Dynamic(DynamicReason::UnannotatedParam)
+                    Ty::Unknown | Ty::Dynamic(DynamicReason::UnannotatedParam) | Ty::TypeParam(_)
                 )
             };
             let sret_is_unconstrained = match self.store.get(ssig.ret) {
@@ -169,6 +169,7 @@ impl<'a> InferCtx<'a> {
                 for (sp, dp) in ssig.params.iter().zip(dsig.params.iter()) {
                     if !self.store.is_gradual(sp.ty)
                         && !matches!(self.store.get(sp.ty), Ty::Unknown)
+                        && !self.store.contains_type_param(sp.ty)
                         && !self.store.is_assignable(dp.ty, sp.ty)
                     {
                         return Ok(false);
@@ -176,6 +177,9 @@ impl<'a> InferCtx<'a> {
                 }
                 let d_arg_tys: Vec<TypeId> = dsig.params.iter().map(|p| p.ty).collect();
                 let eval_res = eval_fn_summary(&mut self.store, summary, &d_arg_tys, 0);
+                if !eval_res.violations.is_empty() {
+                    return Ok(false);
+                }
                 if matches!(eval_res.throw_state, ThrowState::Always(_)) {
                     let mut refined = ssig.clone();
                     refined.params = dsig.params.clone();

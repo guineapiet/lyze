@@ -40,6 +40,7 @@ pub struct TypeStore {
     pub(super) type_param_bounds: FxHashMap<u8, TypeId>,
     pub(super) nominal_super_type_args: FxHashMap<NominalId, Vec<Option<TypeId>>>,
     pub(super) nominal_contracts: FxHashMap<NominalId, super::nominal::NominalContractMeta>,
+    pub(super) structural_member_cache: FxHashMap<(TypeId, Box<str>), TypeId>,
 }
 
 impl Default for TypeStore {
@@ -88,6 +89,7 @@ impl TypeStore {
             type_param_bounds: FxHashMap::default(),
             nominal_super_type_args: FxHashMap::default(),
             nominal_contracts: FxHashMap::default(),
+            structural_member_cache: FxHashMap::default(),
         };
         let pre = [
             Ty::Number,
@@ -738,6 +740,21 @@ impl TypeStore {
             })
             .collect();
         self.object_full(properties, None, nominal)
+    }
+
+    pub fn find_interned(&self, ty: &Ty) -> Option<TypeId> {
+        self.intern_map.get(ty).copied()
+    }
+
+    pub fn cached_structural_member(&self, ty: TypeId, prop: &str) -> Option<TypeId> {
+        self.structural_member_cache
+            .get(&(ty, prop.into()))
+            .copied()
+    }
+
+    pub fn record_structural_member(&mut self, ty: TypeId, prop: &str, member_ty: TypeId) {
+        self.structural_member_cache
+            .insert((ty, prop.into()), member_ty);
     }
 
     pub fn build_open_object_from_map(

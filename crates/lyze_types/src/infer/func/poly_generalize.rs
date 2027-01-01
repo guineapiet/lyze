@@ -198,8 +198,10 @@ impl<'a> InferCtx<'a> {
                             let mut kept_any = false;
                             for (p, op) in obj.properties.iter_mut().zip(orig_obj.properties.iter())
                             {
-                                if let Ty::TypeParam(idx) = self.store.get(p.ty)
-                                    && ret_tps.contains(idx)
+                                let mut prop_tps = FxHashSet::default();
+                                collect_tp_ids(&self.store, p.ty, &mut prop_tps, 0);
+                                if !prop_tps.is_empty()
+                                    && prop_tps.iter().all(|idx| ret_tps.contains(idx))
                                 {
                                     kept_any = true;
                                 } else {

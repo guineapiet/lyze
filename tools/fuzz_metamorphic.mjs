@@ -1216,7 +1216,7 @@ function runM8(lyzeBin, iterations, baseSeed) {
 function makeM9Case(rng, idx) {
   const s = pick(rng, ['"hello"', '"world"', '"lyze"']);
   const n = pick(rng, ["7", "21", "42"]);
-  switch (idx % 7) {
+  switch (idx % 8) {
     case 0:
       return {
         name: `m9-hof-compose-${idx}`,
@@ -1252,6 +1252,12 @@ function makeM9Case(rng, idx) {
         name: `m9-destructured-default-options-${idx}`,
         good: `export function pickOpts(xs, { ascending = false, limit = 2, tag } = {}) {\n  const ordered = xs.toSorted((a, b) => (ascending ? a - b : b - a));\n  return { top: ordered.slice(0, limit), tag };\n}\nexport const a = pickOpts([3, 1, 2]);\nexport const b = pickOpts([3, 1, 2], { ascending: true, tag: ${s} });\n`,
         bad: `export function pickOpts(xs, { ascending = false } = {}) {\n  return xs.toSorted((a, b) => (ascending ? a - b : b - a));\n}\nvoid pickOpts([1, 2], { ascending: "not-a-boolean" });\n`,
+      };
+    case 6:
+      return {
+        name: `m9-chain-demand-${idx}`,
+        good: `export function parseLines(input) {\n  const lines = input.split("\\n").map((l) => l.trim()).filter((l) => l !== "");\n  const out = [];\n  for (const line of lines) { out.push(Number(line)); }\n  return out;\n}\nexport const a = parseLines("1\\n 2 \\n\\n3");\n`,
+        bad: `export function parseLines(input) {\n  const lines = input.split("\\n").map((l) => l.trim()).filter((l) => l !== "");\n  const out = [];\n  for (const line of lines) { out.push(Number(line)); }\n  return out;\n}\nvoid parseLines({ split: () => [1, 2, 3] });\n`,
       };
     default:
       return {

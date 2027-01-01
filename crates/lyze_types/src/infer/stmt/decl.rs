@@ -171,10 +171,13 @@ impl<'a> InferCtx<'a> {
 
             if annotated_ty.is_none()
                 && let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
-                && let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize]
-                && items.is_empty()
             {
-                self.empty_arr_bindings.insert(*b, Vec::new());
+                self.register_chain_node_binding(*b, init_expr);
+                if let Expr::Array(items) = &self.hir.exprs[init_expr.0 as usize]
+                    && items.is_empty()
+                {
+                    self.empty_arr_bindings.insert(*b, Vec::new());
+                }
             }
             if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
                 && let Expr::Object(props) = &self.hir.exprs[init_expr.0 as usize]

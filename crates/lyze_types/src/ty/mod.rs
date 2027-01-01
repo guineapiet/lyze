@@ -1,5 +1,7 @@
 mod assign;
 mod assign_obj;
+mod assign_structural;
+mod disjoint;
 mod export;
 mod export_arena;
 mod format;

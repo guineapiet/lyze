@@ -425,7 +425,7 @@ impl<'a> InferCtx<'a> {
         }
         if !matches!(self.store.get(fallback_ret), Ty::Unknown)
             && !self.store.is_gradual(fallback_ret)
-            && !matches!(self.store.get(fallback_ret), Ty::Never)
+            && !matches!(self.store.get(fallback_ret), Ty::Never | Ty::TypeParam(_))
         {
             return fallback_ret;
         }

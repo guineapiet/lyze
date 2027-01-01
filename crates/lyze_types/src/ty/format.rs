@@ -133,7 +133,18 @@ impl TypeStore {
                     format!("{n}")
                 }
             }
-            Ty::StringLiteral(s) => format!("\"{s}\""),
+            Ty::StringLiteral(s) => {
+                let mut escaped = String::with_capacity(s.len());
+                for ch in s.chars() {
+                    match ch {
+                        '\n' => escaped.push_str("\\n"),
+                        '\r' => escaped.push_str("\\r"),
+                        '\t' => escaped.push_str("\\t"),
+                        _ => escaped.push(ch),
+                    }
+                }
+                format!("\"{escaped}\"")
+            }
             Ty::BoolLiteral(b) => {
                 if *b {
                     "true".to_string()

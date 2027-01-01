@@ -233,19 +233,38 @@ impl<'a> InferCtx<'a> {
                         Ty::Array(e)
                             if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED
                     )
-                    && let Ty::Array(expected_elem) = self.store.get(exp).clone()
-                    && !matches!(
-                        self.store.get(expected_elem),
-                        Ty::Never | Ty::Unknown | Ty::Dynamic(_)
-                    )
                 {
-                    if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
-                        elems.push(expected_elem);
+                    let expected_elem_opt = match self.store.get(exp).clone() {
+                        Ty::Array(e) => Some(e),
+                        Ty::Object(do_) if do_.nominal.is_none() && do_.open => {
+                            do_.properties.iter().find_map(|p| {
+                                if !matches!(p.name.as_ref(), "push" | "unshift") {
+                                    return None;
+                                }
+                                let Ty::Callable(c) = self.store.get(p.ty) else {
+                                    return None;
+                                };
+                                c.call_sigs
+                                    .first()
+                                    .and_then(|s| s.params.first().map(|pp| pp.ty))
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(expected_elem) = expected_elem_opt
+                        && !matches!(
+                            self.store.get(expected_elem),
+                            Ty::Never | Ty::Unknown | Ty::Dynamic(_)
+                        )
+                    {
+                        if let Some(elems) = self.empty_arr_bindings.get_mut(&b) {
+                            elems.push(expected_elem);
+                        }
+                        let new_arr = self.store.array(expected_elem);
+                        self.define_binding_both(env, b, new_arr);
+                        self.record_expr(arg_expr, new_arr);
+                        continue;
                     }
-                    let new_arr = self.store.array(expected_elem);
-                    self.define_binding_both(env, b, new_arr);
-                    self.record_expr(arg_expr, new_arr);
-                    continue;
                 }
                 if !self.is_unconditional_entry_flow()
                     && !self.store.is_gradual(exp)

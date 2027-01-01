@@ -340,8 +340,10 @@ impl<'a> InferCtx<'a> {
                     self.store.iterable_elem_ty(r_ty)
                 }
                 .unwrap_or(TypeStore::UNKNOWN);
+                let chain_elem_opt = self.upgrade_chain_for_of_bindings(right, is_await, env);
+                let eff_elem_ty = chain_elem_opt.unwrap_or(elem_ty);
                 if let Some(ref pat) = pattern {
-                    self.bind_pattern(pat, elem_ty, env);
+                    self.bind_pattern(pat, eff_elem_ty, env);
                 } else if let Some(b) = binding {
                     if !is_decl
                         && matches!(
@@ -357,10 +359,13 @@ impl<'a> InferCtx<'a> {
                             None,
                         );
                     }
-                    self.define_binding_both(env, b, elem_ty);
+                    self.define_binding_both(env, b, eff_elem_ty);
                 }
-                let loop_param_b =
-                    self.begin_for_of_param_demand(right, binding, pattern.as_ref(), is_await, env);
+                let loop_param_b = if chain_elem_opt.is_some() {
+                    None
+                } else {
+                    self.begin_for_of_param_demand(right, binding, pattern.as_ref(), is_await, env)
+                };
                 self.loop_break_envs.push(Vec::new());
                 if loop_param_b.is_some() {
                     self.infer_stmt(body, env);

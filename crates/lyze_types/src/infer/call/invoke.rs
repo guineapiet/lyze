@@ -149,6 +149,7 @@ impl<'a> InferCtx<'a> {
             }
             let mut results = vec![TypeStore::UNKNOWN; args.len()];
             let mut deferred_indices = Vec::new();
+            let mut next_fresh_tp = sig.tp_base.saturating_add(sig.tp_count);
             for (i, &arg) in args.iter().enumerate() {
                 let a = arg.expr_id();
                 let is_fn_like = match &self.hir.exprs[a.0 as usize] {
@@ -179,11 +180,9 @@ impl<'a> InferCtx<'a> {
                         && c.call_sigs[0].tp_count > 0
                     {
                         let s0 = &c.call_sigs[0];
-                        let fresh_base = sig
-                            .tp_base
-                            .saturating_add(sig.tp_count)
-                            .max(subst.len() as u8);
+                        let fresh_base = next_fresh_tp.max(subst.len() as u8);
                         if fresh_base < 200 {
+                            next_fresh_tp = fresh_base.saturating_add(s0.tp_count);
                             let max_tp = s0.tp_base.saturating_add(s0.tp_count) as usize;
                             let mut shift: Vec<Option<TypeId>> = (0..max_tp)
                                 .map(|idx| Some(self.store.intern(Ty::TypeParam(idx as u8))))
@@ -286,11 +285,9 @@ impl<'a> InferCtx<'a> {
                         && c.call_sigs[0].tp_count > 0
                     {
                         let s0 = &c.call_sigs[0];
-                        let fresh_base = sig
-                            .tp_base
-                            .saturating_add(sig.tp_count)
-                            .max(subst.len() as u8);
+                        let fresh_base = next_fresh_tp.max(subst.len() as u8);
                         if fresh_base < 200 {
+                            next_fresh_tp = fresh_base.saturating_add(s0.tp_count);
                             let max_tp = s0.tp_base.saturating_add(s0.tp_count) as usize;
                             let mut shift: Vec<Option<TypeId>> = (0..max_tp)
                                 .map(|idx| Some(self.store.intern(Ty::TypeParam(idx as u8))))

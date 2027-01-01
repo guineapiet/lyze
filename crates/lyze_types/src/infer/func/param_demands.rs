@@ -74,17 +74,16 @@ impl<'a> InferCtx<'a> {
             let Some(p_ty) = params.get(i) else {
                 continue;
             };
+            let is_empty_open_obj = matches!(
+                self.store.get(p_ty.ty),
+                Ty::Object(o) if o.open && o.nominal.is_none() && o.properties.is_empty()
+            );
             let is_dynamic_destruct = p.binding.is_none()
                 && matches!(
                     &p.pattern,
                     Some(Pattern::Object { .. } | Pattern::Array { .. })
                 )
-                && (p_ty.ty == TypeStore::DYNAMIC_PARAM
-                    || matches!(
-                        self.store.get(p_ty.ty),
-                        Ty::Object(o)
-                            if o.open && o.nominal.is_none() && o.properties.is_empty()
-                    ));
+                && (p_ty.ty == TypeStore::DYNAMIC_PARAM || is_empty_open_obj);
             if p_ty.ty != TypeStore::DYNAMIC_PARAM && !is_dynamic_destruct {
                 continue;
             }
@@ -135,6 +134,8 @@ impl<'a> InferCtx<'a> {
             parent_unconditional,
             forwarded_sig: None,
         });
+        self.chain_demand_stack
+            .push(super::ChainDemandFrame::default());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -639,9 +640,11 @@ impl<'a> InferCtx<'a> {
         rest_param: &mut Option<TypeId>,
         summary: Option<&ExportedFnSummary>,
     ) -> Vec<ParamDemandEntry> {
-        let Some(frame) = self.param_demand_stack.pop() else {
+        let Some(mut frame) = self.param_demand_stack.pop() else {
+            let _ = self.chain_demand_stack.pop();
             return Vec::new();
         };
+        self.fold_chain_and_eq_into_entries(&mut frame.entries);
         let saved_entries = frame.entries.clone();
         if params.is_empty()
             && *rest_param == Some(TypeStore::DYNAMIC_PARAM)

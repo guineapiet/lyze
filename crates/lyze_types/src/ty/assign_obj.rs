@@ -601,6 +601,13 @@ impl TypeStore {
                 let ss = &sc.call_sigs[0];
                 let params_ok = ss.params.iter().enumerate().all(|(i, sp)| {
                     if let Some(dp) = ds.params.get(i) {
+                        if ds.tp_count > 0
+                            && let Ty::TypeParam(didx) = self.get(dp.ty)
+                            && *didx >= ds.tp_base
+                            && *didx < ds.tp_base.saturating_add(ds.tp_count)
+                        {
+                            return true;
+                        }
                         self.is_assignable_with_tp_map(sp.ty, dp.ty, tp_map, visited, depth + 1)
                     } else if let Some(dr) = ds.rest_param {
                         self.is_assignable_with_tp_map(sp.ty, dr, tp_map, visited, depth + 1)
@@ -673,6 +680,33 @@ impl TypeStore {
             | (Ty::Set(se), Ty::Set(de)) => {
                 self.is_assignable_with_tp_map(*se, *de, tp_map, visited, depth + 1)
             }
+            (Ty::Array(se), _) => {
+                if let Ty::TypeParam(idx) = self.get(*se)
+                    && let Some(&mapped) = tp_map.get(idx)
+                    && let Some(mapped_arr) = self.find_interned(&Ty::Array(mapped))
+                {
+                    return self.is_assignable_inner(mapped_arr, dst, visited, depth + 1);
+                }
+                self.is_assignable_inner(src, dst, visited, depth + 1)
+            }
+            (Ty::Set(se), _) => {
+                if let Ty::TypeParam(idx) = self.get(*se)
+                    && let Some(&mapped) = tp_map.get(idx)
+                    && let Some(mapped_set) = self.find_interned(&Ty::Set(mapped))
+                {
+                    return self.is_assignable_inner(mapped_set, dst, visited, depth + 1);
+                }
+                self.is_assignable_inner(src, dst, visited, depth + 1)
+            }
+            (Ty::Promise(se), _) => {
+                if let Ty::TypeParam(idx) = self.get(*se)
+                    && let Some(&mapped) = tp_map.get(idx)
+                    && let Some(mapped_p) = self.find_interned(&Ty::Promise(mapped))
+                {
+                    return self.is_assignable_inner(mapped_p, dst, visited, depth + 1);
+                }
+                self.is_assignable_inner(src, dst, visited, depth + 1)
+            }
             (Ty::Map(sk, sv), Ty::Map(dk, dv)) => {
                 self.is_assignable_with_tp_map(*sk, *dk, tp_map, visited, depth + 1)
                     && self.is_assignable_with_tp_map(*sv, *dv, tp_map, visited, depth + 1)
@@ -702,91 +736,6 @@ impl TypeStore {
                 params_ok && ret_ok
             }
             _ => self.is_assignable_inner(src, dst, visited, depth + 1),
-        }
-    }
-
-    pub fn is_disjoint(&self, a: TypeId, b: TypeId) -> bool {
-        self.is_disjoint_inner(a, b, 0)
-    }
-
-    fn is_disjoint_inner(&self, a: TypeId, b: TypeId, depth: usize) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        if a == b {
-            return matches!(self.get(a), Ty::Never);
-        }
-        let ta = self.get(a);
-        let tb = self.get(b);
-
-        if matches!(ta, Ty::Never) || matches!(tb, Ty::Never) {
-            return true;
-        }
-        if matches!(
-            ta,
-            Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_)
-        ) || matches!(
-            tb,
-            Ty::Any | Ty::Dynamic(_) | Ty::Error | Ty::Unknown | Ty::TypeParam(_)
-        ) {
-            return false;
-        }
-        if let Ty::Union(ma) = ta {
-            return ma.iter().all(|&x| self.is_disjoint_inner(x, b, depth + 1));
-        }
-        if let Ty::Union(mb) = tb {
-            return mb.iter().all(|&y| self.is_disjoint_inner(a, y, depth + 1));
-        }
-
-        match (ta, tb) {
-            (Ty::NumberLiteral(x), Ty::NumberLiteral(y)) => x != y,
-            (Ty::RefinedNumber(x), Ty::RefinedNumber(y)) => x.is_disjoint(y),
-            (Ty::RefinedNumber(x), Ty::NumberLiteral(y))
-            | (Ty::NumberLiteral(y), Ty::RefinedNumber(x)) => {
-                x.is_disjoint(&crate::domain::NumDomain::singleton(f64::from_bits(*y)))
-            }
-            (Ty::RefinedNumber(_), Ty::Number) | (Ty::Number, Ty::RefinedNumber(_)) => false,
-            (Ty::StringLiteral(x), Ty::StringLiteral(y)) => x != y,
-            (Ty::RefinedString(x), Ty::RefinedString(y)) => x.is_disjoint(y),
-            (Ty::RefinedString(x), Ty::StringLiteral(y))
-            | (Ty::StringLiteral(y), Ty::RefinedString(x)) => {
-                x.is_disjoint(&crate::domain::StrDomain::from_literal(y))
-            }
-            (Ty::RefinedString(_), Ty::String) | (Ty::String, Ty::RefinedString(_)) => false,
-            (Ty::RefinedBigInt(x), Ty::RefinedBigInt(y)) => x.is_disjoint(y),
-            (Ty::RefinedBigInt(_), Ty::BigInt) | (Ty::BigInt, Ty::RefinedBigInt(_)) => false,
-            (Ty::RefinedSymbol(x), Ty::RefinedSymbol(y)) => x.is_disjoint(y),
-            (Ty::RefinedSymbol(_), Ty::Symbol) | (Ty::Symbol, Ty::RefinedSymbol(_)) => false,
-            (Ty::BoolLiteral(x), Ty::BoolLiteral(y)) => x != y,
-            (Ty::Number, Ty::NumberLiteral(_))
-            | (Ty::NumberLiteral(_), Ty::Number)
-            | (Ty::String, Ty::StringLiteral(_))
-            | (Ty::StringLiteral(_), Ty::String)
-            | (Ty::Boolean, Ty::BoolLiteral(_))
-            | (Ty::BoolLiteral(_), Ty::Boolean)
-            | (Ty::Undefined, Ty::Void)
-            | (Ty::Void, Ty::Undefined) => false,
-            (Ty::Object(oa), Ty::Object(ob)) => {
-                if let (Some(na), Some(nb)) = (oa.nominal, ob.nominal)
-                    && !self.is_nominal_subtype(na, nb)
-                    && !self.is_nominal_subtype(nb, na)
-                {
-                    return true;
-                }
-                for pa in &oa.properties {
-                    if let Some(pb) = ob.properties.iter().find(|p| p.name == pa.name)
-                        && !pa.optional
-                        && !pb.optional
-                        && self.is_disjoint_inner(pa.ty, pb.ty, depth + 1)
-                    {
-                        return true;
-                    }
-                }
-                false
-            }
-            (Ty::Array(_), Ty::Tuple(_)) | (Ty::Tuple(_), Ty::Array(_)) => false,
-            (Ty::Object(_), Ty::Callable(_)) | (Ty::Callable(_), Ty::Object(_)) => false,
-            _ => std::mem::discriminant(ta) != std::mem::discriminant(tb),
         }
     }
 }

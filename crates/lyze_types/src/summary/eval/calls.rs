@@ -206,7 +206,8 @@ pub(super) fn eval_call_method(
             if let Ty::Callable(c) = store.get(mt).clone()
                 && let Some(sig) = c.call_sigs.first()
             {
-                if !store.contains_type_param(sig.ret) && !matches!(store.get(sig.ret), Ty::Unknown)
+                if (sig.tp_count == 0 || !store.contains_type_param(sig.ret))
+                    && !matches!(store.get(sig.ret), Ty::Unknown)
                 {
                     return sig.ret;
                 }

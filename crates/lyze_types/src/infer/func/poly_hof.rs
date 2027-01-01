@@ -38,6 +38,14 @@ pub(super) fn generalize_demanded_object_fields(
         {
             p.ty = tp;
             changed = true;
+        } else if let Ty::Callable(mut c) = store.get(p.ty).clone()
+            && c.call_sigs.len() == 1
+            && matches!(store.get(c.call_sigs[0].ret), Ty::Unknown | Ty::Dynamic(_))
+            && let Some(tp) = alloc_tp(store)
+        {
+            c.call_sigs[0].ret = tp;
+            p.ty = store.callable(c);
+            changed = true;
         }
     }
     for fname in extra_fields {

@@ -335,8 +335,8 @@ impl TypeStore {
         if let (Ty::Callable(ca), Ty::Callable(cb)) = (ta, tb)
             && ca.call_sigs.len() == 1
             && cb.call_sigs.len() == 1
-            && ca.ctor_sigs.is_empty()
-            && cb.ctor_sigs.is_empty()
+            && (ca.ctor_sigs.is_empty() || ca.ctor_sigs == ca.call_sigs)
+            && (cb.ctor_sigs.is_empty() || cb.ctor_sigs == cb.call_sigs)
         {
             let sa = &ca.call_sigs[0];
             let sb = &cb.call_sigs[0];

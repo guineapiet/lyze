@@ -5,6 +5,7 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, Ty, TypeId, TypeStore};
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
 mod param_array_demands;
+mod param_chain_demands;
 mod param_demands;
 mod param_loop_demands;
 mod param_row_demands;
@@ -14,6 +15,7 @@ mod poly_hof;
 mod poly_tp_remap;
 mod seed;
 
+pub(crate) use param_chain_demands::ChainDemandFrame;
 pub(crate) use param_demands::ParamDemandFrame;
 
 impl<'a> InferCtx<'a> {
@@ -421,19 +423,20 @@ impl<'a> InferCtx<'a> {
             } else {
                 raw_ty
             };
-            if let Some(exp) = body_expected_ret
-                && !self.store.is_assignable(ty, exp)
-            {
-                self.emit(
-                    TypeDiagCode::TypeMismatch,
-                    expr_body,
-                    format!(
-                        "Type `{}` is not assignable to return type `{}`",
-                        self.store.display(ty),
-                        self.store.display(exp)
-                    ),
-                    None,
-                );
+            if let Some(exp) = body_expected_ret {
+                self.hydrate_structural_members(ty, exp);
+                if !self.store.is_assignable(ty, exp) {
+                    self.emit(
+                        TypeDiagCode::TypeMismatch,
+                        expr_body,
+                        format!(
+                            "Type `{}` is not assignable to return type `{}`",
+                            self.store.display(ty),
+                            self.store.display(exp)
+                        ),
+                        None,
+                    );
+                }
             }
             if let Some(frame) = self.return_stack.last_mut() {
                 frame.push(ty);

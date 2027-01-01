@@ -283,6 +283,13 @@ impl<'a> InferCtx<'a> {
         }
         self.check_member_visibility(expr_id, obj_ty, prop);
         let ty = self.lookup_member_union_mode(expr_id, obj_ty, prop, false, is_call_callee, false);
+        let ty = if ty == TypeStore::DYNAMIC_OPEN_PROP
+            && self.resolve_chain_node_for_expr(object).is_some()
+        {
+            TypeStore::DYNAMIC_PARAM
+        } else {
+            ty
+        };
         self.record_expr(expr_id, ty)
     }
 

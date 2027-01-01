@@ -640,47 +640,11 @@ impl TypeStore {
                     && do_.number_index.is_none()
                     && !do_.properties.is_empty()
                     && (matches!(src_ty, Ty::Array(_))
-                        || matches!(src_ty, Ty::Object(so) if so.nominal.is_some_and(|n| self.nominal_name(n) == "ReadonlyArray")))
-                    && do_.properties.iter().all(|dp| {
-                        let n = dp.name.as_ref();
-                        dp.optional
-                            || n == crate::ty::iter::ITERATOR_SYM_PROP
-                            || matches!(
-                                n,
-                                "length"
-                                    | "values"
-                                    | "keys"
-                                    | "entries"
-                                    | "at"
-                                    | "map"
-                                    | "filter"
-                                    | "flatMap"
-                                    | "flat"
-                                    | "reduce"
-                                    | "reduceRight"
-                                    | "forEach"
-                                    | "some"
-                                    | "every"
-                                    | "find"
-                                    | "findIndex"
-                                    | "findLast"
-                                    | "findLastIndex"
-                                    | "includes"
-                                    | "indexOf"
-                                    | "lastIndexOf"
-                                    | "slice"
-                                    | "concat"
-                                    | "join"
-                                    | "toReversed"
-                                    | "toSorted"
-                                    | "toSpliced"
-                                    | "with"
-                                    | "toString"
-                                    | "toLocaleString"
-                            )
-                    }) =>
+                        || matches!(src_ty, Ty::Object(so) if so.nominal.is_some_and(|n| self.nominal_name(n) == "ReadonlyArray"))) =>
             {
-                true
+                self.is_array_or_readonly_assignable_to_structural_row(
+                    src, src_ty, do_, visited, depth,
+                )
             }
             (Ty::Object(so), Ty::Object(do_)) => {
                 self.is_object_assignable_to_object(so, do_, visited, depth)
@@ -693,105 +657,11 @@ impl TypeStore {
                     && !do_.properties.is_empty()
                     && self.is_builtin_or_prim_for_structural_row(src_ty) =>
             {
-                let reg = lyze_stdlib::StdlibRegistry::global();
-                let iface = self.structural_row_stdlib_iface(src_ty);
-                let mut matched_any = false;
-                for dprop in &do_.properties {
-                    let pname = dprop.name.as_ref();
-                    if pname == "length"
-                        && matches!(
-                            src_ty,
-                            Ty::Array(_)
-                                | Ty::Tuple(_)
-                                | Ty::String
-                                | Ty::StringLiteral(_)
-                                | Ty::RefinedString(_)
-                        )
-                    {
-                        if !self.is_assignable_inner(
-                            TypeStore::NUMBER,
-                            dprop.ty,
-                            visited,
-                            depth + 1,
-                        ) {
-                            return false;
-                        }
-                        matched_any = true;
-                        continue;
-                    }
-                    let is_obj_proto_fn = matches!(
-                        pname,
-                        "toString"
-                            | "valueOf"
-                            | "hasOwnProperty"
-                            | "toLocaleString"
-                            | "isPrototypeOf"
-                            | "propertyIsEnumerable"
-                    );
-                    let stdlib_member = iface.and_then(|name| reg.lookup_member(name, pname));
-                    if let Some(member) = stdlib_member {
-                        if matches!(self.get(dprop.ty), Ty::Callable(_)) {
-                            let is_fn = matches!(
-                                &member.ty,
-                                lyze_stdlib::model::StdlibType::Fn { .. }
-                                    | lyze_stdlib::model::StdlibType::Overloaded { .. }
-                            );
-                            if !is_fn {
-                                return false;
-                            }
-                        }
-                        matched_any = true;
-                        continue;
-                    }
-                    if is_obj_proto_fn {
-                        matched_any = true;
-                        continue;
-                    }
-                    if !dprop.optional {
-                        return false;
-                    }
-                }
-                matched_any
+                self.is_builtin_or_prim_assignable_to_structural_row(
+                    src, src_ty, do_, visited, depth,
+                )
             }
             _ => false,
-        }
-    }
-
-    fn is_builtin_or_prim_for_structural_row(&self, ty: &Ty) -> bool {
-        matches!(
-            ty,
-            Ty::Number
-                | Ty::NumberLiteral(_)
-                | Ty::RefinedNumber(_)
-                | Ty::String
-                | Ty::StringLiteral(_)
-                | Ty::RefinedString(_)
-                | Ty::Boolean
-                | Ty::BoolLiteral(_)
-                | Ty::BigInt
-                | Ty::RefinedBigInt(_)
-                | Ty::Symbol
-                | Ty::RefinedSymbol(_)
-                | Ty::Array(_)
-                | Ty::Tuple(_)
-                | Ty::Map(..)
-                | Ty::Set(_)
-                | Ty::Promise(_)
-        )
-    }
-
-    fn structural_row_stdlib_iface(&self, ty: &Ty) -> Option<&'static str> {
-        match ty {
-            Ty::Number | Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => Some("Number"),
-            Ty::String | Ty::StringLiteral(_) | Ty::RefinedString(_) => Some("String"),
-            Ty::Boolean | Ty::BoolLiteral(_) => Some("Boolean"),
-            Ty::BigInt | Ty::RefinedBigInt(_) => Some("BigInt"),
-            Ty::Symbol | Ty::RefinedSymbol(_) => Some("Symbol"),
-            Ty::Array(_) | Ty::Tuple(_) => Some("Array"),
-            Ty::Map(..) => Some("Map"),
-            Ty::Set(_) => Some("Set"),
-            Ty::Promise(_) => Some("Promise"),
-            _ => None,
         }
     }
 }

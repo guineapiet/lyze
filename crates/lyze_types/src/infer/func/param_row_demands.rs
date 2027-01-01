@@ -116,7 +116,7 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(in crate::infer) fn build_demanded_callable_sig(
-        &self,
+        &mut self,
         arg_tys: &[TypeId],
         has_spread: bool,
     ) -> FnSig {
@@ -131,9 +131,24 @@ impl<'a> InferCtx<'a> {
             .map(|(idx, &at)| {
                 let ty = if self.store.is_gradual(at)
                     || matches!(self.store.get(at), Ty::Unknown)
-                    || self.store.contains_type_param(at)
+                    || self.store.has_free_type_param(at)
                 {
                     TypeStore::NEVER
+                } else if let Ty::Callable(mut c) = self.store.get(at).clone()
+                    && c.call_sigs.len() == 1
+                    && c.call_sigs[0].tp_count > 0
+                {
+                    let s = &c.call_sigs[0];
+                    let end = s.tp_base.saturating_add(s.tp_count) as usize;
+                    let mut subst = vec![None; end];
+                    for slot in subst.iter_mut().skip(s.tp_base as usize) {
+                        *slot = Some(TypeStore::UNKNOWN);
+                    }
+                    let mut erased = self.store.substitute_fn_sig(s, &subst);
+                    erased.tp_base = 0;
+                    erased.tp_count = 0;
+                    c.call_sigs[0] = erased;
+                    self.store.callable(c)
                 } else {
                     at
                 };
@@ -326,7 +341,49 @@ impl<'a> InferCtx<'a> {
     }
 
     fn hydrate_structural_members_inner(&mut self, src: TypeId, dst: TypeId, depth: u8) {
-        if depth > 4 {
+        if depth > 7 {
+            return;
+        }
+        let src_members: Vec<TypeId> = match self.store.get(src).clone() {
+            Ty::Union(ms) => ms,
+            _ => vec![src],
+        };
+        if let Ty::Callable(dc) = self.store.get(dst).clone()
+            && let Some(ds) = dc.call_sigs.first()
+        {
+            for sm in src_members {
+                if let Ty::Callable(sc) = self.store.get(sm).clone()
+                    && let Some(ss) = sc.call_sigs.first()
+                {
+                    let inst_ss = if self.store.sig_has_type_param(ss) {
+                        let mut subst = Vec::new();
+                        for (sp, dp) in ss.params.iter().zip(ds.params.iter()) {
+                            self.store.unify_type_param_widen(sp.ty, dp.ty, &mut subst);
+                            if let (Ty::Callable(spc), Ty::Callable(dpc)) =
+                                (self.store.get(sp.ty).clone(), self.store.get(dp.ty).clone())
+                                && let (Some(sps), Some(dps)) =
+                                    (spc.call_sigs.first(), dpc.call_sigs.first())
+                            {
+                                self.store
+                                    .unify_type_param_widen(sps.ret, dps.ret, &mut subst);
+                            }
+                        }
+                        self.store
+                            .unify_type_param_widen(ss.ret, ds.ret, &mut subst);
+                        if !subst.is_empty() {
+                            self.store.substitute_fn_sig(ss, &subst)
+                        } else {
+                            ss.clone()
+                        }
+                    } else {
+                        ss.clone()
+                    };
+                    for (sp, dp) in inst_ss.params.iter().zip(ds.params.iter()) {
+                        self.hydrate_structural_members_inner(dp.ty, sp.ty, depth + 1);
+                    }
+                    self.hydrate_structural_members_inner(inst_ss.ret, ds.ret, depth + 1);
+                }
+            }
             return;
         }
         let Ty::Object(dobj) = self.store.get(dst).clone() else {
@@ -335,15 +392,23 @@ impl<'a> InferCtx<'a> {
         if dobj.nominal.is_some() || !dobj.open || dobj.properties.is_empty() {
             return;
         }
-        let src_members: Vec<TypeId> = match self.store.get(src).clone() {
-            Ty::Union(ms) => ms,
-            _ => vec![src],
-        };
         for sm in src_members {
+            let widened_id = match self.store.get(sm) {
+                Ty::StringLiteral(_) | Ty::RefinedString(_) => Some(TypeStore::STRING),
+                Ty::NumberLiteral(_) | Ty::RefinedNumber(_) => Some(TypeStore::NUMBER),
+                Ty::BoolLiteral(_) => Some(TypeStore::BOOLEAN),
+                Ty::RefinedBigInt(_) => Some(TypeStore::BIGINT),
+                Ty::RefinedSymbol(_) => Some(TypeStore::SYMBOL),
+                _ => None,
+            };
             for prop in &dobj.properties {
                 if let Some(m_ty) =
                     crate::builtins::lookup_member_on_type(&mut self.store, sm, &prop.name)
                 {
+                    self.store.record_structural_member(sm, &prop.name, m_ty);
+                    if let Some(wid) = widened_id {
+                        self.store.record_structural_member(wid, &prop.name, m_ty);
+                    }
                     self.hydrate_structural_members_inner(m_ty, prop.ty, depth + 1);
                 }
             }
