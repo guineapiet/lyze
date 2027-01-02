@@ -1,9 +1,12 @@
 pub(super) mod deps;
 pub(super) mod init_view;
+mod local_ctx;
+mod local_ctx_ast;
 mod queue;
 pub(super) mod topo;
 mod writes;
 
+pub(in crate::infer) use local_ctx_ast::LocalFnCallSite;
 pub(in crate::infer) use queue::{
     extract_fn_param_sig_hint, is_entrypoint_callback_call, is_event_handler_prop,
     is_sync_callback_call,

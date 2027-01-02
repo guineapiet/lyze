@@ -91,14 +91,14 @@ Explain math.js:8:14
   node: Ident `b` (8:14-8:15)
   flow_type: number (!= 0)
   binding_kind: param
-  init_type: any /* unannotated */
-  lifecycle_type: any /* unannotated */
-  anatomy: id=318 kind=RefinedNumber number (!= 0)
+  init_type: number
+  lifecycle_type: number
+  anatomy: id=397 kind=RefinedNumber number (!= 0)
   flow_timeline:
     2:7 Narrow(else (!cond)) -> number `typeof a !== "number" || typeof b !== "number"`
     5:7 Narrow(if (cond)) -> 0 `b === 0`
     5:7 Narrow(else (!cond)) -> number (!= 0) `b === 0`
-  epistemic: exprs=54 concrete=87.0% dynamic=9.3% (UnannotatedParam=5) unknown=0.0% error=0.0% never=3.7%
+  epistemic: exprs=54 concrete=90.7% tainted=0.0% dynamic=5.6% (UnannotatedParam=3) any=0.0% unknown=0.0% error=0.0% never=3.7%
 ```
 
 ## Editor Setup (`lyze lsp`)

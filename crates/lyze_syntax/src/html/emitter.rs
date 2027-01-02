@@ -28,6 +28,8 @@ enum TrackedAttr {
     Type,
     Href,
     Id,
+    Class,
+    Other(usize),
 }
 
 #[derive(Default)]
@@ -97,6 +99,11 @@ pub(super) struct ScriptEmitter<'a> {
     attr_is_duplicate: bool,
     has_id: bool,
     id_val: Vec<u8>,
+    has_class: bool,
+    class_val: Vec<u8>,
+    elem_attrs: Vec<(Box<str>, Option<Vec<u8>>)>,
+    self_closing: bool,
+    open_elements: Vec<u32>,
     script_attrs: ScriptAttrs,
     base_attrs: BaseAttrs,
 
@@ -124,6 +131,11 @@ impl<'a> ScriptEmitter<'a> {
             attr_is_duplicate: false,
             has_id: false,
             id_val: Vec::new(),
+            has_class: false,
+            class_val: Vec::new(),
+            elem_attrs: Vec::new(),
+            self_closing: false,
+            open_elements: Vec::new(),
             script_attrs: ScriptAttrs::default(),
             base_attrs: BaseAttrs::default(),
             template_depth: 0,
@@ -192,6 +204,30 @@ impl<'a> ScriptEmitter<'a> {
             }
             self.attr_name.clear();
             return;
+        }
+        if self.template_depth == 0 && self.attr_name.eq_ignore_ascii_case(b"class") {
+            if self.has_class {
+                self.attr_is_duplicate = true;
+            } else {
+                self.has_class = true;
+                self.tracked_attr = TrackedAttr::Class;
+            }
+            self.attr_name.clear();
+            return;
+        }
+        if self.template_depth == 0
+            && !self.attr_name.is_empty()
+            && self.elem_attrs.len() < 16
+            && matches!(self.tracked_tag, TrackedTag::None | TrackedTag::Base)
+        {
+            let lower = String::from_utf8_lossy(&self.attr_name)
+                .to_ascii_lowercase()
+                .into_boxed_str();
+            if !self.elem_attrs.iter().any(|(k, _)| *k == lower) {
+                let idx = self.elem_attrs.len();
+                self.elem_attrs.push((lower, None));
+                self.tracked_attr = TrackedAttr::Other(idx);
+            }
         }
         match self.tracked_tag {
             TrackedTag::Script => {
@@ -317,6 +353,10 @@ impl Emitter for ScriptEmitter<'_> {
         self.attr_value_had_bytes = false;
         self.has_id = false;
         self.id_val.clear();
+        self.has_class = false;
+        self.class_val.clear();
+        self.elem_attrs.clear();
+        self.self_closing = false;
     }
 
     fn init_end_tag(&mut self) {
@@ -339,16 +379,62 @@ impl Emitter for ScriptEmitter<'_> {
                 self.last_start_tag.clear();
                 self.last_start_tag.extend_from_slice(&self.tag_name);
 
-                if self.template_depth == 0 && self.has_id && !self.id_val.is_empty() {
-                    let id_str = bytes_to_box_str(&self.id_val);
+                if self.template_depth == 0 {
                     let tag_lower = String::from_utf8_lossy(&self.tag_name)
                         .to_ascii_lowercase()
                         .into_boxed_str();
                     let before_script_index = to_u32(self.out.structure.scripts.len());
-                    self.out
-                        .structure
-                        .element_ids
-                        .push((id_str, tag_lower, before_script_index));
+                    let id_opt = if self.has_id && !self.id_val.is_empty() {
+                        let id_str = bytes_to_box_str(&self.id_val);
+                        self.out.structure.element_ids.push((
+                            id_str.clone(),
+                            tag_lower.clone(),
+                            before_script_index,
+                        ));
+                        Some(id_str)
+                    } else {
+                        None
+                    };
+                    if !self.tag_name.is_empty()
+                        && !matches!(self.tracked_tag, TrackedTag::Script | TrackedTag::Template)
+                    {
+                        let classes: Box<[Box<str>]> = if self.has_class {
+                            String::from_utf8_lossy(&self.class_val)
+                                .split(super::is_html_whitespace)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| s.to_owned().into_boxed_str())
+                                .collect()
+                        } else {
+                            Box::new([])
+                        };
+                        let attrs: Box<[super::HtmlDomAttr]> = self
+                            .elem_attrs
+                            .drain(..)
+                            .map(|(k, v)| {
+                                let vo = v.and_then(|bytes| {
+                                    if bytes.len() <= 128 {
+                                        Some(bytes_to_box_str(&bytes))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                (k, vo)
+                            })
+                            .collect();
+                        let elem_idx = to_u32(self.out.dom_elements.len());
+                        let parent = self.open_elements.last().copied();
+                        self.out.dom_elements.push(super::HtmlDomElement {
+                            tag: tag_lower.clone(),
+                            parent,
+                            id: id_opt,
+                            classes,
+                            attrs,
+                            before_script_index,
+                        });
+                        if !self.self_closing && !is_void_html_element(&tag_lower) {
+                            self.open_elements.push(elem_idx);
+                        }
+                    }
                 }
 
                 match self.tracked_tag {
@@ -418,6 +504,16 @@ impl Emitter for ScriptEmitter<'_> {
                     self.finalize_open_script(self.current_taglike_start, self.position);
                 } else if self.tag_name.eq_ignore_ascii_case(b"template") {
                     self.template_depth = self.template_depth.saturating_sub(1);
+                } else if self.template_depth == 0 && !self.tag_name.is_empty() {
+                    let close_lower = String::from_utf8_lossy(&self.tag_name).to_ascii_lowercase();
+                    if let Some(pos) = self.open_elements.iter().rposition(|&idx| {
+                        self.out
+                            .dom_elements
+                            .get(idx as usize)
+                            .is_some_and(|el| el.tag.as_ref() == close_lower.as_str())
+                    }) {
+                        self.open_elements.truncate(pos);
+                    }
                 }
                 self.last_start_tag.clear();
                 None
@@ -437,8 +533,6 @@ impl Emitter for ScriptEmitter<'_> {
     fn emit_current_doctype(&mut self) {}
     #[inline]
     fn emit_current_processing_instruction(&mut self) {}
-    #[inline]
-    fn set_self_closing(&mut self) {}
     #[inline]
     fn set_force_quirks(&mut self) {}
 
@@ -496,6 +590,19 @@ impl Emitter for ScriptEmitter<'_> {
             self.id_val.extend_from_slice(s);
             return;
         }
+        if self.tracked_attr == TrackedAttr::Class {
+            self.class_val.extend_from_slice(s);
+            return;
+        }
+        if let TrackedAttr::Other(idx) = self.tracked_attr
+            && let Some((_, val)) = self.elem_attrs.get_mut(idx)
+        {
+            let buf = val.get_or_insert_with(Vec::new);
+            if buf.len() <= 128 {
+                buf.extend_from_slice(s);
+            }
+            return;
+        }
         match (self.tracked_tag, self.tracked_attr) {
             (TrackedTag::Script, TrackedAttr::Src) => {
                 self.script_attrs.src.extend_from_slice(s);
@@ -538,4 +645,28 @@ impl Emitter for ScriptEmitter<'_> {
     fn move_position(&mut self, offset: isize) {
         self.position = self.position.saturating_add_signed(offset);
     }
+
+    #[inline]
+    fn set_self_closing(&mut self) {
+        self.self_closing = true;
+    }
+}
+
+fn is_void_html_element(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+    )
 }

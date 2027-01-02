@@ -40,12 +40,20 @@ pub(super) fn generalize_demanded_object_fields(
             changed = true;
         } else if let Ty::Callable(mut c) = store.get(p.ty).clone()
             && c.call_sigs.len() == 1
-            && matches!(store.get(c.call_sigs[0].ret), Ty::Unknown | Ty::Dynamic(_))
-            && let Some(tp) = alloc_tp(store)
         {
-            c.call_sigs[0].ret = tp;
-            p.ty = store.callable(c);
-            changed = true;
+            if matches!(store.get(c.call_sigs[0].ret), Ty::Unknown | Ty::Dynamic(_))
+                && let Some(tp) = alloc_tp(store)
+            {
+                c.call_sigs[0].ret = tp;
+                p.ty = store.callable(c);
+                changed = true;
+            } else if let Some(nested_ret) =
+                generalize_demanded_object_fields(store, c.call_sigs[0].ret, alloc_tp, &[])
+            {
+                c.call_sigs[0].ret = nested_ret;
+                p.ty = store.callable(c);
+                changed = true;
+            }
         }
     }
     for fname in extra_fields {

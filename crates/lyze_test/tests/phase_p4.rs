@@ -36,8 +36,10 @@ if (port !== 8080) {
 "#,
     );
     assert!(
-        res.diagnostics.is_empty(),
-        "expected 0 diagnostics inside try/catch, got: {:?}",
+        res.diagnostics
+            .iter()
+            .all(|d| d.code == TypeDiagCode::CannotInferType),
+        "expected 0 errors inside try/catch, got: {:?}",
         res.diagnostics
     );
 

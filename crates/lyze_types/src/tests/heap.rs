@@ -7,7 +7,10 @@ fn wave_a_guarded_bigint_and_default_param_no_false_always_throws() {
         InferOptions::default(),
     );
     assert!(
-        res_div.diagnostics.is_empty(),
+        res_div
+            .diagnostics
+            .iter()
+            .all(|d| d.code == TypeDiagCode::CannotInferType),
         "guardedBigIntDiv(0n) should not throw: {:?}",
         res_div.diagnostics
     );

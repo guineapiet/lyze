@@ -132,8 +132,8 @@ fn r2_callable_proxy_is_callable() {
         InferOptions::default(),
     );
     assert!(
-        res.diagnostics.is_empty(),
-        "expected callable Proxy to produce no diagnostics, got: {:?}",
+        res.diagnostics.iter().all(|d| d.code.is_warning()),
+        "expected callable Proxy to produce no errors, got: {:?}",
         res.diagnostics
     );
 }

@@ -25,11 +25,7 @@ impl<'a> InferCtx<'a> {
         base_tp: u8,
         reserved_prov: &[(BindingId, usize, u8)],
     ) -> (u8, u8) {
-        if self.options.strict
-            || func.is_generator
-            || has_body_expected_ret
-            || func.params.len() > 16
-            || base_tp >= 200
+        if self.options.strict || has_body_expected_ret || func.params.len() > 16 || base_tp >= 200
         {
             return (0, 0);
         }
@@ -135,7 +131,11 @@ impl<'a> InferCtx<'a> {
                 hof_callable_indices.push(i);
                 continue;
             }
-            if matches!(self.store.get(p_ty), Ty::Object(_))
+            let non_null_obj = {
+                let stripped = self.store.remove_nullish(p_ty);
+                matches!(self.store.get(stripped), Ty::Object(_))
+            };
+            if non_null_obj
                 && let Some(b) = p.binding
                 && let Some(entry) = entries.iter().find(|e| e.binding == b)
                 && !entry.has_unguarded_dynamic_use
@@ -177,13 +177,19 @@ impl<'a> InferCtx<'a> {
             && !sum.has_opaque_return
         {
             let mut trial_eval_args = eval_args.clone();
-            let mut trials: Vec<(usize, BindingId, TypeId, TypeId)> = Vec::new();
+            let mut trials: Vec<(usize, BindingId, TypeId, TypeId, bool)> = Vec::new();
             for (i, b, p_ty) in hof_object_candidates {
+                let had_null = self.store.is_nullable(p_ty);
+                let obj_only = if had_null {
+                    self.store.remove_nullish(p_ty)
+                } else {
+                    p_ty
+                };
                 if let Some(gen_obj) =
-                    generalize_demanded_object_fields(&mut self.store, p_ty, &mut alloc_tp, &[])
+                    generalize_demanded_object_fields(&mut self.store, obj_only, &mut alloc_tp, &[])
                 {
                     trial_eval_args[i] = gen_obj;
-                    trials.push((i, b, p_ty, gen_obj));
+                    trials.push((i, b, obj_only, gen_obj, had_null));
                 }
             }
             if !trials.is_empty() {
@@ -191,7 +197,7 @@ impl<'a> InferCtx<'a> {
                 if self.store.contains_type_param(trial_res.ret) {
                     let mut ret_tps = FxHashSet::default();
                     collect_tp_ids(&self.store, trial_res.ret, &mut ret_tps, 0);
-                    for (i, b, orig_ty, gen_ty) in trials {
+                    for (i, b, orig_ty, gen_ty, had_null) in trials {
                         if let Ty::Object(mut obj) = self.store.get(gen_ty).clone()
                             && let Ty::Object(orig_obj) = self.store.get(orig_ty).clone()
                         {
@@ -209,7 +215,12 @@ impl<'a> InferCtx<'a> {
                                 }
                             }
                             if kept_any {
-                                let final_obj = self.store.intern(Ty::Object(obj));
+                                let final_obj_only = self.store.intern(Ty::Object(obj));
+                                let final_obj = if had_null {
+                                    self.store.union([final_obj_only, TypeStore::NULL])
+                                } else {
+                                    final_obj_only
+                                };
                                 any_allocated = true;
                                 params[i].ty = final_obj;
                                 eval_args[i] = final_obj;
@@ -259,21 +270,43 @@ impl<'a> InferCtx<'a> {
             return (0, 0);
         }
 
-        if let Some(sum) = summary.as_deref()
+        if !func.is_generator
+            && let Some(sum) = summary.as_deref()
             && !sum.has_opaque_return
             && !(matches!(self.store.get(*ret), Ty::Callable(_))
                 && self.store.contains_type_param(*ret))
         {
             let eval_res = eval_fn_summary(&mut self.store, sum, &eval_args, 0);
-            if !matches!(self.store.get(eval_res.ret), Ty::Unknown | Ty::Never)
-                && (self.store.contains_type_param(eval_res.ret)
-                    || !self.store.contains_epistemic_taint(eval_res.ret))
+            let mut ret_parts = Vec::new();
+            if !matches!(self.store.get(eval_res.ret), Ty::Unknown | Ty::Never) {
+                ret_parts.push(eval_res.ret);
+            }
+            for (i, p) in params.iter().enumerate() {
+                if p.optional && i < eval_args.len() {
+                    let mut undef_args = eval_args.clone();
+                    undef_args[i] = TypeStore::UNDEFINED;
+                    let undef_res = eval_fn_summary(&mut self.store, sum, &undef_args, 0);
+                    if !matches!(self.store.get(undef_res.ret), Ty::Unknown | Ty::Never)
+                        && !ret_parts.contains(&undef_res.ret)
+                    {
+                        ret_parts.push(undef_res.ret);
+                    }
+                }
+            }
+            let combined_ret = if ret_parts.is_empty() {
+                eval_res.ret
+            } else {
+                self.store.union(ret_parts)
+            };
+            if !matches!(self.store.get(combined_ret), Ty::Unknown | Ty::Never)
+                && (self.store.contains_type_param(combined_ret)
+                    || !self.store.contains_epistemic_taint(combined_ret))
             {
                 *ret = if func.is_async {
-                    let inner = self.store.awaited(eval_res.ret);
+                    let inner = self.store.awaited(combined_ret);
                     self.store.promise(inner)
                 } else {
-                    eval_res.ret
+                    combined_ret
                 };
             }
         }

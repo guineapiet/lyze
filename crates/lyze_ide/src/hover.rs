@@ -5,6 +5,9 @@ use lyze_resolve::{ResolutionResult, ResolveMode, resolve_specifier};
 use lyze_types::{CallThrowInfo, FnSig, Ty, TypeId, TypeStore};
 
 use crate::html_ide::{find_html_js_script_at, hover_html_attr_or_importmap};
+use crate::suggested_narrow::{
+    format_suggested_hover_note, suggest_for_unit_binding, suggest_for_unit_expr,
+};
 use crate::util::{
     append_jsdoc, binding_kind_label, env_kind_for_file, fn_domain_throw_names, fn_reject_names,
     format_fn_sig_param_ty, lookup_binding_jsdoc, span_contains, span_len,
@@ -153,14 +156,21 @@ fn hover_in_unit(
     offset: u32,
 ) -> Option<HoverResult> {
     let local = offset.saturating_sub(unit.base_offset);
-    let mut best: Option<(u32, HoverResult, Option<BindingId>)> = None;
+    let mut best: Option<(
+        u32,
+        HoverResult,
+        Option<BindingId>,
+        Option<lyze_hir::ExprId>,
+    )> = None;
 
     for (idx, &span) in unit.source_map.binding_spans.iter().enumerate() {
         if !span_contains(span, local) {
             continue;
         }
         let len = span_len(span);
-        if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
+        if best
+            .as_ref()
+            .is_none_or(|(best_len, _, _, _)| len < *best_len)
             && let (Some(binding), Some(&life_ty)) = (
                 unit.hir.bindings.get(idx),
                 unit.inference.binding_types.get(idx),
@@ -187,6 +197,7 @@ fn hover_in_unit(
                     span: span.offset_by(unit.base_offset),
                 },
                 Some(BindingId(idx as u32)),
+                None,
             ));
         }
     }
@@ -198,7 +209,9 @@ fn hover_in_unit(
             continue;
         }
         let len = span_len(span);
-        if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
+        if best
+            .as_ref()
+            .is_none_or(|(best_len, _, _, _)| len < *best_len)
             && let Some(ref_data) = unit.hir.references.get(idx)
         {
             if let Some(bid) = ref_data.resolved {
@@ -232,6 +245,7 @@ fn hover_in_unit(
                             span: span.offset_by(unit.base_offset),
                         },
                         Some(bid),
+                        expr_idx.map(|i| lyze_hir::ExprId(i as u32)),
                     ));
                 }
             } else {
@@ -271,6 +285,7 @@ fn hover_in_unit(
                             span: span.offset_by(unit.base_offset),
                         },
                         None,
+                        expr_idx.map(|i| lyze_hir::ExprId(i as u32)),
                     ));
                 }
             }
@@ -282,7 +297,9 @@ fn hover_in_unit(
             continue;
         }
         let len = span_len(span);
-        if best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len)
+        if best
+            .as_ref()
+            .is_none_or(|(best_len, _, _, _)| len < *best_len)
             && let Some(&ty) = unit.inference.expr_types.get(idx)
         {
             let display = display_ty_for_hover(&unit.inference.store, ty);
@@ -342,6 +359,7 @@ fn hover_in_unit(
                     span: span.offset_by(unit.base_offset),
                 },
                 None,
+                Some(lyze_hir::ExprId(idx as u32)),
             ));
         }
     }
@@ -349,7 +367,7 @@ fn hover_in_unit(
     if let Some(member_hover) = hover_class_member(unit, local)
         && best
             .as_ref()
-            .is_none_or(|(best_len, _, _)| span_len(member_hover.span) <= *best_len)
+            .is_none_or(|(best_len, _, _, _)| span_len(member_hover.span) <= *best_len)
     {
         return Some(member_hover);
     }
@@ -360,10 +378,21 @@ fn hover_in_unit(
         return Some(import_hover);
     }
 
-    best.map(|(_, mut res, bid)| {
+    best.map(|(_, mut res, bid, expr_id)| {
         if let Some(bid) = bid {
             let jsdoc = lookup_binding_jsdoc(db, file, &unit.hir, bid);
             append_jsdoc(&mut res.contents, jsdoc.as_ref());
+        }
+        let suggested = bid
+            .map(|b| suggest_for_unit_binding(unit, b, include_dom))
+            .filter(|c| !c.is_empty())
+            .or_else(|| {
+                expr_id
+                    .map(|e| suggest_for_unit_expr(unit, e, include_dom))
+                    .filter(|c| !c.is_empty())
+            });
+        if let Some(cands) = suggested {
+            res.contents.push_str(&format_suggested_hover_note(&cands));
         }
         res
     })

@@ -3,6 +3,9 @@ use lyze_db::{Db, FileKind, SourceFile};
 use lyze_hir::{BindingId, ClassData, FunctionData, Pattern, Stmt, TextSpan};
 use lyze_types::{FnSig, Ty, TypeId, TypeStore};
 
+use crate::code_actions_suggested::{
+    collect_suggested_param_actions, find_decl_line_start, has_leading_jsdoc,
+};
 use crate::code_actions_validate::{certify_code_action, fix_wrap_try_catch_hir};
 use crate::html_ide::find_html_js_script_at;
 use crate::util::{
@@ -41,6 +44,7 @@ pub(crate) fn code_actions(
     }
 
     if let Some(u) = unit {
+        collect_suggested_param_actions(db, file, text, u, range, &mut actions);
         collect_jsdoc_refactors(text, u, range, &mut actions);
     }
 
@@ -704,26 +708,6 @@ fn lookup_member_ty(
         _ => None,
     }?;
     lyze_types::lookup_member_on_type(store, inst_ty, name)
-}
-
-fn find_decl_line_start(text: &str, offset: u32) -> usize {
-    let bytes = text.as_bytes();
-    let mut pos = (offset as usize).min(bytes.len());
-    while pos > 0 && bytes[pos - 1] != b'\n' {
-        pos -= 1;
-    }
-    pos
-}
-
-fn has_leading_jsdoc(text: &str, decl_line_start: usize) -> bool {
-    let prefix = text[..decl_line_start].trim_end();
-    if !prefix.ends_with("*/") {
-        return false;
-    }
-    let Some(open) = prefix.rfind("/**") else {
-        return false;
-    };
-    !prefix[open..].contains("/*\n")
 }
 
 fn build_jsdoc_action(

@@ -1,8 +1,9 @@
 mod array;
+mod collections;
 
 use lyze_hir::{Expr, ExprId};
 
-use crate::heap::{AllocId, ArrayFact, CollectionFact, HeapFact, KeyLit, KeyWitness, ShapeFact};
+use crate::heap::{AllocId, ArrayFact, HeapFact, KeyLit, KeyWitness, ShapeFact};
 use crate::summary::{CallThrowInfo, ThrowState, eval_fn_summary_with_this};
 use crate::ty::{Ty, TypeId, TypeStore};
 
@@ -212,6 +213,20 @@ impl<'a> InferCtx<'a> {
                     af.invalidate_len();
                 }
                 self.bump_heap_rev(env, alloc);
+            } else if matches!(prop, "pop" | "shift")
+                && args.is_empty()
+                && let Some((pid, HeapFact::Array(mut af))) = self.pending_expr_fact.take()
+                && pid == receiver
+                && af.pop_or_shift()
+                && let Ty::Array(elem) = self.store.get(recv_ty).clone()
+                && elem != TypeStore::NEVER
+            {
+                if let Some(mty) =
+                    crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, prop)
+                {
+                    self.record_expr(callee, mty);
+                }
+                return Some(elem);
             }
         }
 
@@ -432,14 +447,52 @@ impl<'a> InferCtx<'a> {
 
         if prop == "split"
             && let Some(sd) = self.store.as_str_domain(recv_ty)
-            && let Some(&delim_expr) = args.first()
+            && !matches!(
+                &self.hir.exprs[expr_id.0 as usize],
+                Expr::Call { args: call_args, .. }
+                    if call_args.iter().any(|a| a.is_spread())
+            )
         {
-            let delim_ty = self.infer_expr(delim_expr, env, None);
-            if let Ty::StringLiteral(delim) = self.store.get(delim_ty).clone() {
-                let fact = ArrayFact::from_split(&sd, &delim);
-                self.pending_expr_fact = Some((expr_id, HeapFact::Array(fact)));
+            if args.is_empty() {
+                self.pending_expr_fact = Some((expr_id, HeapFact::Array(ArrayFact::literal(1))));
+                if let Some(mty) =
+                    crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, prop)
+                {
+                    self.record_expr(callee, mty);
+                }
+                return Some(self.store.array(TypeStore::STRING));
             }
-            return Some(self.store.array(TypeStore::STRING));
+            if args.len() == 1 {
+                let delim_ty = self.infer_expr(args[0], env, None);
+                match self.store.get(delim_ty).clone() {
+                    Ty::StringLiteral(delim) => {
+                        let fact = ArrayFact::from_split(&sd, &delim);
+                        self.pending_expr_fact = Some((expr_id, HeapFact::Array(fact)));
+                    }
+                    Ty::RefinedString(d)
+                        if d.len.min_bound().is_some_and(|b| {
+                            matches!(b.val, crate::domain::BoundVal::Finite(bits) if f64::from_bits(bits) >= 1.0)
+                        }) => {
+                        let fact = ArrayFact {
+                            dense: true,
+                            len: crate::domain::NumDomain::range(
+                                crate::domain::Bound::finite(1.0, true),
+                                crate::domain::Bound::pos_inf(false),
+                                true,
+                                crate::domain::NanState::Absent,
+                            ),
+                        };
+                        self.pending_expr_fact = Some((expr_id, HeapFact::Array(fact)));
+                    }
+                    _ => {}
+                }
+                if let Some(mty) =
+                    crate::builtins::lookup_member_on_type(&mut self.store, recv_ty, prop)
+                {
+                    self.record_expr(callee, mty);
+                }
+                return Some(self.store.array(TypeStore::STRING));
+            }
         }
 
         None
@@ -731,63 +784,6 @@ impl<'a> InferCtx<'a> {
                     );
                 }
             }
-        }
-    }
-
-    fn is_readonly_builtin_call(&self, callee: ExprId) -> bool {
-        let Expr::Member { object, prop, .. } = &self.hir.exprs[callee.0 as usize] else {
-            return false;
-        };
-        let Expr::Ident { ref_id } = &self.hir.exprs[object.0 as usize] else {
-            return false;
-        };
-        let r = &self.hir.references[ref_id.0 as usize];
-        if r.resolved.is_some() {
-            return false;
-        }
-        match r.name.as_ref() {
-            "Object" => matches!(
-                prop.as_ref(),
-                "keys"
-                    | "values"
-                    | "entries"
-                    | "is"
-                    | "hasOwn"
-                    | "isFrozen"
-                    | "isSealed"
-                    | "isExtensible"
-                    | "getPrototypeOf"
-                    | "getOwnPropertyNames"
-                    | "getOwnPropertyDescriptor"
-                    | "getOwnPropertySymbols"
-            ),
-            "Array" => prop.as_ref() == "isArray",
-            "JSON" => prop.as_ref() == "stringify",
-            "Reflect" => matches!(prop.as_ref(), "has" | "get" | "ownKeys"),
-            _ => false,
-        }
-    }
-
-    pub(super) fn alloc_new_collection(
-        &self,
-        ctor_name: &str,
-        args: &[ExprId],
-        env: &mut FlowEnv,
-    ) -> Option<HeapFact> {
-        match ctor_name {
-            "Map" => Some(HeapFact::Collection(CollectionFact::new_map())),
-            "Set" => Some(HeapFact::Collection(CollectionFact::new_set())),
-            "Array" => {
-                if let Some(&arg0) = args.first()
-                    && args.len() == 1
-                    && let Some(nd) = self.store.as_num_domain(self.expr_types[arg0.0 as usize])
-                {
-                    return Some(HeapFact::Array(ArrayFact::sparse(nd)));
-                }
-                let _ = env;
-                Some(HeapFact::Array(ArrayFact::literal(args.len())))
-            }
-            _ => None,
         }
     }
 }

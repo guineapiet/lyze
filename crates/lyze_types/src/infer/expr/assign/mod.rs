@@ -60,10 +60,32 @@ impl<'a> InferCtx<'a> {
             &target,
             AssignTarget::Member { prop, .. } if lifecycle::is_event_handler_prop(prop)
         );
+        let mut pre_inferred_member_obj: Option<TypeId> = None;
         let val_ty = if is_on_handler
             && let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
         {
-            let ty = self.infer_entrypoint_function(&func, env);
+            let ctx_sig = if let AssignTarget::Member { object, ref prop } = target {
+                let obj_ty = self.infer_expr(object, env, None);
+                pre_inferred_member_obj = Some(obj_ty);
+                crate::builtins::lookup_member_on_type(&mut self.store, obj_ty, prop).and_then(
+                    |prop_ty| {
+                        let non_null = self.store.remove_nullish(prop_ty);
+                        match self.store.get(non_null) {
+                            Ty::Callable(c) if c.call_sigs.len() == 1 => {
+                                let mut sig = c.call_sigs[0].clone();
+                                if let Some(p0) = sig.params.first_mut() {
+                                    p0.ty = self.specialize_dom_event_for_receiver(obj_ty, p0.ty);
+                                }
+                                Some(sig)
+                            }
+                            _ => None,
+                        }
+                    },
+                )
+            } else {
+                None
+            };
+            let ty = self.infer_entrypoint_function(&func, env, ctx_sig.as_ref());
             self.record_expr(value, ty)
         } else if let Expr::Function(func) = self.hir.exprs[value.0 as usize].clone()
             && let Some(jsdoc) = self
@@ -384,24 +406,42 @@ impl<'a> InferCtx<'a> {
                         {
                             let mut new_members = Vec::with_capacity(members.len());
                             let mut changed = false;
+                            let can_replace_nullish = !self.options.strict
+                                && op == AssignOp::Assign
+                                && !self.store.is_nullable(widened)
+                                && widened != TypeStore::UNKNOWN;
                             for m in members {
-                                let updated_m = self.store.merge_object_prop(m, &prop, widened);
+                                let updated_m = if can_replace_nullish
+                                    && let Ty::Object(mut o) = self.store.get(m).clone()
+                                    && let Some(p) =
+                                        o.properties.iter_mut().find(|p| p.name == prop)
+                                    && matches!(self.store.get(p.ty), Ty::Null | Ty::Undefined)
+                                {
+                                    p.ty = widened;
+                                    p.optional = false;
+                                    self.store.intern(Ty::Object(o))
+                                } else {
+                                    self.store.merge_object_prop(m, &prop, widened)
+                                };
                                 if updated_m != m {
                                     changed = true;
                                 }
                                 new_members.push(updated_m);
                             }
+                            if op == AssignOp::Assign
+                                && matches!(self.store.get(val_ty), Ty::Array(e) if *e == TypeStore::NEVER)
+                            {
+                                self.empty_arr_obj_props.insert((b, prop.clone()));
+                            }
                             if changed {
                                 let updated = self.store.union(new_members);
                                 if updated != obj_ty {
+                                    self.assign_binding_both(env, b, updated);
                                     if matches!(
                                         self.hir.bindings[b.0 as usize].kind,
                                         lyze_hir::BindingKind::Const
                                     ) {
-                                        self.define_binding_both(env, b, updated);
                                         self.record_expr(object, updated);
-                                    } else {
-                                        self.assign_binding_both(env, b, updated);
                                     }
                                 }
                             }
@@ -506,7 +546,8 @@ impl<'a> InferCtx<'a> {
                         }
                     }
                 } else {
-                    let obj_ty = self.infer_expr(object, env, None);
+                    let obj_ty = pre_inferred_member_obj
+                        .unwrap_or_else(|| self.infer_expr(object, env, None));
                     self.check_member_visibility(expr_id, obj_ty, &prop);
                     if self.check_readonly_write(expr_id, object, &prop, obj_ty, env) {
                         return val_ty;

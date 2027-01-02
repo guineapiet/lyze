@@ -120,7 +120,9 @@ impl TypeStore {
                 }
             }
             Ty::Dynamic(_) if jsdoc => "any".to_string(),
-            Ty::Dynamic(DynamicReason::UnannotatedParam) => "any /* unannotated */".to_string(),
+            Ty::Dynamic(DynamicReason::UnannotatedParam) => {
+                "unknown /* cannot infer */".to_string()
+            }
             Ty::Dynamic(DynamicReason::UnsupportedDts) => "any /* unmodeled .d.ts */".to_string(),
             Ty::Dynamic(DynamicReason::ExternalUrl) => "any /* external URL */".to_string(),
             Ty::Dynamic(DynamicReason::OpenProperty) => "any /* open property */".to_string(),

@@ -747,7 +747,7 @@ impl<'a> InferCtx<'a> {
                 TypeStore::BOOLEAN
             }
             BinaryOp::In => {
-                if let Some(t) = self.check_in_rhs(expr_id, r_ty, env) {
+                if let Some(t) = self.check_in_rhs(expr_id, right, r_ty, env) {
                     t
                 } else {
                     TypeStore::BOOLEAN

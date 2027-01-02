@@ -51,7 +51,12 @@ function run(cond, x) {
 run(true, 2);
 "#;
     let diags = check_js(src);
-    assert!(diags.is_empty(), "expected 0 errors, got: {diags:?}");
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.code == TypeDiagCode::CannotInferType),
+        "expected 0 errors, got: {diags:?}"
+    );
 
     let labeled_block = r#"
 function f(flag) {

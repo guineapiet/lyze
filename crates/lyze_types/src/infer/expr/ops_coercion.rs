@@ -100,6 +100,7 @@ impl<'a> InferCtx<'a> {
     pub(super) fn check_in_rhs(
         &mut self,
         expr_id: ExprId,
+        right: ExprId,
         rhs: TypeId,
         _env: &FlowEnv,
     ) -> Option<TypeId> {
@@ -111,6 +112,16 @@ impl<'a> InferCtx<'a> {
                     self.store.display(rhs)
                 ),
             ));
+        }
+        if self.is_unconditional_entry_flow()
+            && !self.options.strict
+            && let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[right.0 as usize]
+            && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
+            && let Some(frame) = self.param_demand_stack.last_mut()
+            && let Some(entry) = frame.entries.iter_mut().find(|e| e.binding == b)
+            && entry.demanded_ty.is_none()
+        {
+            entry.demanded_ty = Some(self.store.open_object(Vec::new(), None, None));
         }
         None
     }

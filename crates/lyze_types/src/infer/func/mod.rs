@@ -4,9 +4,11 @@ use crate::ty::{ArityMode, FnCallKind, FnSig, Ty, TypeId, TypeStore};
 
 use super::{FlowEnv, InferCtx, TypeDiagCode};
 
+mod body_hydrate;
 mod param_array_demands;
 mod param_chain_demands;
 mod param_demands;
+mod param_early_return;
 mod param_loop_demands;
 mod param_row_demands;
 mod params;
@@ -103,8 +105,9 @@ impl<'a> InferCtx<'a> {
         &mut self,
         func: &FunctionData,
         env: &FlowEnv,
+        contextual_sig: Option<&FnSig>,
     ) -> TypeId {
-        self.infer_function_inner(func, env, None, None, false, false, true, false)
+        self.infer_function_inner(func, env, contextual_sig, None, false, false, true, false)
     }
 
     pub(super) fn infer_function(
@@ -543,6 +546,11 @@ impl<'a> InferCtx<'a> {
             );
         }
         let mut summary_box = Some(std::sync::Arc::new(summary));
+        let chain_nodes_snapshot = self
+            .chain_demand_stack
+            .last()
+            .map(|f| f.nodes.clone())
+            .unwrap_or_default();
         let demand_entries =
             self.apply_param_demands_on_exit(&mut params, &mut rest_param, summary_box.as_deref());
         if let Some(b) = func.name {
@@ -722,6 +730,43 @@ impl<'a> InferCtx<'a> {
 
         if pushed_jsdoc_this {
             self.this_stack.pop();
+        }
+        self.hydrate_fn_body_after_generalize(func, &params, &chain_nodes_snapshot);
+        if !self.suppress_diagnostics && !self.options.interface_only && !self.options.strict {
+            let diag_expr = func
+                .expr_body
+                .or_else(|| {
+                    func.body
+                        .first()
+                        .and_then(|&sid| match self.hir.stmts[sid.0 as usize] {
+                            lyze_hir::Stmt::Return(Some(e)) | lyze_hir::Stmt::Expr(e) => Some(e),
+                            _ => None,
+                        })
+                })
+                .unwrap_or(lyze_hir::ExprId(0));
+            let mut non_rest_idx = 0usize;
+            for p in &func.params {
+                if p.is_rest {
+                    continue;
+                }
+                if let (Some(b), Some(pt)) = (p.binding, params.get(non_rest_idx))
+                    && self.store.contains_dynamic_param(pt.ty)
+                    && !self
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.code == TypeDiagCode::CannotInferType && d.binding == Some(b))
+                {
+                    let name = self.hir.bindings[b.0 as usize].name.clone();
+                    self.emit_binding(
+                        TypeDiagCode::CannotInferType,
+                        b,
+                        diag_expr,
+                        format!("Could not infer a type for parameter `{name}`"),
+                        Some(format!("Add a JSDoc `@param {{...}} {name}` annotation")),
+                    );
+                }
+                non_rest_idx += 1;
+            }
         }
         self.pop_template_scope(fn_templates);
         self.store.function(FnSig {

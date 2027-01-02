@@ -28,6 +28,7 @@ pub enum TypeDiagCode {
     CertifiedVarianceViolation,
     CertifiedOobAccess,
     CertifiedClassInvariant,
+    CannotInferType,
 }
 
 impl TypeDiagCode {
@@ -58,6 +59,7 @@ impl TypeDiagCode {
             Self::CertifiedVarianceViolation => "certified-variance-violation",
             Self::CertifiedOobAccess => "certified-oob-access",
             Self::CertifiedClassInvariant => "certified-class-invariant",
+            Self::CannotInferType => "cannot-infer-type",
         }
     }
 
@@ -69,6 +71,7 @@ impl TypeDiagCode {
                 | Self::ImpossibleComparison
                 | Self::MayThrow
                 | Self::JsDocPrivateAccess
+                | Self::CannotInferType
         )
     }
 }
@@ -77,6 +80,7 @@ impl TypeDiagCode {
 pub struct TypeDiagnostic {
     pub code: TypeDiagCode,
     pub expr: ExprId,
+    pub binding: Option<lyze_hir::BindingId>,
     pub message: String,
     pub help: Option<String>,
 }

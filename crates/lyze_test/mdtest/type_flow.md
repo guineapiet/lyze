@@ -41,7 +41,10 @@ export { r, roll, buildUrl };
 ## Slice 3 — Polymorphic add, divide, and 3-state throws
 
 ```js
-export const add = (a, b) => a + b;
+export const add = (
+  a, // warning[cannot-infer-type]: parameter `a`
+  b, // warning[cannot-infer-type]: parameter `b`
+) => a + b;
 export const a1 = add(Math.random(), 5); // revealed: number ([5, 6))
 export const a2 = add("id_", 42); // revealed: "id_42"
 add(10n, 1); // error[always-throws]: TypeError

@@ -286,7 +286,7 @@ export const u = { id: 1 };
 ## Named function and class expressions are not unused
 
 ```js
-export const fn = function helper(n) {
+export const fn = function helper(n) { // warning[cannot-infer-type]: parameter
   return n + 1;
 };
 export const Cls = class Inner {

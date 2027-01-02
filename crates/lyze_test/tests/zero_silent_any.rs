@@ -571,11 +571,101 @@ function f(m) {
     return m.x;
 }
 console.log(f());
+console.log(f({ x: "hello" }));
 "#;
     assert!(
         check_js(good).is_empty(),
         "unexpected errors: {:?}",
         check_js(good)
+    );
+
+    let sig_src =
+        "export function f(m) {\n    if (m === undefined) return 0;\n    return m.x;\n}\n";
+    let mut db = RootDatabase::new();
+    let file = db.set_file(
+        PathBuf::from("/test_undef_guard.js"),
+        FileKind::Js,
+        Arc::<str>::from(sig_src),
+        Durability::LOW,
+    );
+    let hir = lyze_hir::unit_hir(&db, lyze_db::JsUnit::Standalone(file));
+    let res = lyze_types::infer_unit(&hir, &lyze_types::InferOptions::default());
+    let f_idx = hir
+        .bindings
+        .iter()
+        .position(|b| b.name.as_ref() == "f")
+        .expect("f binding");
+    let sig = res.store.display(res.binding_types[f_idx]);
+    assert!(
+        sig.contains("m?: { x: T1 }") && (sig.contains("0 | T1") || sig.contains("T1 | 0")),
+        "expected principal signature (m?: {{ x: T1 }}) => 0 | T1, got {sig}"
+    );
+    let (_, stats) = lyze_check::check_file_with_options_and_stats(
+        &db,
+        file,
+        CheckOptions {
+            strict: false,
+            strict_null: false,
+            strict_throws: false,
+            verify_invariants: true,
+            certified: false,
+        },
+    );
+    assert_eq!(stats.any, 0, "unexpected any taint: {stats:?}");
+
+    let bad_prim = r#"
+function f(m) {
+    if (m === undefined) return 0;
+    return m.x;
+}
+f(123);
+"#;
+    assert!(
+        check_js(bad_prim).iter().any(|d| d.0 == "type-mismatch"),
+        "expected type-mismatch for f(123), got {:?}",
+        check_js(bad_prim)
+    );
+
+    let bad_obj = r#"
+function f(m) {
+    if (m === undefined) return 0;
+    return m.x;
+}
+f({ y: 1 });
+"#;
+    assert!(
+        check_js(bad_obj).iter().any(|d| d.0 == "type-mismatch"),
+        "expected type-mismatch for f({{ y: 1 }}), got {:?}",
+        check_js(bad_obj)
+    );
+
+    let bad_ret = r#"
+function f(m) {
+    if (m === undefined) return 0;
+    return m.x;
+}
+/** @param {{ x: string } | undefined} u @returns {string} */
+export function badCaller(u) {
+    return f(u);
+}
+"#;
+    assert!(
+        check_js(bad_ret).iter().any(|d| d.0 == "type-mismatch"),
+        "expected type-mismatch because f(u) can return 0, got {:?}",
+        check_js(bad_ret)
+    );
+
+    let two_param = r#"
+export function twoParam(a, b) {
+    if (a === undefined) return 0;
+    return b.x;
+}
+export const okTwo = twoParam(undefined, 123);
+"#;
+    let two_diags = check_js(two_param);
+    assert!(
+        two_diags.iter().all(|d| d.0 != "type-mismatch"),
+        "twoParam(undefined, 123) must NOT fail by over-constraining b across a's early return, got {two_diags:?}"
     );
 }
 

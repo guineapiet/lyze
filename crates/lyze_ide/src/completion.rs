@@ -14,6 +14,10 @@ use crate::completion_scan::{
 use crate::html_ide::{
     collect_html_classic_globals, complete_html_script_src, find_html_js_script_at,
 };
+use crate::suggested_narrow::{
+    SuggestedCandidate, collect_demanded_member_names, collect_suggested_prop_providers,
+    is_candidate_eligible_ty, suggest_for_completion_receiver,
+};
 use crate::util::{env_kind_for_file, span_contains, span_len};
 use crate::{CheckOptions, CompletionItem, CompletionKind, stdlib_ide};
 
@@ -292,7 +296,8 @@ fn complete_in_js(
         };
         let repaired =
             infer_repaired_completion_unit(db, file, body_span, raw_text, local_offset, env);
-        let resolved: Option<(TypeStore, TypeId)> = match recv {
+        let recv_ref = &recv;
+        let resolved: Option<(TypeStore, TypeId)> = match recv_ref {
             CompletionReceiver::Chain(segments) => {
                 let (root_name, root_opt) = segments[0];
                 resolve_chain_root(root_name, local_offset, unit, repaired.as_ref(), env).and_then(
@@ -329,28 +334,32 @@ fn complete_in_js(
                             &u.hir,
                             &u.source_map,
                             &u.inference.expr_types,
-                            close_paren,
+                            *close_paren,
                         )
                         .map(|ty| (u.inference.store.clone(), ty))
                     })
                     .or_else(|| {
                         repaired.as_ref().and_then(|(hir, sm, inf)| {
-                            find_call_expr_type(hir, sm, &inf.expr_types, close_paren)
+                            find_call_expr_type(hir, sm, &inf.expr_types, *close_paren)
                                 .map(|ty| (inf.store.clone(), ty))
                         })
                     });
                 base.and_then(|(mut store, mut ty)| {
-                    if optional {
+                    if *optional {
                         ty = strip_nullish(&mut store, ty);
                     }
-                    let final_ty = walk_property_chain(&mut store, ty, &trailing, false)?;
+                    let final_ty = walk_property_chain(&mut store, ty, trailing, false)?;
                     Some((store, final_ty))
                 })
             }
         };
 
+        let mut ranked_items: Vec<(bool, usize, CompletionItem)> = Vec::new();
+        let mut need_suggested = true;
+
         if let Some((mut store, recv_ty)) = resolved {
             let recv_ty = strip_nullish(&mut store, recv_ty);
+            need_suggested = is_candidate_eligible_ty(&store, recv_ty);
             for (name, prop_ty) in list_properties(&mut store, recv_ty) {
                 if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
                     continue;
@@ -370,20 +379,151 @@ fn complete_in_js(
                     include_dom,
                 )
                 .map(str::to_string);
-                items.push(CompletionItem {
-                    label: name.to_string(),
-                    detail: Some(store.display(prop_ty)),
-                    kind,
-                    documentation,
-                });
+                ranked_items.push((
+                    false,
+                    usize::MAX,
+                    CompletionItem {
+                        label: name.to_string(),
+                        detail: Some(store.display(prop_ty)),
+                        kind,
+                        documentation,
+                    },
+                ));
             }
         }
 
-        items.sort_by(|a, b| {
-            let a_const = is_all_caps_const(&a.label);
-            let b_const = is_all_caps_const(&b.label);
-            a_const.cmp(&b_const).then_with(|| a.label.cmp(&b.label))
+        if need_suggested {
+            let demanded_source = match recv_ref {
+                CompletionReceiver::Chain(segments) if segments.len() == 1 => {
+                    let root_name = segments[0].0;
+                    unit.and_then(|u| {
+                        let bidx = u
+                            .hir
+                            .bindings
+                            .iter()
+                            .rposition(|b| b.name.as_ref() == root_name)?;
+                        Some(collect_demanded_member_names(
+                            &u.hir,
+                            lyze_hir::BindingId(bidx as u32),
+                        ))
+                    })
+                    .or_else(|| {
+                        repaired.as_ref().and_then(|(hir, _, _)| {
+                            let bidx = hir
+                                .bindings
+                                .iter()
+                                .rposition(|b| b.name.as_ref() == root_name)?;
+                            Some(collect_demanded_member_names(
+                                hir,
+                                lyze_hir::BindingId(bidx as u32),
+                            ))
+                        })
+                    })
+                }
+                _ => None,
+            };
+            if let Some(demanded) = demanded_source {
+                for (name, is_call) in demanded {
+                    if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+                        continue;
+                    }
+                    if !seen.insert(name.clone()) {
+                        continue;
+                    }
+                    ranked_items.push((
+                        false,
+                        usize::MAX,
+                        CompletionItem {
+                            label: name,
+                            detail: Some(if is_call {
+                                "(...args: unknown[]) => unknown".to_string()
+                            } else {
+                                "unknown".to_string()
+                            }),
+                            kind: if is_call {
+                                CompletionKind::Method
+                            } else {
+                                CompletionKind::Property
+                            },
+                            documentation: None,
+                        },
+                    ));
+                }
+            }
+
+            let suggested: Option<(TypeStore, Vec<SuggestedCandidate>)> = unit
+                .and_then(|u| {
+                    let mut st = u.inference.store.clone();
+                    let cands = suggest_for_completion_receiver(
+                        &u.hir,
+                        &u.source_map,
+                        &mut st,
+                        &u.inference.binding_types,
+                        &u.inference.expr_types,
+                        recv_ref,
+                        include_dom,
+                    );
+                    (!cands.is_empty()).then_some((st, cands))
+                })
+                .or_else(|| {
+                    repaired.as_ref().and_then(|(hir, sm, inf)| {
+                        let mut st = inf.store.clone();
+                        let cands = suggest_for_completion_receiver(
+                            hir,
+                            sm,
+                            &mut st,
+                            &inf.binding_types,
+                            &inf.expr_types,
+                            recv_ref,
+                            include_dom,
+                        );
+                        (!cands.is_empty()).then_some((st, cands))
+                    })
+                });
+
+            if let Some((mut store, cands)) = suggested {
+                let aggregated = collect_suggested_prop_providers(&mut store, &cands);
+                for (name, prop_ty, providers) in aggregated {
+                    if !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+                        continue;
+                    }
+                    if !seen.insert(name.clone()) {
+                        continue;
+                    }
+                    let count = providers.len();
+                    let prov_label = providers.join(" | ");
+                    let kind = match store.get(prop_ty) {
+                        Ty::Callable(_) => CompletionKind::Method,
+                        _ => CompletionKind::Property,
+                    };
+                    let documentation = cands.first().and_then(|c| {
+                        stdlib_ide::member_doc(&store, c.ty, &name, None, include_dom)
+                            .map(str::to_string)
+                    });
+                    ranked_items.push((
+                        true,
+                        count,
+                        CompletionItem {
+                            label: name,
+                            detail: Some(format!(
+                                "{} (suggested: {prov_label})",
+                                store.display(prop_ty)
+                            )),
+                            kind,
+                            documentation,
+                        },
+                    ));
+                }
+            }
+        }
+
+        ranked_items.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| is_all_caps_const(&a.2.label).cmp(&is_all_caps_const(&b.2.label)))
+                .then_with(|| a.2.label.cmp(&b.2.label))
         });
+        items.extend(ranked_items.into_iter().map(|(_, _, item)| item));
         return items;
     }
 

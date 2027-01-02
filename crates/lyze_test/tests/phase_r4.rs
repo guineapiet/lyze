@@ -191,7 +191,9 @@ export function run(geo, n) {
 "#;
     let (_hir, res) = infer_js(src, false);
     assert!(
-        res.diagnostics.is_empty(),
+        res.diagnostics
+            .iter()
+            .all(|d| d.code == TypeDiagCode::CannotInferType),
         "unexpected diagnostics: {:?}",
         res.diagnostics
     );

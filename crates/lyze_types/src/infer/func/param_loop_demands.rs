@@ -113,6 +113,7 @@ impl<'a> InferCtx<'a> {
             write_mark: self.write_log.len(),
             parent_unconditional: false,
             forwarded_sig: None,
+            nullish_early_return: None,
         });
         Some(param_b)
     }

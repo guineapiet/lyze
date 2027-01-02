@@ -169,6 +169,11 @@ impl<'a> InferCtx<'a> {
                 final_ty
             };
 
+            if let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
+                && let Some(dom_matches) = self.expr_html_dom_scope(init_expr)
+            {
+                self.binding_html_dom_matches.insert(*b, dom_matches);
+            }
             if annotated_ty.is_none()
                 && let (Pattern::Ident(b), Some(init_expr)) = (&decl.pattern, decl.init)
             {

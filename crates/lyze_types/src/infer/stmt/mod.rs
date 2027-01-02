@@ -237,6 +237,10 @@ impl<'a> InferCtx<'a> {
                 self.apply_condition_narrowing(test, true, &mut then_env);
                 self.apply_condition_narrowing(test, false, &mut else_env);
 
+                let pre_ret_len = self.return_stack.last().map_or(0, Vec::len);
+                let at_top = !self.suppress_diagnostics
+                    && self.cond_eval_depth == 0
+                    && self.in_try_catch_depth == 0;
                 self.branch_depth += 1;
                 self.cond_eval_depth += 1;
                 self.infer_stmt(consequent, &mut then_env);
@@ -245,6 +249,9 @@ impl<'a> InferCtx<'a> {
                 }
                 self.cond_eval_depth -= 1;
                 self.branch_depth -= 1;
+                if alternate.is_none() && at_top && then_env.terminated {
+                    self.note_if_nullish_early_return(test, pre_ret_len, env);
+                }
                 *env = then_env.join(&else_env, &mut self.store);
                 self.record_if_flag_implications(test, &then_env, &else_env, env);
                 self.promote_after_if_join(&pre_uninit, env);
@@ -340,6 +347,11 @@ impl<'a> InferCtx<'a> {
                     self.store.iterable_elem_ty(r_ty)
                 }
                 .unwrap_or(TypeStore::UNKNOWN);
+                if let Some(b) = binding
+                    && let Some(dom_matches) = self.expr_html_dom_scope(right)
+                {
+                    self.binding_html_dom_matches.insert(b, dom_matches);
+                }
                 let chain_elem_opt = self.upgrade_chain_for_of_bindings(right, is_await, env);
                 let eff_elem_ty = chain_elem_opt.unwrap_or(elem_ty);
                 if let Some(ref pat) = pattern {

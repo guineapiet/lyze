@@ -219,12 +219,18 @@ fn sloppy_dynamic_param_stays_dynamic_and_fails_certified() {
         "function sloppy(flag, x) {\n  if (flag) return x.toUpperCase();\n  return \"\";\n}\n";
     let sig = binding_sig(src, "sloppy");
     assert!(
-        sig.contains("any /* unannotated */"),
+        sig.contains("unknown /* cannot infer */"),
         "sloppy parameter must stay dynamic, got {sig}"
     );
     assert!(
         !sig.contains("T2"),
         "sloppy parameter must NOT generalize to T2, got {sig}"
+    );
+
+    let default_diags = check_js_with(src, default_opts());
+    assert!(
+        default_diags.iter().any(|(c, _)| c == "cannot-infer-type"),
+        "expected cannot-infer-type warning in default mode, got {default_diags:?}"
     );
 
     let cert_opts = CheckOptions {

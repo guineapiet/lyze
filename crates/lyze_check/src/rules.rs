@@ -312,13 +312,18 @@ pub(crate) fn push_type_diagnostics(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for diag in type_diags {
-        let span = source_map
-            .expr_spans
-            .get(diag.expr.0 as usize)
-            .copied()
+        let span = diag
+            .binding
+            .and_then(|b| source_map.binding_spans.get(b.0 as usize).copied())
+            .or_else(|| source_map.expr_spans.get(diag.expr.0 as usize).copied())
             .unwrap_or_else(|| TextSpan::new(0, 0))
             .offset_by(base_offset);
-        let severity = if diag.code == lyze_types::TypeDiagCode::JsDocPrivateAccess && strict {
+        let severity = if matches!(
+            diag.code,
+            lyze_types::TypeDiagCode::JsDocPrivateAccess
+                | lyze_types::TypeDiagCode::CannotInferType
+        ) && strict
+        {
             Severity::Error
         } else if diag.code.is_warning() {
             Severity::Warning

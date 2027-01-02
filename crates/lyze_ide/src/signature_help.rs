@@ -4,9 +4,14 @@ use lyze_check::InferredUnit;
 use lyze_db::{Db, FileKind, RootDatabase, SourceFile};
 use lyze_hir::{BindingId, ClassData, Expr, Stmt, html_script_body};
 use lyze_syntax::{count_top_level_commas, repair_unclosed_calls, scan_call_context};
-use lyze_types::{EnvKind, FnSig, Ty, TypeId, TypeStore, builtin_globals, list_properties};
+use lyze_types::{
+    EnvKind, FnSig, Ty, TypeId, TypeStore, builtin_globals, list_properties, lookup_member_on_type,
+};
 
 use crate::html_ide::find_html_js_script_at;
+use crate::suggested_narrow::{
+    is_placeholder_structural_sig, suggest_for_expr, suggest_for_unit_expr,
+};
 use crate::util::{
     env_kind_for_file, fn_domain_throw_names, fn_reject_names, format_fn_sig_param_ty,
     format_jsdoc_doc, lookup_binding_jsdoc,
@@ -82,13 +87,56 @@ fn find_hir_call_at(
     let &callee_ty = unit.inference.expr_types.get(callee_idx)?;
     let mut sigs = Vec::new();
     collect_fn_sigs(&unit.inference.store, callee_ty, &mut sigs);
+    let include_dom = stdlib_ide::include_dom_for_env(env);
+    if (sigs.is_empty() || is_placeholder_structural_sig(&unit.inference.store, &sigs))
+        && let Some(Expr::Member { object, prop, .. }) = unit.hir.exprs.get(callee_idx)
+    {
+        let cands = suggest_for_unit_expr(unit, *object, include_dom);
+        if !cands.is_empty() {
+            let mut sug_store = unit.inference.store.clone();
+            let mut sug_sigs: Vec<(String, FnSig, Option<String>)> = Vec::new();
+            for c in &cands {
+                if let Some(mty) = lookup_member_on_type(&mut sug_store, c.ty, prop) {
+                    let mut tmp = Vec::new();
+                    collect_fn_sigs(&sug_store, mty, &mut tmp);
+                    let mdoc = stdlib_ide::member_doc(&sug_store, c.ty, prop, None, include_dom)
+                        .map(str::to_string);
+                    for s in tmp {
+                        sug_sigs.push((c.label.clone(), s, mdoc.clone()));
+                    }
+                }
+            }
+            if !sug_sigs.is_empty() {
+                let active_parameter =
+                    count_top_level_commas(raw_text, callee_end as usize, local_offset as usize);
+                let active_signature = sug_sigs
+                    .iter()
+                    .position(|(_, s, _)| {
+                        s.params.len() > active_parameter as usize || s.rest_param.is_some()
+                    })
+                    .unwrap_or(0) as u32;
+                let signatures = sug_sigs
+                    .iter()
+                    .map(|(lbl, s, mdoc)| {
+                        let mut info = format_fn_sig_info(&sug_store, s, mdoc.as_ref());
+                        info.label.push_str(&format!(" (suggested: {lbl})"));
+                        info
+                    })
+                    .collect();
+                return Some(SignatureHelpResult {
+                    signatures,
+                    active_signature,
+                    active_parameter,
+                });
+            }
+        }
+    }
     if sigs.is_empty() {
         return None;
     }
 
     let active_parameter =
         count_top_level_commas(raw_text, callee_end as usize, local_offset as usize);
-    let include_dom = stdlib_ide::include_dom_for_env(env);
     let documentation = match unit.hir.exprs.get(callee_idx) {
         Some(Expr::Ident { ref_id }) => match unit.hir.references.get(ref_id.0 as usize) {
             Some(r) if r.resolved.is_some() => r.resolved.and_then(|binding| {
@@ -406,6 +454,73 @@ fn signature_help_in_js(
 
     let mut sigs = Vec::new();
     collect_fn_sigs(&store, current_ty, &mut sigs);
+    if (sigs.is_empty() || is_placeholder_structural_sig(&store, &sigs))
+        && parts.len() >= 2
+        && let Some(u) = unit
+    {
+        let include_dom = stdlib_ide::include_dom_for_env(env);
+        let prop = parts[parts.len() - 1];
+        let mut sug_store = u.inference.store.clone();
+        let recv_expr_opt = u.hir.exprs.iter().enumerate().find_map(|(idx, expr)| {
+            let Expr::Call { callee, .. } = expr else {
+                return None;
+            };
+            let call_span = u.source_map.expr_spans.get(idx)?;
+            if (open_paren_pos as u32) < call_span.start || (open_paren_pos as u32) >= call_span.end
+            {
+                return None;
+            }
+            match u.hir.exprs.get(callee.0 as usize) {
+                Some(Expr::Member { object, .. }) => Some(*object),
+                _ => None,
+            }
+        });
+        if let Some(recv_expr) = recv_expr_opt {
+            let cands = suggest_for_expr(
+                &u.hir,
+                &u.source_map,
+                &mut sug_store,
+                &u.inference.binding_types,
+                &u.inference.expr_types,
+                recv_expr,
+                include_dom,
+                0,
+            );
+            let mut sug_sigs: Vec<(String, FnSig, Option<String>)> = Vec::new();
+            for c in &cands {
+                if let Some(mty) = lookup_member_on_type(&mut sug_store, c.ty, prop) {
+                    let mut tmp = Vec::new();
+                    collect_fn_sigs(&sug_store, mty, &mut tmp);
+                    let mdoc = stdlib_ide::member_doc(&sug_store, c.ty, prop, None, include_dom)
+                        .map(str::to_string);
+                    for s in tmp {
+                        sug_sigs.push((c.label.clone(), s, mdoc.clone()));
+                    }
+                }
+            }
+            if !sug_sigs.is_empty() {
+                let active_signature = sug_sigs
+                    .iter()
+                    .position(|(_, s, _)| {
+                        s.params.len() > active_parameter as usize || s.rest_param.is_some()
+                    })
+                    .unwrap_or(0) as u32;
+                let signatures = sug_sigs
+                    .iter()
+                    .map(|(lbl, s, mdoc)| {
+                        let mut info = format_fn_sig_info(&sug_store, s, mdoc.as_ref());
+                        info.label.push_str(&format!(" (suggested: {lbl})"));
+                        info
+                    })
+                    .collect();
+                return Some(SignatureHelpResult {
+                    signatures,
+                    active_signature,
+                    active_parameter,
+                });
+            }
+        }
+    }
     if sigs.is_empty() {
         return None;
     }

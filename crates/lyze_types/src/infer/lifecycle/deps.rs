@@ -7,7 +7,7 @@ use lyze_hir::{
 
 #[derive(Default)]
 pub(in crate::infer) struct FnDeps {
-    pub(super) reads: HashSet<BindingId>,
+    pub(in crate::infer) reads: HashSet<BindingId>,
     pub(super) writes: HashSet<BindingId>,
     pub(in crate::infer) calls: HashSet<BindingId>,
 }

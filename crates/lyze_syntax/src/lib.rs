@@ -13,8 +13,8 @@ mod span;
 pub use canon_f64::CanonF64;
 
 pub use html::{
-    BaseHref, HtmlParseResult, HtmlSourceMap, HtmlStructure, ScriptDescriptor, ScriptKind,
-    ScriptSpans, parse_html,
+    BaseHref, HtmlDomAttr, HtmlDomElement, HtmlParseResult, HtmlSourceMap, HtmlStructure,
+    ScriptDescriptor, ScriptKind, ScriptSpans, parse_html,
 };
 pub use ide_scan::{
     CallScanContext, count_top_level_commas, find_matching_open_paren, repair_unclosed_calls,

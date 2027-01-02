@@ -165,7 +165,7 @@ x(); // error[not-callable]: not callable
 ## Wrong arity
 
 ```js path=default.js
-function f(a, b) {
+function f(a, b) { // warning[cannot-infer-type]: parameter `b`
   return a + b;
 }
 f(1);

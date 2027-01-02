@@ -294,11 +294,23 @@ pub(super) fn build_dom_overlay(
         }
         ty
     };
+    let dataset_ty = {
+        let base = ensure_stdlib_nominal(store, "DOMStringMap");
+        let nom = store.stdlib_nominal_by_name("DOMStringMap");
+        let str_or_undef = store.union([str_, TypeStore::UNDEFINED]);
+        let ty = store.object_full(Vec::new(), Some(str_or_undef), nom);
+        if let Some(nom) = nom {
+            store.set_nominal_instance_ty(nom, ty);
+        } else {
+            let _ = base;
+        }
+        ty
+    };
     let _ = ensure_stdlib_nominal(store, "Element");
     let html_element_ty = overlay_nominal_props(
         store,
         "HTMLElement",
-        vec![prop("style", style_ty), prop("dataset", style_ty)],
+        vec![prop("style", style_ty), prop("dataset", dataset_ty)],
     );
     let html_elem_or_null = store.union([html_element_ty, null]);
     let non_neg_int_dom = store.refined_number(NumDomain::non_negative_int());
@@ -548,6 +560,67 @@ pub(super) fn build_dom_overlay(
         window_props.push(prop("AudioContext", audio_ctx_ctor));
         window_props.push(prop("webkitAudioContext", audio_ctx_ctor));
     }
+    let file_reader_ty = ensure_stdlib_nominal(store, "FileReader");
+    let _ = ensure_stdlib_nominal(store, "ProgressEvent");
+    let prog_ev_nom = store.stdlib_nominal_by_name("ProgressEvent");
+    let fr_ev_nom = store
+        .stdlib_nominal_by_name("FileReaderProgressEvent")
+        .unwrap_or_else(|| store.new_stdlib_nominal("FileReaderProgressEvent", prog_ev_nom));
+    let fr_ev_ty = store.object_full(
+        vec![
+            prop("target", file_reader_ty),
+            prop("currentTarget", file_reader_ty),
+        ],
+        None,
+        Some(fr_ev_nom),
+    );
+    store.set_nominal_instance_ty(fr_ev_nom, fr_ev_ty);
+    let fr_cb = fn_ty(store, vec![param("event", fr_ev_ty)], void);
+    let fr_handler = store.union([fr_cb, null]);
+    let fr_ev_lits = [
+        store.string_lit("load"),
+        store.string_lit("loadend"),
+        store.string_lit("loadstart"),
+        store.string_lit("progress"),
+        store.string_lit("error"),
+        store.string_lit("abort"),
+    ];
+    let fr_ev_names = store.union(fr_ev_lits);
+    let fr_add_ev = store.overloaded(vec![
+        FnSig::simple(
+            vec![
+                param("type", fr_ev_names),
+                param("listener", fr_cb),
+                opt_param("options", unknown),
+            ],
+            None,
+            void,
+        ),
+        FnSig::simple(
+            vec![
+                param("type", str_),
+                param("listener", fr_cb),
+                opt_param("options", unknown),
+            ],
+            None,
+            void,
+        ),
+    ]);
+    let _ = overlay_nominal_props(
+        store,
+        "FileReader",
+        vec![
+            prop("addEventListener", fr_add_ev),
+            prop("removeEventListener", fr_add_ev),
+            prop("onload", fr_handler),
+            prop("onloadend", fr_handler),
+            prop("onloadstart", fr_handler),
+            prop("onprogress", fr_handler),
+            prop("onerror", fr_handler),
+            prop("onabort", fr_handler),
+        ],
+    );
+
     let window_ty = overlay_nominal_props(store, "Window", window_props);
 
     DomOverlay {

@@ -152,7 +152,14 @@ fn slice3_polymorphic_add_and_divide_and_throws() {
     );
     assert_eq!(binding_display(&hir_add, &res_add, "a1"), "number ([5, 6))");
     assert_eq!(binding_display(&hir_add, &res_add, "a2"), "\"id_42\"");
-    assert_eq!(diag_codes(&res_add), vec![TypeDiagCode::AlwaysThrows]);
+    assert_eq!(
+        diag_codes(&res_add),
+        vec![
+            TypeDiagCode::CannotInferType,
+            TypeDiagCode::CannotInferType,
+            TypeDiagCode::AlwaysThrows
+        ]
+    );
 
     let (hir_div, res_div) = infer_js(
         "function divide(a, b) {\n  console.debug('div', a, b);\n  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('nums');\n  if (b === 0) throw new RangeError('b cannot be 0');\n  return a / b;\n}\nconst ok = divide(10, 2);\nconst badZero = divide(10, 0);\nconst badType = divide('x', 2);\nfunction use(width) {\n  if (typeof width !== 'number') return 0;\n  return divide(10, width);\n}\n",
@@ -185,14 +192,25 @@ fn slice3_polymorphic_add_and_divide_and_throws() {
         binding_display(&hir_scale, &res_scale, "s1"),
         "number ([0, 10))"
     );
-    assert_eq!(diag_codes(&res_scale), vec![TypeDiagCode::AlwaysThrows]);
+    assert_eq!(
+        diag_codes(&res_scale),
+        vec![TypeDiagCode::CannotInferType, TypeDiagCode::AlwaysThrows]
+    );
 
     let (hir_clamp, res_clamp) = infer_js(
         "function clamp(x, lo, hi) {\n  if (lo > hi) throw new RangeError('bad bounds');\n  if (x < lo) return lo;\n  if (x > hi) return hi;\n  return x;\n}\nconst c1 = clamp(10, 0, 100);\nconst c2 = clamp(10, 100, 0);\n",
         InferOptions::default(),
     );
     assert_eq!(binding_display(&hir_clamp, &res_clamp, "c1"), "10");
-    assert_eq!(diag_codes(&res_clamp), vec![TypeDiagCode::AlwaysThrows]);
+    assert_eq!(
+        diag_codes(&res_clamp),
+        vec![
+            TypeDiagCode::CannotInferType,
+            TypeDiagCode::CannotInferType,
+            TypeDiagCode::CannotInferType,
+            TypeDiagCode::AlwaysThrows
+        ]
+    );
 }
 
 #[test]

@@ -3,8 +3,9 @@ mod html_env;
 
 use lyze_db::{Db, JsUnit, ScriptId, SourceFile};
 use lyze_hir::{
-    ScriptDescriptor, ScriptKind, TextSpan, html_importmap_diagnostics, html_source_map,
-    html_structure, html_syntax_diagnostics, unit_hir, unit_source_map, unit_syntax_diagnostics,
+    Expr, ScriptDescriptor, ScriptKind, TextSpan, html_dom_elements, html_importmap_diagnostics,
+    html_source_map, html_structure, html_syntax_diagnostics, unit_hir, unit_source_map,
+    unit_syntax_diagnostics,
 };
 
 use lyze_resolve::{ResolutionResult, document_import_map, resolve_html_script_src};
@@ -59,10 +60,27 @@ fn process_embedded_script(
         Vec::new()
     };
 
+    let has_later_scripts = structure.scripts.iter().any(|s| {
+        s.index > script.index && matches!(s.kind, ScriptKind::Classic | ScriptKind::Module)
+    });
+    let uses_selector = hir.exprs.iter().any(|e| {
+        matches!(
+            e,
+            Expr::Member { prop, .. }
+                if matches!(prop.as_ref(), "querySelector" | "querySelectorAll")
+        )
+    });
+    let dom_elements = if uses_selector {
+        html_dom_elements(db, file).to_vec()
+    } else {
+        Vec::new()
+    };
     let html_dom = Some(HtmlDomContext {
         element_ids: structure.element_ids.clone(),
+        dom_elements,
         script_index: script.index,
         is_module_or_defer: script.kind == ScriptKind::Module || script.defer,
+        has_later_scripts,
     });
     let external_globals = env.map_or_else(Vec::new, |e| e.top_level_types.clone());
     let window_globals = env.map_or_else(Vec::new, |e| e.window_globals.clone());

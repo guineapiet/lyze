@@ -13,13 +13,13 @@ pub use crate::hir::{
     SwitchCase, TopLevelDecl, UnaryOp, VarDeclarator,
 };
 pub use crate::html::{
-    html_importmap_data, html_importmap_diagnostics, html_importmap_source_map, html_script_body,
-    html_source_map, html_structure, html_syntax_diagnostics,
+    html_dom_elements, html_importmap_data, html_importmap_diagnostics, html_importmap_source_map,
+    html_script_body, html_source_map, html_structure, html_syntax_diagnostics,
 };
 pub use crate::js::{unit_hir, unit_parse_mode, unit_source_map, unit_syntax_diagnostics};
 pub use lyze_syntax::{
-    BaseHref, CanonF64, DiagnosticLabel, DtsExport, HtmlSourceMap, HtmlStructure, ImportMapData,
-    ImportMapDiagnostic, ImportMapDiagnosticSeverity, ImportMapSourceMap, JsDocInfo, JsDocParam,
-    JsDocTemplateDecl, JsParseMode, ScriptDescriptor, ScriptKind, ScriptSpans, SyntaxDiagnostic,
-    TextSpan, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp,
+    BaseHref, CanonF64, DiagnosticLabel, DtsExport, HtmlDomElement, HtmlSourceMap, HtmlStructure,
+    ImportMapData, ImportMapDiagnostic, ImportMapDiagnosticSeverity, ImportMapSourceMap, JsDocInfo,
+    JsDocParam, JsDocTemplateDecl, JsParseMode, ScriptDescriptor, ScriptKind, ScriptSpans,
+    SyntaxDiagnostic, TextSpan, TypeDefDecl, TypeExpr, TypeExprFnSig, TypeExprParam, TypeExprProp,
 };

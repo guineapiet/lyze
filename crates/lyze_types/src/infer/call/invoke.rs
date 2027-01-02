@@ -460,6 +460,35 @@ impl<'a> InferCtx<'a> {
                         crate::summary::ThrowState::Always(_)
                     )
             });
+        if !self.options.strict
+            && !args.iter().any(|a| a.is_spread())
+            && let Expr::Ident { ref_id } = self.hir.exprs[callee.0 as usize]
+            && let Some(fn_b) = self.hir.references[ref_id.0 as usize].resolved
+            && !self.in_setup_fn_stack.contains(&fn_b)
+        {
+            let outer_reads = if let Some(func) = self
+                .lifecycle_frames
+                .iter()
+                .rev()
+                .find_map(|f| f.fn_decls.get(&fn_b))
+            {
+                super::super::lifecycle::deps::collect_fn_deps(self.hir, func)
+                    .reads
+                    .into_iter()
+                    .filter(|&rb| (rb.0 as usize) < env.bindings.len())
+                    .map(|rb| (rb, env.get_binding(rb)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let slots = self.local_fn_call_args.entry(fn_b).or_default();
+            if slots.len() < 16 {
+                slots.push(super::super::lifecycle::LocalFnCallSite {
+                    args: arg_tys.clone(),
+                    outer_reads,
+                });
+            }
+        }
         let diags_before_call_check = self.diagnostics.len();
         if !summary_always_throws {
             self.check_call_sig(expr_id, sig_ref, args, &arg_tys, env);

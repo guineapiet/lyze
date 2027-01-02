@@ -217,9 +217,17 @@ function wrapMustBeString(a) {
 }
 
 fn check_js_errors(src: &str) -> Vec<(String, String)> {
-    check_js(src)
+    let mut db = RootDatabase::new();
+    let file = db.set_file(
+        PathBuf::from("/test.js"),
+        FileKind::Js,
+        Arc::<str>::from(src),
+        Durability::LOW,
+    );
+    check_file_with_options(&db, file, default_opts())
         .into_iter()
-        .filter(|(c, _)| c != "unused-binding")
+        .filter(|d| d.severity == lyze_check::Severity::Error)
+        .map(|d| (d.code.to_string(), d.message))
         .collect()
 }
 

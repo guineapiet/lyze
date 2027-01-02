@@ -454,6 +454,7 @@ impl<'a> InferCtx<'a> {
                         self.store.get(p.ty),
                         Ty::Object(o) if !o.properties.is_empty()
                     )
+                    || matches!(self.store.get(p.ty), Ty::Tuple(ts) if !ts.is_empty())
             })
         })
     }
@@ -473,7 +474,7 @@ impl<'a> InferCtx<'a> {
             }
         }
         for i in 0..nodes.len() {
-            if is_hof_elem_method(&nodes[i].method)
+            if (is_hof_elem_method(&nodes[i].method) || matches!(nodes[i].method.as_ref(), "join"))
                 && let ChainParent::Call(pidx) = nodes[i].parent
                 && pidx < active.len()
                 && active[pidx]

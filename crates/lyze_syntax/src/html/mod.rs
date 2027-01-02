@@ -35,6 +35,18 @@ pub struct ScriptDescriptor {
     pub in_template: bool,
 }
 
+pub type HtmlDomAttr = (Box<str>, Option<Box<str>>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct HtmlDomElement {
+    pub tag: Box<str>,
+    pub parent: Option<u32>,
+    pub id: Option<Box<str>>,
+    pub classes: Box<[Box<str>]>,
+    pub attrs: Box<[HtmlDomAttr]>,
+    pub before_script_index: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HtmlStructure {
     pub base_href: Option<BaseHref>,
@@ -59,6 +71,7 @@ pub struct HtmlSourceMap {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlParseResult {
     pub structure: HtmlStructure,
+    pub dom_elements: Vec<HtmlDomElement>,
     pub script_bodies: Vec<Option<Arc<str>>>,
     pub source_map: HtmlSourceMap,
     pub diagnostics: Vec<SyntaxDiagnostic>,

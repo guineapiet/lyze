@@ -4,6 +4,7 @@ mod certified;
 mod class;
 mod diag;
 mod dom;
+mod dom_selector;
 mod exports;
 mod expr;
 mod flow;
@@ -47,8 +48,10 @@ pub use proof_cert::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlDomContext {
     pub element_ids: Vec<(Box<str>, Box<str>, u32)>,
+    pub dom_elements: Vec<lyze_hir::HtmlDomElement>,
     pub script_index: u32,
     pub is_module_or_defer: bool,
+    pub has_later_scripts: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -228,6 +231,10 @@ pub(super) struct InferCtx<'a> {
     pub(super) provisional_outer_param_tps: FxHashMap<BindingId, u8>,
     pub(super) unpopulated_map_probe_allocs: FxHashSet<crate::heap::AllocId>,
     pub(super) unannotated_arr_lit_bindings: FxHashSet<BindingId>,
+    pub(super) expr_html_dom_matches: FxHashMap<ExprId, Vec<u32>>,
+    pub(super) binding_html_dom_matches: FxHashMap<BindingId, Vec<u32>>,
+    pub(in crate::infer) local_fn_call_args: FxHashMap<BindingId, Vec<lifecycle::LocalFnCallSite>>,
+    pub(super) specialized_local_fns: FxHashSet<BindingId>,
 }
 
 pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult {
@@ -399,6 +406,10 @@ pub fn infer_unit(hir: &HirUnit, options: &InferOptions) -> UnitInferenceResult 
         provisional_outer_param_tps: FxHashMap::default(),
         unpopulated_map_probe_allocs: FxHashSet::default(),
         unannotated_arr_lit_bindings: FxHashSet::default(),
+        expr_html_dom_matches: FxHashMap::default(),
+        binding_html_dom_matches: FxHashMap::default(),
+        local_fn_call_args: FxHashMap::default(),
+        specialized_local_fns: FxHashSet::default(),
     };
 
     let init_ty = if options.strict {
@@ -555,6 +566,27 @@ impl<'a> InferCtx<'a> {
         self.diagnostics.push(TypeDiagnostic {
             code,
             expr,
+            binding: None,
+            message,
+            help,
+        });
+    }
+
+    pub(super) fn emit_binding(
+        &mut self,
+        code: TypeDiagCode,
+        binding: BindingId,
+        expr: ExprId,
+        message: String,
+        help: Option<String>,
+    ) {
+        if self.suppress_diagnostics {
+            return;
+        }
+        self.diagnostics.push(TypeDiagnostic {
+            code,
+            expr,
+            binding: Some(binding),
             message,
             help,
         });

@@ -226,7 +226,8 @@ impl<'a> InferCtx<'a> {
                 },
             };
             if let Some(iface) = event_iface {
-                let ev_obj_ty = crate::stdlib_bridge::ensure_stdlib_nominal(&mut self.store, iface);
+                let base_ev = crate::stdlib_bridge::ensure_stdlib_nominal(&mut self.store, iface);
+                let ev_obj_ty = self.specialize_dom_event_for_receiver(recv_ty, base_ev);
                 let listener_sig = crate::ty::FnSig::simple(
                     vec![crate::ty::ParamTy {
                         name: "event".into(),
@@ -609,16 +610,80 @@ impl<'a> InferCtx<'a> {
                                 }
                             } else if let Expr::Ident { ref_id } = self.hir.exprs[object.0 as usize]
                                 && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
-                                && let Ty::Object(mut obj) =
-                                    self.store.get(env.get_binding(b)).clone()
-                                && obj.nominal.is_none()
-                                && let Some(p) = obj.properties.iter_mut().find(|p| p.name == mprop)
-                                && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
                             {
-                                p.ty = new_arr;
-                                let updated = self.store.intern(Ty::Object(obj));
-                                self.define_binding_both(env, b, updated);
-                                self.empty_arr_obj_props.remove(&(b, mprop));
+                                let cur_b_ty = env.get_binding(b);
+                                match self.store.get(cur_b_ty).clone() {
+                                    Ty::Object(mut obj)
+                                        if obj.nominal.is_none()
+                                            && obj
+                                                .properties
+                                                .iter()
+                                                .any(|p| {
+                                                    p.name == mprop
+                                                        && matches!(self.store.get(p.ty), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
+                                                }) =>
+                                    {
+                                        if let Some(p) =
+                                            obj.properties.iter_mut().find(|p| p.name == mprop)
+                                        {
+                                            p.ty = new_arr;
+                                        }
+                                        let updated = self.store.intern(Ty::Object(obj));
+                                        self.define_binding_both(env, b, updated);
+                                        self.empty_arr_obj_props.remove(&(b, mprop));
+                                    }
+                                    Ty::Union(members)
+                                        if members.len() <= 8
+                                            && members.iter().all(|&m| {
+                                                matches!(self.store.get(m), Ty::Object(o) if o.nominal.is_none())
+                                            }) =>
+                                    {
+                                        let mut new_members = Vec::with_capacity(members.len());
+                                        let mut changed = false;
+                                        for m in members {
+                                            if let Ty::Object(mut obj) = self.store.get(m).clone()
+                                                && let Some(p) = obj
+                                                    .properties
+                                                    .iter_mut()
+                                                    .find(|p| p.name == mprop)
+                                            {
+                                                let upgrade = match self.store.get(p.ty).clone() {
+                                                    Ty::Array(e)
+                                                        if e == TypeStore::NEVER
+                                                            || e == TypeStore::DYNAMIC_UNRESOLVED =>
+                                                    {
+                                                        Some(new_arr)
+                                                    }
+                                                    Ty::Union(us)
+                                                        if us.len() == 2
+                                                            && us.iter().any(|&u| {
+                                                                matches!(self.store.get(u), Ty::Null)
+                                                            })
+                                                            && us.iter().any(|&u| {
+                                                                matches!(self.store.get(u), Ty::Array(e) if *e == TypeStore::NEVER || *e == TypeStore::DYNAMIC_UNRESOLVED)
+                                                            }) =>
+                                                    {
+                                                        Some(self.store.union([new_arr, TypeStore::NULL]))
+                                                    }
+                                                    _ => None,
+                                                };
+                                                if let Some(u_ty) = upgrade {
+                                                    p.ty = u_ty;
+                                                    changed = true;
+                                                }
+                                                new_members.push(self.store.intern(Ty::Object(obj)));
+                                            } else {
+                                                new_members.push(m);
+                                            }
+                                        }
+                                        if changed {
+                                            let updated = self.store.union(new_members);
+                                            self.assign_binding_both(env, b, updated);
+                                            self.empty_arr_obj_props.remove(&(b, mprop));
+                                        }
+                                    }
+                                    _ => {}
+                                }
                             }
                             if let Some(recv_path) = self.extract_access_path(receiver) {
                                 env.narrow_path(recv_path, new_arr);

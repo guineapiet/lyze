@@ -156,7 +156,7 @@ checkArrow("ok");
     );
     let warnings: Vec<_> = diags
         .iter()
-        .filter(|d| d.severity == Severity::Warning)
+        .filter(|d| d.severity == Severity::Warning && d.code != "cannot-infer-type")
         .collect();
     assert!(
         warnings.is_empty(),
@@ -391,7 +391,7 @@ rethrown(1);
     );
     let warnings: Vec<_> = diags
         .iter()
-        .filter(|d| d.severity == Severity::Warning)
+        .filter(|d| d.severity == Severity::Warning && d.code != "cannot-infer-type")
         .collect();
     assert!(
         warnings.is_empty(),

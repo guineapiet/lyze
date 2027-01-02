@@ -13,6 +13,11 @@ impl<'a> InferCtx<'a> {
         match &self.hir.exprs[expr_id.0 as usize] {
             Expr::Ident { ref_id } => {
                 let b = self.hir.references[ref_id.0 as usize].resolved?;
+                if let Some(Some(only_b)) = self.allowed_early_return_param()
+                    && b != only_b
+                {
+                    return None;
+                }
                 let frame = self.param_demand_stack.last()?;
                 let entry_opt = frame.entries.iter().find(|e| e.binding == b).or_else(|| {
                     if self.param_demand_stack.len() >= 2 && !self.reassigned_bindings.contains(&b)
@@ -46,6 +51,11 @@ impl<'a> InferCtx<'a> {
                     return None;
                 };
                 let b = self.hir.references[ref_id.0 as usize].resolved?;
+                if let Some(Some(only_b)) = self.allowed_early_return_param()
+                    && b != only_b
+                {
+                    return None;
+                }
                 let frame = self.param_demand_stack.last()?;
                 let entry = frame.entries.iter().find(|e| e.binding == b && e.is_rest)?;
                 if env.get_rev(b) != entry.initial_rev {

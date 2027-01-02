@@ -1,6 +1,6 @@
 use lyze_hir::{BindingId, CallArg, FunctionData, Pattern};
 
-use crate::summary::{ExportedFnSummary, GuardAtom, SymNode};
+use crate::summary::ExportedFnSummary;
 use crate::ty::{FnSig, ParamTy, Ty, TypeId, TypeStore};
 
 use super::super::{FlowEnv, InferCtx};
@@ -34,6 +34,7 @@ pub(crate) struct ParamDemandFrame {
     pub(in crate::infer) write_mark: usize,
     pub(in crate::infer) parent_unconditional: bool,
     pub(in crate::infer) forwarded_sig: Option<FnSig>,
+    pub(in crate::infer) nullish_early_return: Option<(BindingId, TypeId, usize)>,
 }
 
 impl<'a> InferCtx<'a> {
@@ -133,6 +134,7 @@ impl<'a> InferCtx<'a> {
             write_mark: self.write_log.len(),
             parent_unconditional,
             forwarded_sig: None,
+            nullish_early_return: None,
         });
         self.chain_demand_stack
             .push(super::ChainDemandFrame::default());
@@ -219,10 +221,7 @@ impl<'a> InferCtx<'a> {
     }
 
     pub(in crate::infer) fn is_unconditional_entry_flow(&self) -> bool {
-        !self.suppress_diagnostics
-            && self.cond_eval_depth == 0
-            && self.in_try_catch_depth == 0
-            && self.return_stack.last().is_some_and(Vec::is_empty)
+        self.allowed_early_return_param().is_some()
             && self
                 .param_demand_stack
                 .iter()
@@ -300,6 +299,11 @@ impl<'a> InferCtx<'a> {
         norm_ty: TypeId,
         env: &mut FlowEnv,
     ) {
+        if let Some(Some(only_b)) = self.allowed_early_return_param()
+            && b != only_b
+        {
+            return;
+        }
         let Some(frame_idx) = self.param_demand_stack.len().checked_sub(1) else {
             return;
         };
@@ -548,75 +552,14 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    pub(in crate::infer) fn extract_guard_base_param_ty(
-        &mut self,
-        summary: &ExportedFnSummary,
-        param_idx: usize,
-    ) -> Option<TypeId> {
-        if summary.post_guard.0 < 2 {
-            return None;
-        }
-        let mut result: Option<TypeId> = None;
-        for (atom, negated) in summary.bdd.extract_signed_conjuncts(summary.post_guard) {
-            let Some(SymNode::Param(pidx)) = summary.nodes.get(atom.primary_sym().0 as usize)
-            else {
-                continue;
-            };
-            if *pidx as usize != param_idx {
-                continue;
-            }
-            let ty = match atom {
-                GuardAtom::TypeOf { tag, .. } if !negated => match tag.as_ref() {
-                    "string" => Some(TypeStore::STRING),
-                    "number" => Some(TypeStore::NUMBER),
-                    "boolean" => Some(TypeStore::BOOLEAN),
-                    "bigint" => Some(TypeStore::BIGINT),
-                    "symbol" => Some(TypeStore::SYMBOL),
-                    "undefined" => Some(TypeStore::UNDEFINED),
-                    "function" => Some(crate::stdlib_bridge::ensure_stdlib_nominal(
-                        &mut self.store,
-                        "Function",
-                    )),
-                    _ => None,
-                },
-                GuardAtom::InNumDomain { .. } if !negated => Some(TypeStore::NUMBER),
-                GuardAtom::InStrDomain { .. } | GuardAtom::InStringSet { .. } if !negated => {
-                    Some(TypeStore::STRING)
-                }
-                GuardAtom::InBigIntDomain { .. } if !negated => Some(TypeStore::BIGINT),
-                GuardAtom::InstanceOf { nominal_name, .. } if !negated => {
-                    if nominal_name.as_ref() == "Array" {
-                        Some(self.store.array(TypeStore::DYNAMIC_UNRESOLVED))
-                    } else {
-                        self.store
-                            .module_nominal_instance_by_name(&nominal_name)
-                            .or_else(|| {
-                                self.store
-                                    .stdlib_nominal_by_name(&nominal_name)
-                                    .and_then(|n| self.store.nominal_instance_ty(n))
-                            })
-                    }
-                }
-                _ => None,
-            };
-            if let Some(t) = ty {
-                result = Some(match result {
-                    None => t,
-                    Some(prev) => {
-                        let m = self.store.meet(prev, t);
-                        if m == TypeStore::NEVER { prev } else { m }
-                    }
-                });
-            }
-        }
-        result
-    }
-
     pub(in crate::infer) fn mark_unguarded_dynamic_param_use(
         &mut self,
         expr_id: lyze_hir::ExprId,
         env: &FlowEnv,
     ) {
+        if self.in_try_catch_depth > 0 {
+            return;
+        }
         let lyze_hir::Expr::Ident { ref_id } = self.hir.exprs[expr_id.0 as usize] else {
             return;
         };
@@ -678,6 +621,13 @@ impl<'a> InferCtx<'a> {
             let Some(mut d_ty) = entry.demanded_ty else {
                 continue;
             };
+            if let Some((exempt_b, exempt_ty, _)) = frame.nullish_early_return
+                && entry.binding == exempt_b
+                && entry.pattern_steps.is_empty()
+                && entry.pattern_prefix.is_empty()
+            {
+                d_ty = self.store.union([d_ty, exempt_ty]);
+            }
             if let Some(def_eid) = entry.default_expr {
                 let def_ty = self
                     .expr_types

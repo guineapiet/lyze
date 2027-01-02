@@ -1,4 +1,5 @@
 mod code_actions;
+mod code_actions_suggested;
 mod code_actions_validate;
 mod completion;
 mod completion_scan;
@@ -13,6 +14,8 @@ mod rename_cross;
 mod rename_obj;
 mod signature_help;
 mod stdlib_ide;
+mod suggested_narrow;
+mod suggested_pool;
 #[cfg(test)]
 mod tests;
 mod util;

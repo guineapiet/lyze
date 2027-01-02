@@ -25,7 +25,7 @@ impl<'a> InferCtx<'a> {
 
         let saved_checked_fns = frame.checked_fns.clone();
         let mut deferred_fn_decls: Vec<BindingId> = Vec::new();
-        let (all_checked_fns, all_fn_writes): (
+        let (mut all_checked_fns, all_fn_writes): (
             HashSet<BindingId>,
             HashMap<BindingId, HashMap<BindingId, crate::ty::TypeId>>,
         ) = if !unchecked.is_empty()
@@ -157,6 +157,9 @@ impl<'a> InferCtx<'a> {
         }
 
         if frame.deferred.is_empty() && deferred_fn_decls.is_empty() {
+            if let Some(env_ref) = env {
+                self.specialize_closed_local_fns_on_drain(&frame, &mut all_checked_fns, env_ref);
+            }
             return;
         }
         let saved_suppress = self.suppress_diagnostics;
@@ -181,13 +184,13 @@ impl<'a> InferCtx<'a> {
             let dc = &frame.deferred[idx];
             self.drain_one_deferred_closure(dc, &all_checked_fns);
         }
-        let (all_checked_fns, all_fn_writes) = if let Some(f) = self.lifecycle_frames.pop() {
+        let (mut all_checked_fns, all_fn_writes) = if let Some(f) = self.lifecycle_frames.pop() {
             (f.checked_fns, f.fn_writes)
         } else {
             (all_checked_fns, all_fn_writes)
         };
         if !deferred_fn_decls.is_empty()
-            && let Some(env_ref) = env
+            && let Some(env_ref) = env.as_deref_mut()
         {
             for &b in &self.promoted_bindings {
                 if (b.0 as usize) < env_ref.bindings.len()
@@ -200,8 +203,8 @@ impl<'a> InferCtx<'a> {
                 }
             }
             let saved_frame = LifecycleFrame {
-                fn_decls: frame.fn_decls,
-                fn_order: frame.fn_order,
+                fn_decls: frame.fn_decls.clone(),
+                fn_order: frame.fn_order.clone(),
                 checked_fns: all_checked_fns.clone(),
                 fn_writes: all_fn_writes,
                 deferred: Vec::new(),
@@ -217,7 +220,12 @@ impl<'a> InferCtx<'a> {
                 }
                 self.infer_frame_fn_decl(b, env_ref, false);
             }
-            self.lifecycle_frames.pop();
+            if let Some(f) = self.lifecycle_frames.pop() {
+                all_checked_fns.extend(f.checked_fns);
+            }
+        }
+        if let Some(env_ref) = env {
+            self.specialize_closed_local_fns_on_drain(&frame, &mut all_checked_fns, env_ref);
         }
         self.suppress_diagnostics = saved_suppress;
     }

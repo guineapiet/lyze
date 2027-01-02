@@ -572,7 +572,13 @@ fn eval_node(
             {
                 return store.number_lit((s.encode_utf16().count() as f64).to_bits());
             }
-            crate::builtins::lookup_member_on_type(store, b_ty, key).unwrap_or(TypeStore::UNKNOWN)
+            let lookup_ty = if store.is_nullable(b_ty) {
+                store.remove_nullish(b_ty)
+            } else {
+                b_ty
+            };
+            crate::builtins::lookup_member_on_type(store, lookup_ty, key)
+                .unwrap_or(TypeStore::UNKNOWN)
         }
         SymNode::Unary { op, arg } => {
             let a_ty = vals

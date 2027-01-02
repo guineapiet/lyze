@@ -52,7 +52,19 @@ impl<'a> InferCtx<'a> {
                 && let Some(b) = self.hir.references[ref_id.0 as usize].resolved
                 && self.can_eagerly_infer_frame_fn(b)
             {
-                self.infer_frame_fn_decl(b, env, false);
+                let ctx_sig = if self.is_closed_local_fn(b) {
+                    ctx.and_then(|c| {
+                        super::super::lifecycle::extract_fn_param_sig_hint(c, &self.store)
+                    })
+                    .and_then(|cs| self.filter_contextual_callback_sig(b, &cs))
+                } else {
+                    None
+                };
+                if let Some(ref cs) = ctx_sig {
+                    self.infer_frame_fn_decl_with_ctx(b, env, false, Some(cs));
+                } else {
+                    self.infer_frame_fn_decl(b, env, false);
+                }
             }
             self.infer_expr(arg_expr, env, ctx)
         }
